@@ -1,0 +1,47 @@
+# =============================================================================
+# PLACEHOLDER — NOT A VALID FULL IFRS TAXONOMY.
+# A handful of example lines that illustrate the intended shape of the data.
+# Line ids, ordering, subtotals and signs must be reviewed by an accountant
+# before any real use. The schema is provisional until auditor_ai.taxonomy exists.
+# =============================================================================
+framework: ifrs_full
+version: "0.0.0-placeholder"
+status: PLACEHOLDER
+
+# sign: the normal balance of the line. "debit" lines are presented as
+# (debits - credits); "credit" lines as (credits - debits).
+statements:
+  - id: sofp
+    title: Statement of financial position
+    lines:
+      - id: sofp.assets.current.cash
+        title: Cash and cash equivalents
+        sign: debit
+      - id: sofp.assets.current.trade_receivables
+        title: Trade and other receivables
+        sign: debit
+      - id: sofp.assets.noncurrent.ppe
+        title: Property, plant and equipment (net)
+        sign: debit
+      - id: sofp.assets.total
+        title: Total assets
+        subtotal_of:
+          - sofp.assets.current.cash
+          - sofp.assets.current.trade_receivables
+          - sofp.assets.noncurrent.ppe
+      - id: sofp.liabilities.current.trade_payables
+        title: Trade and other payables
+        sign: credit
+      - id: sofp.equity.share_capital
+        title: Share capital
+        sign: credit
+
+  - id: pl
+    title: Statement of comprehensive income
+    lines:
+      - id: pl.revenue
+        title: Revenue
+        sign: credit
+      - id: pl.cost_of_sales
+        title: Cost of sales
+        sign: debit
