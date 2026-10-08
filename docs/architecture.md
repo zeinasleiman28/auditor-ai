@@ -68,6 +68,26 @@ field that can carry an amount.
 | `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |
 | `auditor_ai.observability` | Structured, redacted logging; timings; LLM cost metrics. |
 
+## Taxonomy line ids
+
+Line ids follow the pattern `<statement>.<name>` (lowercase letters, digits,
+`_` and `.`, as enforced by `LineId`), for example `sofp.cash_and_cash_equivalents`.
+
+Where the IFRS Accounting Taxonomy has an element for the line, `<name>` is
+that element's name converted to snake_case. For example,
+`CashAndCashEquivalents` becomes `cash_and_cash_equivalents`. This keeps
+mappings defensible ("this account maps to the IFRS element X") and keeps a
+later XBRL export possible. If the conversion is ever ambiguous, an explicit
+element-name field can be added to `Line` without changing ids.
+
+Lines with no matching element, such as section subtotals or presentation
+groupings, use a descriptive snake_case name. They are listed as such in the
+taxonomy file's header comment.
+
+> **TODO (owner: Zeina):** choose the IFRS Accounting Taxonomy version the ids
+> are aligned with, and record it in the taxonomy YAML. Verify each element name
+> against that version before `ifrs_full.yaml` moves to `REVIEWED`.
+
 ## Domain invariants (enforced today)
 
 - A `TrialBalance` has at least one row, `period_start <= period_end`, no
