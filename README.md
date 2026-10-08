@@ -40,6 +40,7 @@ and on every push/PR (GitHub Actions, which also runs a Semgrep security scan).
 `TrialBalance`, `MappingDecision`) with validation and tests, and centralised
 configuration. Not implemented yet: ingest, mapping (rules and agent),
 statement assembly, taxonomy loading, observability, UI. See
+[docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and
 [evals/README.md](evals/README.md) for the evaluation plan.
 

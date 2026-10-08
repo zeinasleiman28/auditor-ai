@@ -70,6 +70,8 @@ Run `uv run poe check` before declaring any change done.
 - `evals/`: evaluation plan.
 - `data/synthetic/` (committed, fabricated only), `data/private/` (gitignored).
 - `docs/`: architecture, ADRs, failure matrix, threat model.
+- `docs/roadmap.md`: ordered build steps with "done when" criteria and open
+  domain questions. Work on the next planned step; update its status when done.
 
 ## Conventions
 
