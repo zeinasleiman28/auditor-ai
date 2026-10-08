@@ -25,7 +25,10 @@ docstring describing its future responsibility.
    require code changes. See
    [ADR 0003](adr/0003-reporting-framework-full-ifrs.md).
 6. **Money is `Decimal`, never `float`.** Every amount carries an explicit
-   currency. See [ADR 0002](adr/0002-amount-input-policy.md).
+   currency. See [ADR 0002](adr/0002-amount-input-policy.md). Exchange rates
+   and price indices are data with a source and effective date, applied by
+   deterministic code only; see
+   [ADR 0004](adr/0004-hyperinflation-and-fx-rates.md) (proposed).
 7. **TB content is untrusted input.** Account names may contain prompt
    injection. Everything is validated at boundaries with Pydantic.
 8. **Client data is confidential.** Real TBs are never committed, secrets live
