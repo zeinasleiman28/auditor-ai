@@ -3,9 +3,9 @@
 Auditor AI turns a client's trial balance into draft full IFRS financial
 statements (the framework adopted in Lebanon).
 
-Status: scaffold. Only the domain contracts (`src/auditor_ai/domain/`) and
-configuration (`src/auditor_ai/config.py`) are implemented; every other module is a
-docstring describing its future responsibility.
+Status: scaffold. The domain contracts (`src/auditor_ai/domain/`), configuration
+(`src/auditor_ai/config.py`) and the taxonomy loader (`src/auditor_ai/taxonomy/`) are
+implemented; every other module is a docstring describing its future responsibility.
 
 ## Design principles (non-negotiable)
 

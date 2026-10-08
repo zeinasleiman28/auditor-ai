@@ -10,7 +10,7 @@ reference is never copied without review.
 
 | # | Step | Status |
 |---|---|---|
-| 1 | Taxonomy loader and validation | Planned |
+| 1 | Taxonomy loader and validation | Done |
 | 2 | Port the deterministic core | Planned |
 | 3 | Port ingest | Planned |
 | 4 | Synthetic fixtures | Planned |
