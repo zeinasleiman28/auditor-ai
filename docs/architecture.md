@@ -1,0 +1,79 @@
+# Architecture
+
+Auditor AI turns a client's trial balance into draft full IFRS financial
+statements (the framework adopted in Lebanon).
+
+Status: scaffold. Only the domain contracts (`src/auditor_ai/domain/`) and
+configuration (`src/auditor_ai/config.py`) are implemented; every other module is a
+docstring describing its future responsibility.
+
+## Design principles (non-negotiable)
+
+1. **The LLM never produces numbers.** It only proposes mappings
+   (account → statement line) with a confidence score and a short rationale.
+   All arithmetic, aggregation, sign handling and tie-out checks are
+   deterministic code. See [ADR 0001](adr/0001-llm-never-computes-numbers.md).
+2. **Traceability.** Every figure in an output statement must be traceable to
+   the TB rows that compose it.
+3. **Human in the loop.** Low-confidence or flagged mappings go to an
+   accountant for approval. Nothing is auto-final.
+4. **Deterministic first.** Approved mappings are saved per client and reused
+   next period. The agent handles only new, changed or ambiguous accounts.
+5. **The reporting framework is data, not code.** Line items, ordering,
+   subtotals and sign conventions live in versioned YAML taxonomy files
+   (full IFRS first, Lebanese format later). Adding a framework must not
+   require code changes. See
+   [ADR 0003](adr/0003-reporting-framework-full-ifrs.md).
+6. **Money is `Decimal`, never `float`.** Every amount carries an explicit
+   currency. See [ADR 0002](adr/0002-amount-input-policy.md).
+7. **TB content is untrusted input.** Account names may contain prompt
+   injection. Everything is validated at boundaries with Pydantic.
+8. **Client data is confidential.** Real TBs are never committed, secrets live
+   only in `.env`, and nothing sensitive is logged.
+
+## Planned pipeline
+
+```mermaid
+flowchart LR
+    A[TB file<br/>Excel / CSV] --> B[Ingest<br/>parse]
+    B --> C{Validate<br/>Pydantic contracts}
+    C -- invalid --> X[Reject with<br/>typed error]
+    C -- valid --> D[Rule mapping<br/>saved client mappings,<br/>codes, keywords]
+    D -- unmapped / changed /<br/>ambiguous --> E[Agent mapping<br/>LLM proposes line +<br/>confidence + rationale]
+    D -- mapped --> F
+    E --> F[Human review<br/>accountant approves /<br/>rejects / edits]
+    F -- approved mappings --> G[(Client mapping<br/>store)]
+    F --> H[Deterministic assembly<br/>taxonomy YAML drives<br/>lines, subtotals, signs]
+    H --> I{Tie-out checks}
+    I -- fail --> F
+    I -- pass --> J[Export<br/>draft statements +<br/>row-level trace]
+    G -. reused next period .-> D
+```
+
+Only box **E** calls an LLM, and its output type (`MappingDecision`) has no
+field that can carry an amount.
+
+## Module map
+
+| Module | Responsibility |
+|---|---|
+| `auditor_ai.domain` | Pydantic contracts: `TrialBalanceRow`, `TrialBalance`, `MappingDecision`. |
+| `auditor_ai.config` | All configuration (pydantic-settings, `AUDITOR_AI_` env vars). |
+| `auditor_ai.ingest` | Parse client exports into validated `TrialBalance` objects. |
+| `auditor_ai.mapping` | Saved mappings, rules, and the LLM agent for leftovers. |
+| `auditor_ai.statements` | Deterministic assembly, traceability, tie-out checks, export. |
+| `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |
+| `auditor_ai.observability` | Structured, redacted logging; timings; LLM cost metrics. |
+
+## Domain invariants (enforced today)
+
+- A `TrialBalance` has at least one row, `period_start <= period_end`, no
+  duplicate (account code, currency) pair, and balances **exactly** per
+  currency. A rounding tolerance for LBP is deliberately deferred: it is a
+  business decision and, if adopted, will live in config.
+- Amounts follow [ADR 0002](adr/0002-amount-input-policy.md): no floats, no
+  negative numbers inside debit/credit columns, no NaN/infinity.
+- Text from TB files is NFC-normalised and trimmed, control characters are
+  rejected, and everything else, including injection attempts, is stored
+  verbatim as data.
+- All models are immutable (`frozen`) and reject unknown fields.

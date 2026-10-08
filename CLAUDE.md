@@ -1,0 +1,98 @@
+# CLAUDE.md
+
+## Project context
+
+**Auditor AI** is an agentic system that turns a client's trial balance (TB)
+into draft **full IFRS** financial statements for small accounting/audit firms
+in Lebanon (full IFRS is the framework adopted there). TBs arrive as Excel/CSV
+exports; account names are Arabic, French, English or mixed; charts of accounts
+are client-specific; amounts are often dual currency (LBP/USD). The system
+proposes account-to-statement-line mappings, an accountant approves them, and
+deterministic code assembles and ties out the statements.
+
+It is an AUB course project (graded on evaluation, observability,
+reliability/security, code quality, reproducibility) and is intended for real
+use in an audit firm. Quality first, then speed.
+
+The display name is "Auditor AI", the Python package is `auditor_ai`
+(distribution `auditor-ai`), and environment variables use the `AUDITOR_AI_`
+prefix. See "Renaming the project" below.
+
+## Design principles (non-negotiable)
+
+1. **The LLM never produces numbers.** It only proposes mappings
+   (account → statement line) with a confidence score and a short rationale.
+   All arithmetic, aggregation, sign handling and tie-out checks are
+   deterministic code. (docs/adr/0001)
+2. **Every figure in an output statement is traceable** to the TB rows that compose it.
+3. **Human in the loop.** Low-confidence or flagged mappings go to an
+   accountant for approval. Nothing is auto-final.
+4. **Deterministic first.** Approved mappings are saved per client and reused
+   next period. The agent handles only new, changed or ambiguous accounts.
+5. **The reporting framework is data, not code.** Line items, ordering,
+   subtotals and sign conventions live in versioned YAML files under
+   `taxonomies/`. Adding a framework must not require code changes.
+6. **Money is `Decimal`, never `float`.** Every amount carries an explicit
+   currency. Floats and negative numbers in debit/credit columns are rejected
+   by the domain model; see docs/adr/0002 (input-format rule, not a rule
+   about balances).
+7. **TB content is untrusted input.** Account names may contain prompt
+   injection. Validate everything at boundaries with Pydantic; store text as data.
+8. **Client data is confidential.** Real TBs are never committed (only
+   `data/private/`, which is gitignored), secrets live only in `.env`, and
+   nothing sensitive (account names, amounts, client identifiers, keys) is logged.
+
+## Commands
+
+All tasks run through poethepoet: `uv run poe <task>`.
+
+| Task | Does |
+|---|---|
+| `install` | `uv sync --locked` + `pre-commit install` |
+| `lint` | `ruff check .` |
+| `format` | `ruff check --fix .` then `ruff format .` |
+| `format-check` | `ruff format --check .` |
+| `typecheck` | `mypy` (strict, on `src/`) |
+| `test` | `pytest` with coverage, fails under 95% |
+| `check` | lint + format-check + typecheck + test (same as CI) |
+
+Run `uv run poe check` before declaring any change done.
+
+## Layout
+
+- `src/auditor_ai/domain/`: Pydantic contracts (implemented).
+- `src/auditor_ai/config.py`: all configuration (implemented). Read settings via `get_settings()` only.
+- `src/auditor_ai/{ingest,mapping,statements,taxonomy,observability}/`: docstring stubs
+  describing each module's responsibility. Do not add fake implementations.
+- `taxonomies/`: framework YAML (currently a PLACEHOLDER). Full IFRS only;
+  see docs/adr/0003.
+- `tests/unit/`, `tests/integration/`: pytest.
+- `evals/`: evaluation plan.
+- `data/synthetic/` (committed, fabricated only), `data/private/` (gitignored).
+- `docs/`: architecture, ADRs, failure matrix, threat model.
+
+## Conventions
+
+- Type hints everywhere; `mypy --strict` must pass. `Decimal` for money, always
+  with a currency.
+- Small, focused functions.
+- Every new behaviour ships with tests.
+- Every discovered failure becomes a regression test **and** a row in
+  `docs/failure-matrix.md`.
+- **Ask before adding any dependency** (runtime or dev).
+- Domain models are frozen and use `extra="forbid"`.
+- Never hardcode the display name; read `get_settings().app_name`.
+- Tests use synthetic data only.
+- Commits: Conventional Commits, atomic. No AI attribution in commits or PRs.
+
+## Renaming the project
+
+In code, the display name ("Auditor AI") is defined **only** in
+`src/auditor_ai/config.py` (`Settings.app_name` default); code reads it via
+`get_settings().app_name`. In prose it appears in `README.md` (title and
+intro), this file, and `docs/architecture.md`.
+
+Also outside the code: an optional `AUDITOR_AI_APP_NAME` override in your local
+`.env`, the GitHub repository name, and the local folder name. Renaming the
+package `auditor_ai` or the `AUDITOR_AI_` env prefix is a separate, larger
+change (imports, `pyproject.toml`, `uv.lock`, `.env.example`, tests).
