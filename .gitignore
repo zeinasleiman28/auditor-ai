@@ -1,0 +1,44 @@
+# --- Secrets & client data (principle 8) ---
+.env
+.env.*
+!.env.example
+data/private/*
+!data/private/.gitkeep
+!data/private/README.md
+# Common client-file formats anywhere outside data/synthetic/
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+!data/synthetic/**/*.csv
+!data/synthetic/**/*.xlsx
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+
+# --- Tooling caches & reports ---
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.hypothesis/
+.tox/
+.nox/
+.cache/
+
+# --- Claude Code (personal, per-machine settings) ---
+.claude/settings.local.json
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

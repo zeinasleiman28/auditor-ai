@@ -1,0 +1,118 @@
+[project]
+name = "auditor-ai"
+version = "0.1.0"
+description = "Turns a client's trial balance into draft financial statements, with a human in the loop."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "Proprietary" }
+dependencies = [
+    "pydantic>=2.13.5",
+    "pydantic-settings>=2.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.0",
+    "poethepoet>=0.48.0",
+    "pre-commit>=4.6.2",
+    "pytest>=9.1.1",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.16.10",
+]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"
+
+# ---------------------------------------------------------------------------
+# Task runner (poethepoet). Run with: uv run poe <task>
+# ---------------------------------------------------------------------------
+[tool.poe.tasks]
+install = { sequence = [
+  { cmd = "uv sync --locked" },
+  { cmd = "pre-commit install" },
+], help = "Sync the locked environment and install git hooks" }
+lint = { cmd = "ruff check .", help = "Lint with ruff" }
+format = { sequence = [
+  { cmd = "ruff check --fix ." },
+  { cmd = "ruff format ." },
+], help = "Auto-fix lint issues and format" }
+format-check = { cmd = "ruff format --check .", help = "Verify formatting without changing files" }
+typecheck = { cmd = "mypy", help = "Type-check src/ with mypy --strict" }
+test = { cmd = "pytest --cov --cov-report=term-missing --cov-report=xml", help = "Run tests with coverage (fails under 95%)" }
+check = { sequence = ["lint", "format-check", "typecheck", "test"], help = "Run every check CI runs" }
+
+# ---------------------------------------------------------------------------
+# Ruff
+# ---------------------------------------------------------------------------
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+  "E", "W",  # pycodestyle
+  "F",       # pyflakes
+  "I",       # isort
+  "B",       # bugbear
+  "UP",      # pyupgrade
+  "SIM",     # simplify
+  "RUF",     # ruff-specific
+  "N",       # pep8-naming
+  "S",       # bandit (security)
+  "PT",      # pytest style
+  "DTZ",     # naive datetimes
+  "C4",      # comprehensions
+  "PL",      # pylint subset
+  "FLY",
+  "ISC",
+]
+ignore = [
+  "ISC001",  # conflicts with the formatter
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use assert, magic values, and deliberately include Arabic/French
+# text whose glyphs ruff would flag as "confusable" characters.
+"tests/**" = ["S101", "PLR2004", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.format]
+line-ending = "lf"
+
+# ---------------------------------------------------------------------------
+# mypy
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.12"
+files = ["src"]
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# ---------------------------------------------------------------------------
+# pytest + coverage
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+filterwarnings = ["error"]
+markers = ["integration: tests that exercise several modules together"]
+
+[tool.coverage.run]
+source = ["auditor_ai"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
+skip_covered = false
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
+
+[tool.coverage.xml]
+output = "coverage.xml"
