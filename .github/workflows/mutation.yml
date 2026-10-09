@@ -1,0 +1,71 @@
+name: Mutation testing
+
+# Slow, so not on every PR: run by hand (Actions tab -> Run workflow) and weekly.
+# mutmut does not run natively on Windows; this job is the place to run it.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 3 * * 1"  # weekly, Monday 03:41 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.12.23"
+
+jobs:
+  mutmut:
+    name: Mutation testing (mutmut)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7  # v10.2.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked
+      # Targets and scope are configured in [tool.mutmut] in pyproject.toml.
+      - run: uv run mutmut run --max-children "$(nproc)"
+      - name: Check results against reviewed equivalent mutants
+        run: |
+          uv run mutmut results --all true > mutmut-results.txt
+          # Lines look like "    <mutant name>: <status>".
+          awk -F': ' 'NF == 2 { gsub(/^ +/, "", $1); print $1 "\t" $2 }' mutmut-results.txt \
+            > statuses.tsv
+          total=$(wc -l < statuses.tsv)
+          killed=$(awk -F'\t' '$2 == "killed"' statuses.tsv | wc -l)
+          awk -F'\t' '$2 != "killed" { print $1 }' statuses.tsv | sort > not-killed.txt
+          grep -v -e '^#' -e '^$' .github/mutmut-equivalent.txt | sort > equivalent.txt
+          comm -23 not-killed.txt equivalent.txt > unexpected.txt
+          score=$(awk -v k="$killed" -v t="$total" 'BEGIN { printf "%.1f", (t ? 100 * k / t : 0) }')
+          {
+            echo "## Mutation testing"
+            echo ""
+            echo "| Mutants | Killed | Not killed | Of which reviewed equivalent | Score |"
+            echo "|---|---|---|---|---|"
+            echo "| $total | $killed | $(wc -l < not-killed.txt) | $(comm -12 not-killed.txt equivalent.txt | wc -l) | ${score}% |"
+            if [ -s unexpected.txt ]; then
+              echo ""
+              echo "### Not killed and not reviewed as equivalent"
+              sed 's/^/- `/; s/$/`/' unexpected.txt
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -s unexpected.txt ]; then
+            echo "::error::$(wc -l < unexpected.txt) mutant(s) not killed and not reviewed as equivalent"
+            cat unexpected.txt
+            exit 1
+          fi
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: mutmut-results
+          path: mutmut-results.txt
+          if-no-files-found: warn
+          retention-days: 30

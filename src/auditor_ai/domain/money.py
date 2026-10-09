@@ -18,7 +18,7 @@ Input policy for amounts (see docs/adr/0002-amount-input-policy.md):
   in Python, which would otherwise be accepted as ``1``).
 """
 
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Any
 
 from pydantic import AfterValidator, BeforeValidator, Field, StringConstraints
@@ -56,3 +56,15 @@ ColumnAmount = Annotated[
 
 Currency = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 """An ISO 4217 alphabetic currency code, e.g. ``LBP`` or ``USD``."""
+
+
+CENT = Decimal("0.01")
+
+
+def to_cents(value: Decimal) -> Decimal:
+    """Round to two decimal places with banker's rounding (round half to even).
+
+    Used only to *compare* figures "to the cent" in tie-out checks. Stored and
+    aggregated amounts keep their full precision.
+    """
+    return value.quantize(CENT, rounding=ROUND_HALF_EVEN)

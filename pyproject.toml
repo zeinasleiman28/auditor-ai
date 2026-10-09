@@ -13,6 +13,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.168.5",
+    "mutmut>=3.8.0",
     "mypy>=2.4.0",
     "poethepoet>=0.48.0",
     "pre-commit>=4.6.2",
@@ -118,3 +120,27 @@ exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
 
 [tool.coverage.xml]
 output = "coverage.xml"
+
+# ---------------------------------------------------------------------------
+# mutmut (mutation testing). Linux/macOS only: run in CI (.github/workflows/
+# mutation.yml) or WSL, never in pre-commit or on every PR (it is slow).
+# ---------------------------------------------------------------------------
+[tool.mutmut]
+# The whole package is copied into mutmut's sandbox (the targets import it);
+# only the builder, gates, rules and triage are mutated.
+source_paths = ["src/auditor_ai/"]
+do_not_mutate = [
+  "src/auditor_ai/__init__.py",
+  "src/auditor_ai/config.py",
+  "src/auditor_ai/domain/*",
+  "src/auditor_ai/taxonomy/*",
+  "src/auditor_ai/ingest/*",
+  "src/auditor_ai/observability/*",
+  "src/auditor_ai/mapping/__init__.py",
+  "src/auditor_ai/mapping/proposer.py",
+  "src/auditor_ai/statements/__init__.py",
+  "src/auditor_ai/statements/models.py",
+  "src/auditor_ai/statements/release.py",
+]
+pytest_add_cli_args_test_selection = ["tests/"]
+also_copy = ["taxonomies"]

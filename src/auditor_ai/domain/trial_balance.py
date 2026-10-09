@@ -16,11 +16,13 @@ class TrialBalanceRow(BaseModel):
 
     A dual-currency TB is represented as two rows for the same account, one
     per currency. Both ``debit`` and ``credit`` may be zero (dormant account).
+    The account code is required: mappings, chart rules and release gates all
+    key on it.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    account_code: AccountCode | None = None
+    account_code: AccountCode
     account_name: Label
     debit: ColumnAmount
     credit: ColumnAmount
@@ -84,9 +86,7 @@ class TrialBalance(BaseModel):
 
     @model_validator(mode="after")
     def _check_unique_codes(self) -> Self:
-        keys = Counter(
-            (row.account_code, row.currency) for row in self.rows if row.account_code is not None
-        )
+        keys = Counter((row.account_code, row.currency) for row in self.rows)
         duplicates = sorted(f"{code} ({currency})" for (code, currency), n in keys.items() if n > 1)
         if duplicates:
             raise ValueError(f"duplicate account code within a currency: {', '.join(duplicates)}")

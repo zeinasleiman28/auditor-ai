@@ -3,9 +3,11 @@
 Auditor AI turns a client's trial balance into draft full IFRS financial
 statements (the framework adopted in Lebanon).
 
-Status: scaffold. The domain contracts (`src/auditor_ai/domain/`), configuration
-(`src/auditor_ai/config.py`) and the taxonomy loader (`src/auditor_ai/taxonomy/`) are
-implemented; every other module is a docstring describing its future responsibility.
+Status: deterministic core implemented: domain contracts, configuration, the
+taxonomy loader, chart rules and triage (`mapping`), and the statement builder,
+release gates and release pipeline (`statements`). Ingest, the LLM agent,
+export, the review UI and observability are docstrings describing their future
+responsibility (see [roadmap](roadmap.md)).
 
 ## Design principles (non-negotiable)
 
@@ -63,8 +65,8 @@ field that can carry an amount.
 | `auditor_ai.domain` | Pydantic contracts: `TrialBalanceRow`, `TrialBalance`, `MappingDecision`. |
 | `auditor_ai.config` | All configuration (pydantic-settings, `AUDITOR_AI_` env vars). |
 | `auditor_ai.ingest` | Parse client exports into validated `TrialBalance` objects. |
-| `auditor_ai.mapping` | Saved mappings, rules, and the LLM agent for leftovers. |
-| `auditor_ai.statements` | Deterministic assembly, traceability, tie-out checks, export. |
+| `auditor_ai.mapping` | Chart rules and triage (implemented); saved mappings and the LLM agent (planned). |
+| `auditor_ai.statements` | Builder, six release gates, release pipeline (implemented); export (planned). |
 | `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |
 | `auditor_ai.observability` | Structured, redacted logging; timings; LLM cost metrics. |
 
@@ -90,7 +92,7 @@ taxonomy file's header comment.
 
 ## Domain invariants (enforced today)
 
-- A `TrialBalance` has at least one row, `period_start <= period_end`, no
+- Every TB row has an account code. A `TrialBalance` has at least one row, `period_start <= period_end`, no
   duplicate (account code, currency) pair, and balances **exactly** per
   currency. A rounding tolerance for LBP is deliberately deferred: it is a
   business decision and, if adopted, will live in config.

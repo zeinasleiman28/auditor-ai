@@ -11,7 +11,7 @@ reference is never copied without review.
 | # | Step | Status |
 |---|---|---|
 | 1 | Taxonomy loader and validation | Done |
-| 2 | Port the deterministic core | Planned |
+| 2 | Port the deterministic core | Done |
 | 3 | Port ingest | Planned |
 | 4 | Synthetic fixtures | Planned |
 | 5 | Saved per-client mappings | Planned |
@@ -51,10 +51,13 @@ reference is never copied without review.
   - **Sections are subtotal lines in the YAML.** For example,
     `sofp.non_current_assets` is a subtotal line. A leaf line's section is
     the subtotal that lists it directly.
-  - **Mixed-sign figures are computed by the builder,** never written as YAML
-    subtotals. These are profit for the period, gross profit, operating
-    profit, and equity including current-year profit. IFRS 18 makes an
-    operating profit subtotal mandatory from 2027 (see open questions).
+  - **Mixed-sign figures are computed figures, declared in the YAML** (each
+    is a list of lines and figures to add and to subtract) and evaluated by
+    the builder; they are never subtotals. These are gross profit, operating
+    profit, profit before tax and profit for the period. `profit_to_equity`
+    names the profit added to equity. Keeping the definitions in data means
+    the IFRS 18 change (a mandatory operating profit subtotal from 2027) is a
+    YAML change, not a code change.
   - **`TrialBalance` keeps rejecting unbalanced TBs at construction.**
     `tb_balanced` still recomputes on its own as a second line of defence.
   - **One statement set per single-currency TB.** A mixed LBP/USD TB fails
@@ -78,6 +81,17 @@ reference is never copied without review.
   - A Hypothesis property test passes: any balanced TB with complete,
     approved mappings releases.
   - Coverage is at least 95%.
+- **Result:**
+  - All of the above hold (318 tests, 100% coverage).
+  - `ties_to_tb` independently recomputes every computed figure and equity
+    including profit, with a tampering test for each.
+  - Mutation score on the builder, gates, rules and triage is **98.9%**
+    (630/637). The 7 survivors are reviewed equivalent mutants, so every
+    killable mutant is killed; see [mutation-testing.md](mutation-testing.md).
+    It runs weekly and on demand in CI.
+  - Follow-up: the chart-class rule table lives in code (checked against the
+    taxonomy at startup). Move it to data with the saved client mappings in
+    step 5.
 
 ## 3. Port ingest
 
