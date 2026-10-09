@@ -25,8 +25,17 @@ def _write(tmp_path: Path, data: dict[str, Any] | str, name: str = "tax.yaml") -
 def test_committed_ifrs_full_taxonomy_loads() -> None:
     taxonomy = load_framework("ifrs_full")
     assert taxonomy.framework == "ifrs_full"
-    assert taxonomy.status in set(TaxonomyStatus)
-    assert taxonomy.lines_by_id()
+    assert taxonomy.status is TaxonomyStatus.DRAFT  # until an accountant reviews it
+    leaves = [line for line in taxonomy.lines_by_id().values() if line.sign is not None]
+    assert len(leaves) == 35  # the IAS 1 minimum line items
+    assert list(taxonomy.computed_by_id()) == [
+        "pl.gross_profit",
+        "pl.profit_loss_from_operating_activities",
+        "pl.profit_loss_before_tax",
+        "pl.profit_loss",
+    ]
+    assert taxonomy.profit_to_equity is not None
+    assert taxonomy.profit_to_equity.equity == "sofp.equity_before_profit"
 
 
 def test_load_framework_reads_from_configured_dir(

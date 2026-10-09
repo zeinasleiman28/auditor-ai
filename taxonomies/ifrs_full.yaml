@@ -1,47 +1,235 @@
 # =============================================================================
-# PLACEHOLDER — NOT A VALID FULL IFRS TAXONOMY.
-# A handful of example lines that illustrate the intended shape of the data.
-# Line ids, ordering, subtotals and signs must be reviewed by an accountant
-# before any real use. The schema is provisional until auditor_ai.taxonomy exists.
+# Full IFRS: statement of financial position and statement of profit or loss.
+# STATUS: DRAFT. NOT REVIEWED BY AN ACCOUNTANT. NOT FOR REAL USE.
+#
+# Leaf lines are the 35 minimum line items of IAS 1 (para 54 for financial
+# position, para 82 and the analysis of expenses by function for profit or
+# loss), grouped the way Lebanese audit firms usually present them.
+# IFRS 18 replaces IAS 1 for annual periods beginning on or after 1 Jan 2027;
+# revisit before FY2027 (see docs/roadmap.md, open domain questions).
+#
+# Line ids: <statement>.<snake_case IFRS Accounting Taxonomy element name>
+# (docs/architecture.md). Element names are NOT yet verified against a chosen
+# taxonomy version. Ids with no matching element (descriptive names):
+#   section subtotals (sofp.noncurrent_assets, sofp.current_assets,
+#   sofp.equity_before_profit, sofp.noncurrent_liabilities,
+#   sofp.current_liabilities, pl.income, pl.expenses), which the Lebanese
+#   chart rules target; sofp.noncurrent_borrowings, sofp.current_borrowings.
+#
+# sign: the normal balance of a leaf. "debit" leaves are presented as
+# (debits - credits); "credit" leaves as (credits - debits).
+# Mixed-sign figures (gross profit, operating profit, profit) are computed
+# figures, evaluated by the statement builder. The TB is pre-closing, so
+# profit for the period is added to equity (profit_to_equity).
 # =============================================================================
 framework: ifrs_full
-version: "0.0.0-placeholder"
-status: PLACEHOLDER
+version: "0.1.0-draft"
+status: DRAFT
 
-# sign: the normal balance of the line. "debit" lines are presented as
-# (debits - credits); "credit" lines as (credits - debits).
 statements:
   - id: sofp
     title: Statement of financial position
     lines:
-      - id: sofp.assets.current.cash
-        title: Cash and cash equivalents
+      # Non-current assets
+      - id: sofp.property_plant_and_equipment
+        title: Property, plant and equipment
         sign: debit
-      - id: sofp.assets.current.trade_receivables
+      - id: sofp.investment_property
+        title: Investment property
+        sign: debit
+      - id: sofp.intangible_assets_and_goodwill
+        title: Intangible assets and goodwill
+        sign: debit
+      - id: sofp.investments_accounted_for_using_equity_method
+        title: Investments accounted for using the equity method
+        sign: debit
+      - id: sofp.other_noncurrent_financial_assets
+        title: Other non-current financial assets
+        sign: debit
+      - id: sofp.deferred_tax_assets
+        title: Deferred tax assets
+        sign: debit
+      - id: sofp.other_noncurrent_nonfinancial_assets
+        title: Other non-current assets
+        sign: debit
+      - id: sofp.noncurrent_assets
+        title: Total non-current assets
+        subtotal_of:
+          - sofp.property_plant_and_equipment
+          - sofp.investment_property
+          - sofp.intangible_assets_and_goodwill
+          - sofp.investments_accounted_for_using_equity_method
+          - sofp.other_noncurrent_financial_assets
+          - sofp.deferred_tax_assets
+          - sofp.other_noncurrent_nonfinancial_assets
+      # Current assets
+      - id: sofp.inventories
+        title: Inventories
+        sign: debit
+      - id: sofp.trade_and_other_current_receivables
         title: Trade and other receivables
         sign: debit
-      - id: sofp.assets.noncurrent.ppe
-        title: Property, plant and equipment (net)
+      - id: sofp.current_tax_assets
+        title: Current tax assets
         sign: debit
-      - id: sofp.assets.total
+      - id: sofp.other_current_financial_assets
+        title: Other current financial assets
+        sign: debit
+      - id: sofp.cash_and_cash_equivalents
+        title: Cash and cash equivalents
+        sign: debit
+      - id: sofp.other_current_nonfinancial_assets
+        title: Other current assets
+        sign: debit
+      - id: sofp.current_assets
+        title: Total current assets
+        subtotal_of:
+          - sofp.inventories
+          - sofp.trade_and_other_current_receivables
+          - sofp.current_tax_assets
+          - sofp.other_current_financial_assets
+          - sofp.cash_and_cash_equivalents
+          - sofp.other_current_nonfinancial_assets
+      - id: sofp.assets
         title: Total assets
         subtotal_of:
-          - sofp.assets.current.cash
-          - sofp.assets.current.trade_receivables
-          - sofp.assets.noncurrent.ppe
-      - id: sofp.liabilities.current.trade_payables
-        title: Trade and other payables
-        sign: credit
-      - id: sofp.equity.share_capital
+          - sofp.noncurrent_assets
+          - sofp.current_assets
+      # Equity (profit for the period is added by profit_to_equity)
+      - id: sofp.issued_capital
         title: Share capital
         sign: credit
+      - id: sofp.other_reserves
+        title: Reserves
+        sign: credit
+      - id: sofp.retained_earnings
+        title: Retained earnings brought forward
+        sign: credit
+      - id: sofp.equity_before_profit
+        title: Equity before profit for the period
+        subtotal_of:
+          - sofp.issued_capital
+          - sofp.other_reserves
+          - sofp.retained_earnings
+      # Non-current liabilities
+      - id: sofp.noncurrent_borrowings
+        title: Non-current borrowings
+        sign: credit
+      - id: sofp.noncurrent_provisions_for_employee_benefits
+        title: Employee benefit obligations (e.g. end-of-service indemnity)
+        sign: credit
+      - id: sofp.other_noncurrent_provisions
+        title: Non-current provisions
+        sign: credit
+      - id: sofp.deferred_tax_liabilities
+        title: Deferred tax liabilities
+        sign: credit
+      - id: sofp.other_noncurrent_liabilities
+        title: Other non-current liabilities
+        sign: credit
+      - id: sofp.noncurrent_liabilities
+        title: Total non-current liabilities
+        subtotal_of:
+          - sofp.noncurrent_borrowings
+          - sofp.noncurrent_provisions_for_employee_benefits
+          - sofp.other_noncurrent_provisions
+          - sofp.deferred_tax_liabilities
+          - sofp.other_noncurrent_liabilities
+      # Current liabilities
+      - id: sofp.trade_and_other_current_payables
+        title: Trade and other payables
+        sign: credit
+      - id: sofp.current_borrowings
+        title: Current borrowings (incl. bank overdrafts)
+        sign: credit
+      - id: sofp.current_tax_liabilities
+        title: Current tax liabilities
+        sign: credit
+      - id: sofp.other_current_provisions
+        title: Current provisions
+        sign: credit
+      - id: sofp.other_current_liabilities
+        title: Other current liabilities
+        sign: credit
+      - id: sofp.current_liabilities
+        title: Total current liabilities
+        subtotal_of:
+          - sofp.trade_and_other_current_payables
+          - sofp.current_borrowings
+          - sofp.current_tax_liabilities
+          - sofp.other_current_provisions
+          - sofp.other_current_liabilities
+      - id: sofp.liabilities
+        title: Total liabilities
+        subtotal_of:
+          - sofp.noncurrent_liabilities
+          - sofp.current_liabilities
 
   - id: pl
-    title: Statement of comprehensive income
+    title: Statement of profit or loss
     lines:
+      # Income
       - id: pl.revenue
         title: Revenue
         sign: credit
+      - id: pl.other_income
+        title: Other income
+        sign: credit
+      - id: pl.finance_income
+        title: Finance income
+        sign: credit
+      - id: pl.income
+        title: Total income
+        subtotal_of:
+          - pl.revenue
+          - pl.other_income
+          - pl.finance_income
+      # Expenses (by function)
       - id: pl.cost_of_sales
         title: Cost of sales
         sign: debit
+      - id: pl.distribution_costs
+        title: Distribution costs
+        sign: debit
+      - id: pl.administrative_expense
+        title: Administrative expenses
+        sign: debit
+      - id: pl.other_expense_by_function
+        title: Other expenses
+        sign: debit
+      - id: pl.finance_costs
+        title: Finance costs
+        sign: debit
+      - id: pl.income_tax_expense_continuing_operations
+        title: Income tax expense
+        sign: debit
+      - id: pl.expenses
+        title: Total expenses
+        subtotal_of:
+          - pl.cost_of_sales
+          - pl.distribution_costs
+          - pl.administrative_expense
+          - pl.other_expense_by_function
+          - pl.finance_costs
+          - pl.income_tax_expense_continuing_operations
+    computed:
+      - id: pl.gross_profit
+        title: Gross profit
+        add: [pl.revenue]
+        subtract: [pl.cost_of_sales]
+      - id: pl.profit_loss_from_operating_activities
+        title: Operating profit
+        add: [pl.gross_profit, pl.other_income]
+        subtract: [pl.distribution_costs, pl.administrative_expense, pl.other_expense_by_function]
+      - id: pl.profit_loss_before_tax
+        title: Profit before tax
+        add: [pl.profit_loss_from_operating_activities, pl.finance_income]
+        subtract: [pl.finance_costs]
+      - id: pl.profit_loss
+        title: Profit for the period
+        add: [pl.profit_loss_before_tax]
+        subtract: [pl.income_tax_expense_continuing_operations]
+
+profit_to_equity:
+  profit: pl.profit_loss
+  equity: sofp.equity_before_profit
