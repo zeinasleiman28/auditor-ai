@@ -1,11 +1,28 @@
 """Statements: deterministic assembly of draft financial statements.
 
-Responsibilities (not yet implemented):
+Implemented:
 
-* Aggregate TB rows into taxonomy lines using approved mappings only.
-* Apply sign conventions and subtotals defined in taxonomy data, not code.
-* Keep, for every figure, the list of TB rows that compose it (traceability).
-* Run tie-out checks (e.g. assets = liabilities + equity; net income flows to
-  equity) and report failures; never "fix" numbers to make them tie.
-* Export the result (format to be decided).
+* ``build_statements``: aggregate TB rows into taxonomy lines, apply sign
+  conventions, subtotals and computed figures from taxonomy data (not code),
+  and keep for every line the TB accounts that compose it (traceability).
+
+Planned: release gates and the release pipeline (this step), export (step 8).
+Numbers are never "fixed" to make them tie; failures are reported.
 """
+
+from auditor_ai.statements.builder import BuildError, build_statements
+from auditor_ai.statements.models import (
+    BuiltStatement,
+    FinancialStatements,
+    StatementFigure,
+    StatementLine,
+)
+
+__all__ = [
+    "BuildError",
+    "BuiltStatement",
+    "FinancialStatements",
+    "StatementFigure",
+    "StatementLine",
+    "build_statements",
+]
