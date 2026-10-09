@@ -56,6 +56,14 @@ All tasks run through poethepoet: `uv run poe <task>`.
 | `test` | `pytest` with coverage, fails under 95% |
 | `check` | lint + format-check + typecheck + test (same as CI) |
 
+Hypothesis uses profiles (registered in `tests/conftest.py`): `dev` is the
+default for local runs and pre-commit and uses few examples; CI sets
+`HYPOTHESIS_PROFILE=ci` for the full count. Set example counts in the profiles,
+never per test with `@settings(max_examples=...)`. Keep the local suite under
+about 5 s; if it grows past that, lower `dev` counts or speed up tests rather
+than skipping them. To run the full count locally:
+`HYPOTHESIS_PROFILE=ci uv run poe test`.
+
 Mutation testing (mutmut) runs in CI only (`.github/workflows/mutation.yml`,
 weekly and on demand) or in WSL; see `docs/mutation-testing.md`.
 
