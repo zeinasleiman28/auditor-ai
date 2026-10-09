@@ -3,9 +3,9 @@
 Auditor AI turns a client's trial balance into draft full IFRS financial
 statements (the framework adopted in Lebanon).
 
-Status: scaffold. Only the domain contracts (`src/auditor_ai/domain/`) and
-configuration (`src/auditor_ai/config.py`) are implemented; every other module is a
-docstring describing its future responsibility.
+Status: scaffold. The domain contracts (`src/auditor_ai/domain/`), configuration
+(`src/auditor_ai/config.py`) and the taxonomy loader (`src/auditor_ai/taxonomy/`) are
+implemented; every other module is a docstring describing its future responsibility.
 
 ## Design principles (non-negotiable)
 
@@ -25,7 +25,10 @@ docstring describing its future responsibility.
    require code changes. See
    [ADR 0003](adr/0003-reporting-framework-full-ifrs.md).
 6. **Money is `Decimal`, never `float`.** Every amount carries an explicit
-   currency. See [ADR 0002](adr/0002-amount-input-policy.md).
+   currency. See [ADR 0002](adr/0002-amount-input-policy.md). Exchange rates
+   and price indices are data with a source and effective date, applied by
+   deterministic code only; see
+   [ADR 0004](adr/0004-hyperinflation-and-fx-rates.md) (proposed).
 7. **TB content is untrusted input.** Account names may contain prompt
    injection. Everything is validated at boundaries with Pydantic.
 8. **Client data is confidential.** Real TBs are never committed, secrets live
@@ -64,6 +67,26 @@ field that can carry an amount.
 | `auditor_ai.statements` | Deterministic assembly, traceability, tie-out checks, export. |
 | `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |
 | `auditor_ai.observability` | Structured, redacted logging; timings; LLM cost metrics. |
+
+## Taxonomy line ids
+
+Line ids follow the pattern `<statement>.<name>` (lowercase letters, digits,
+`_` and `.`, as enforced by `LineId`), for example `sofp.cash_and_cash_equivalents`.
+
+Where the IFRS Accounting Taxonomy has an element for the line, `<name>` is
+that element's name converted to snake_case. For example,
+`CashAndCashEquivalents` becomes `cash_and_cash_equivalents`. This keeps
+mappings defensible ("this account maps to the IFRS element X") and keeps a
+later XBRL export possible. If the conversion is ever ambiguous, an explicit
+element-name field can be added to `Line` without changing ids.
+
+Lines with no matching element, such as section subtotals or presentation
+groupings, use a descriptive snake_case name. They are listed as such in the
+taxonomy file's header comment.
+
+> **TODO (owner: Zeina):** choose the IFRS Accounting Taxonomy version the ids
+> are aligned with, and record it in the taxonomy YAML. Verify each element name
+> against that version before `ifrs_full.yaml` moves to `REVIEWED`.
 
 ## Domain invariants (enforced today)
 

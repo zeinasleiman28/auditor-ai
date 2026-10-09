@@ -40,3 +40,34 @@ def make_tb() -> Any:
         return tb
 
     return _make
+
+
+@pytest.fixture
+def taxonomy_data() -> dict[str, Any]:
+    """A small, valid taxonomy as plain data (what a YAML file parses to)."""
+    return {
+        "framework": "test_framework",
+        "version": "1.0",
+        "status": "DRAFT",
+        "statements": [
+            {
+                "id": "sofp",
+                "title": "Statement of financial position",
+                "lines": [
+                    {"id": "sofp.cash", "title": "Cash", "sign": "debit"},
+                    {"id": "sofp.receivables", "title": "Receivables", "sign": "debit"},
+                    {
+                        "id": "sofp.current_assets",
+                        "title": "Current assets",
+                        "subtotal_of": ["sofp.cash", "sofp.receivables"],
+                    },
+                    {"id": "sofp.payables", "title": "Payables", "sign": "credit"},
+                ],
+            },
+            {
+                "id": "pl",
+                "title": "Statement of profit or loss",
+                "lines": [{"id": "pl.revenue", "title": "Revenue", "sign": "credit"}],
+            },
+        ],
+    }

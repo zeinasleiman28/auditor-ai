@@ -1,0 +1,202 @@
+# Roadmap
+
+Ordered steps. Each step ends with something measurable. A step is done only
+when its "Done when" line is true and `uv run poe check` passes.
+
+Steps 2 and 3 port the Step 1 reference implementation (deterministic core,
+loader, sample TB), adapted to `auditor_ai.domain`, to taxonomy line ids and
+to the input policy in [ADR 0002](adr/0002-amount-input-policy.md). The
+reference is never copied without review.
+
+| # | Step | Status |
+|---|---|---|
+| 1 | Taxonomy loader and validation | Done |
+| 2 | Port the deterministic core | Planned |
+| 3 | Port ingest | Planned |
+| 4 | Synthetic fixtures | Planned |
+| 5 | Saved per-client mappings | Planned |
+| 6 | LLM mapping agent | Planned |
+| 7 | Evals on the synthetic set | Planned |
+| 8 | Export | Planned |
+| 9 | Accountant review UI | Planned |
+| 10 | AgentOps | Planned |
+| 11 | Security and reliability | Planned |
+
+## 1. Taxonomy loader and validation
+
+- **Goal:** load framework YAML from `get_settings().taxonomy_dir` into
+  frozen Pydantic models (`Taxonomy`, `Statement`, `Line`).
+- **Done when:**
+  - `taxonomies/ifrs_full.yaml` loads.
+  - YAML is read with a safe loader that rejects duplicate keys.
+  - `status` is one of `PLACEHOLDER`, `DRAFT`, `REVIEWED`.
+  - Each of these rules fails with its own error and has a test:
+    - line ids are unique;
+    - a line has exactly one of `sign` and `subtotal_of`;
+    - `subtotal_of` references existing lines in the same statement;
+    - subtotals contain no cycles;
+    - all children of a subtotal share one sign;
+    - `framework`, `version` and `status` are present.
+
+## 2. Port the deterministic core
+
+- **Goal:** port the reference implementation, adapted to `auditor_ai.domain`
+  and taxonomy line ids:
+  - `to_cents`;
+  - Lebanese chart-class rules and triage;
+  - the statement builder, with every figure traceable to its account codes;
+  - the six release gates;
+  - the release pipeline and the `MappingProposer` protocol.
+- **Design notes:**
+  - **Sections are subtotal lines in the YAML.** For example,
+    `sofp.non_current_assets` is a subtotal line. A leaf line's section is
+    the subtotal that lists it directly.
+  - **Mixed-sign figures are computed by the builder,** never written as YAML
+    subtotals. These are profit for the period, gross profit, operating
+    profit, and equity including current-year profit. IFRS 18 makes an
+    operating profit subtotal mandatory from 2027 (see open questions).
+  - **`TrialBalance` keeps rejecting unbalanced TBs at construction.**
+    `tb_balanced` still recomputes on its own as a second line of defence.
+  - **One statement set per single-currency TB.** A mixed LBP/USD TB fails
+    with a build error that points to
+    [ADR 0004](adr/0004-hyperinflation-and-fx-rates.md), until translation
+    exists.
+  - **`account_code` becomes required on `TrialBalanceRow`.** Gates and chart
+    rules key on it.
+  - **Auto-passed mappings count as final for the gates.** No statements are
+    released without an accountant's recorded sign-off (step 9).
+- **Done when:**
+  - `ifrs_full.yaml` holds the 35 IAS 1 line items, with `status: DRAFT`.
+  - The sample TB releases with exact figures.
+  - Each gate has a test showing it blocks release:
+    - `tb_balanced`
+    - `mapping_coverage`
+    - `mappings_final`
+    - `ties_to_tb`
+    - `assets_eq_liabilities_plus_equity`
+    - `yoy_changes`
+  - A Hypothesis property test passes: any balanced TB with complete,
+    approved mappings releases.
+  - Coverage is at least 95%.
+
+## 3. Port ingest
+
+- **Goal:** turn a CSV or XLSX file into a validated `TrialBalance`. The
+  ported loader:
+  - accepts EN/FR/AR headers and finds the header row;
+  - caps file size and row count;
+  - never evaluates formulas;
+  - reports every bad row with its row number.
+- **Done when:**
+  - The reference loader tests are ported.
+  - The ADR 0002 conversions are explicit and recorded per row, never
+    silent. These cover floats, `(500)`-style negatives and negative column
+    values.
+  - A formula cell without a cached value is a row error, not a silent 0,
+    and has a test.
+  - Bidi override and isolate characters (U+202A–U+202E, U+2066–U+2069) are
+    stripped from names, and a note is recorded for each row affected.
+    Legitimate marks (RLM, LRM, ZWNJ) are kept. Overlong names are rejected,
+    not truncated.
+  - New dependencies (`openpyxl`, `defusedxml`) are approved before they are
+    added.
+
+## 4. Synthetic fixtures
+
+- **Goal:** cover the cases the ported sample TB (`tb_small_usd.csv`) does
+  not.
+- **Done when:** fixtures exist in `data/synthetic/` for:
+  - Arabic, French and mixed account names;
+  - an LBP plus USD TB;
+  - an unbalanced TB, which must fail at ingest;
+  - a prior-year TB that exercises `yoy_changes`.
+
+  Each fixture has ground-truth mappings and an expected outcome.
+
+## 5. Saved per-client mappings
+
+- **Goal:** persist approved mappings per client and reuse them next period
+  (`source: prior_year`). This sits alongside the chart rules ported in
+  step 2.
+- **Done when:** in a second period, only new, changed or ambiguous accounts
+  reach triage.
+
+## 6. LLM mapping agent
+
+- **Goal:** implement `MappingProposer`. The agent proposes mappings only,
+  never numbers, and only to line ids that exist in the loaded taxonomy.
+- **Done when:**
+  - The agent's output is `MappingDecision` only.
+  - Timeouts, API errors and malformed responses route the affected accounts
+    to review (failure matrix row 5).
+  - Tests use a fake client.
+
+## 7. Evals on the synthetic set
+
+- **Goal:** measure mapping quality and gate outcomes.
+- **Done when:** one command reproduces these metrics from the synthetic
+  set: mapping accuracy, review rate, gate outcomes, and undetected errors
+  (target 0).
+
+## 8. Export
+
+- **Goal:** Excel and PDF output of released statements.
+- **Done when:**
+  - Every text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage
+    return is escaped against formula injection.
+  - A test exports a malicious account name and passes.
+
+## 9. Accountant review UI
+
+- **Goal:** a review screen, not a chat. It lists flagged mappings with their
+  reason and confidence and lets the accountant approve or correct each one.
+- **Done when:**
+  - Release is possible only when all gates pass and the accountant signs off.
+  - The sign-off is recorded as an audit trail: who, when, and which mapping
+    version.
+
+## 10. AgentOps
+
+- **Goal:** traces and metrics, e.g. with Langfuse or OpenTelemetry.
+- **Done when:**
+  - These are recorded: latency, tokens, cost, cost per successful TB, tool
+    failures and retries.
+  - Nothing sensitive is recorded: no account names, amounts, client
+    identifiers or keys.
+
+## 11. Security and reliability
+
+- **Done when:**
+  - `docs/threat-model.md` is filled in.
+  - Red-team tests cover prompt injection in account names, malformed files
+    and API failures.
+  - Every row in `docs/failure-matrix.md` names a test.
+  - The eval gate runs in CI.
+
+## Open domain questions
+
+To answer with primary sources or the firm before the dependent step is
+built:
+
+- **IAS 29 (hyperinflation):** does it apply to the client's functional
+  currency, and from which period? If it does, restatement is a separate
+  deterministic step with its own data (price indices). See
+  [ADR 0004](adr/0004-hyperinflation-and-fx-rates.md).
+- **IAS 21 (foreign currency):** what is each client's functional currency,
+  and which LBP/USD rate applies to which balances and periods? See
+  [ADR 0004](adr/0004-hyperinflation-and-fx-rates.md).
+- **IFRS 18:** it replaces IAS 1 for annual periods beginning on or after
+  1 January 2027, with new P&L categories and a mandatory operating profit
+  subtotal. To verify against the standard before FY2027 statements are
+  built.
+- **Taxonomy review:**
+  - An accountant must review `ifrs_full.yaml` (line items, order, signs)
+    before its status moves to `REVIEWED`.
+  - The IFRS Accounting Taxonomy version for line ids is not chosen yet.
+- **Firm thresholds and conventions** (assumptions in the code until
+  confirmed):
+  - the TB export layout;
+  - whether chart classes 8 and 9 appear;
+  - the materiality threshold for "always review" (5% of total debits);
+  - the YoY flag threshold (25%);
+  - whether a human override of a rule violation needs a written reason.

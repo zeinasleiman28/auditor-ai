@@ -62,7 +62,8 @@ Run `uv run poe check` before declaring any change done.
 
 - `src/auditor_ai/domain/`: Pydantic contracts (implemented).
 - `src/auditor_ai/config.py`: all configuration (implemented). Read settings via `get_settings()` only.
-- `src/auditor_ai/{ingest,mapping,statements,taxonomy,observability}/`: docstring stubs
+- `src/auditor_ai/taxonomy/`: taxonomy models and YAML loader (implemented).
+- `src/auditor_ai/{ingest,mapping,statements,observability}/`: docstring stubs
   describing each module's responsibility. Do not add fake implementations.
 - `taxonomies/`: framework YAML (currently a PLACEHOLDER). Full IFRS only;
   see docs/adr/0003.
@@ -70,6 +71,8 @@ Run `uv run poe check` before declaring any change done.
 - `evals/`: evaluation plan.
 - `data/synthetic/` (committed, fabricated only), `data/private/` (gitignored).
 - `docs/`: architecture, ADRs, failure matrix, threat model.
+- `docs/roadmap.md`: ordered build steps with "done when" criteria and open
+  domain questions. Work on the next planned step; update its status when done.
 
 ## Conventions
 

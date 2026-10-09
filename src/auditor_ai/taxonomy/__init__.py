@@ -1,9 +1,22 @@
-"""Taxonomy: load and validate reporting frameworks from versioned YAML files.
+"""Taxonomy: reporting frameworks loaded from versioned YAML files.
 
-Responsibilities (not yet implemented):
-
-* Load files from ``taxonomies/`` (full IFRS first, Lebanese format later).
-* Validate structure with Pydantic: unique line ids, ordering, subtotal
-  formulas referencing existing lines, sign conventions.
-* Adding a framework must require a new YAML file only, never a code change.
+* Files live in ``get_settings().taxonomy_dir`` (full IFRS first, Lebanese
+  format later); ``load_framework(name)`` reads ``<name>.yaml`` from there.
+* Structure is validated with Pydantic at load time: unique ids, leaf or
+  subtotal, same-statement references, no cycles, uniform-sign subtotals.
+* Adding a framework requires a new YAML file only, never a code change.
 """
+
+from auditor_ai.taxonomy.loader import TaxonomyError, load_framework, load_taxonomy
+from auditor_ai.taxonomy.models import Line, Sign, Statement, Taxonomy, TaxonomyStatus
+
+__all__ = [
+    "Line",
+    "Sign",
+    "Statement",
+    "Taxonomy",
+    "TaxonomyError",
+    "TaxonomyStatus",
+    "load_framework",
+    "load_taxonomy",
+]
