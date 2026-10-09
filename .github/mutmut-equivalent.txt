@@ -1,0 +1,16 @@
+# Surviving mutants reviewed as EQUIVALENT: no test can kill them because the
+# mutated code behaves identically. The mutation workflow fails on any other
+# mutant that is not killed. Review a new survivor before adding it here, and
+# record why in docs/mutation-testing.md. Mutant names include an index that
+# shifts when the function changes; re-review the list when that happens.
+#
+# sum(..., ZERO) -> sum(...): the start value becomes int 0, which equals
+# Decimal(0) and turns back into a Decimal once any Decimal is added or subtracted.
+auditor_ai.statements.gates.xǁ_Recomputeǁamount__mutmut_4
+auditor_ai.statements.gates.x_gate_balance_sheet_balances__mutmut_21
+auditor_ai.statements.gates.x_gate_balance_sheet_balances__mutmut_29
+auditor_ai.statements.builder.xǁ_Evaluatorǁamount__mutmut_7
+auditor_ai.statements.builder.xǁ_Evaluatorǁamount__mutmut_13
+auditor_ai.statements.builder.xǁ_Evaluatorǁamount__mutmut_21
+# flags += [...] -> flags = [...]: flags is always empty at that point.
+auditor_ai.mapping.triage.x_triage__mutmut_12

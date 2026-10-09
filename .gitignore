@@ -33,6 +33,7 @@ htmlcov/
 .tox/
 .nox/
 .cache/
+mutants/
 
 # --- Claude Code (personal, per-machine settings) ---
 .claude/settings.local.json
