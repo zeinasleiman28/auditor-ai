@@ -56,6 +56,9 @@ All tasks run through poethepoet: `uv run poe <task>`.
 | `test` | `pytest` with coverage, fails under 95% |
 | `check` | lint + format-check + typecheck + test (same as CI) |
 
+Mutation testing (mutmut) runs in CI only (`.github/workflows/mutation.yml`,
+weekly and on demand) or in WSL; see `docs/mutation-testing.md`.
+
 Run `uv run poe check` before declaring any change done.
 
 ## Layout
@@ -63,7 +66,9 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/domain/`: Pydantic contracts (implemented).
 - `src/auditor_ai/config.py`: all configuration (implemented). Read settings via `get_settings()` only.
 - `src/auditor_ai/taxonomy/`: taxonomy models and YAML loader (implemented).
-- `src/auditor_ai/{ingest,mapping,statements,observability}/`: docstring stubs
+- `src/auditor_ai/mapping/`: chart rules, triage, `MappingProposer` (implemented).
+- `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
+- `src/auditor_ai/{ingest,observability}/`: docstring stubs
   describing each module's responsibility. Do not add fake implementations.
 - `taxonomies/`: framework YAML (currently a PLACEHOLDER). Full IFRS only;
   see docs/adr/0003.
