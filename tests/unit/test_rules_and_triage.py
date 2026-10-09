@@ -123,7 +123,7 @@ def test_contra_balance_flagged(rules: ChartRules) -> None:
     decision = proposal("2813", "sofp.property_plant_and_equipment")
     result = triage(row("2813", credit="100"), decision, BIG, rules, POLICY)
     assert result.status is MappingStatus.NEEDS_REVIEW
-    assert any("opposite" in flag for flag in result.flags)
+    assert result.flags == ("balance is opposite to the line's normal side (contra account?)",)
 
 
 def test_debit_balance_on_credit_line_flagged(rules: ChartRules) -> None:
@@ -197,3 +197,55 @@ def test_policy_reads_thresholds_from_settings() -> None:
 
 def test_policy_defaults_to_get_settings() -> None:
     assert TriagePolicy.from_settings().auto_pass_confidence == Settings().auto_pass_confidence
+
+
+# --- Mutation-testing regressions -------------------------------------------
+
+
+def test_zero_balance_on_a_debit_line_is_not_a_contra(rules: ChartRules) -> None:
+    decision = proposal("213", "sofp.property_plant_and_equipment")
+    assert triage(row("213"), decision, BIG, rules, POLICY).status is MappingStatus.AUTO_PASSED
+
+
+def test_small_debit_on_a_credit_line_is_flagged(rules: ChartRules) -> None:
+    result = triage(row("701", debit="0.50"), proposal("701", "pl.revenue"), BIG, rules, POLICY)
+    assert result.flags == ("balance is opposite to the line's normal side (contra account?)",)
+
+
+def test_small_credit_on_a_debit_line_is_flagged(rules: ChartRules) -> None:
+    decision = proposal("213", "sofp.property_plant_and_equipment")
+    result = triage(row("213", credit="0.50"), decision, BIG, rules, POLICY)
+    assert result.flags == ("balance is opposite to the line's normal side (contra account?)",)
+
+
+def test_materiality_applies_to_small_totals(rules: ChartRules) -> None:
+    decision = proposal("701", "pl.revenue")
+    result = triage(row("701", credit="1"), decision, Decimal("1"), rules, POLICY)
+    assert result.flags == ("material balance",)
+
+
+def test_violation_message_names_the_allowed_sections(rules: ChartRules) -> None:
+    assert rules.violations("701", "sofp.cash_and_cash_equivalents") == [
+        "class 7 account cannot map to 'sofp.cash_and_cash_equivalents' (allowed: pl.income)"
+    ]
+    expected = (
+        "class 1 account cannot map to 'pl.revenue' (allowed: sofp.current_liabilities, "
+        "sofp.equity_before_profit, sofp.noncurrent_liabilities)"
+    )
+    assert rules.violations("1", "pl.revenue") == [expected]
+
+
+def test_narrow_violation_message(rules: ChartRules) -> None:
+    assert rules.violations("370", "sofp.cash_and_cash_equivalents") == [
+        "class 3 account cannot map to 'sofp.cash_and_cash_equivalents'"
+    ]
+
+
+def test_missing_rule_ids_are_all_listed(ifrs: Taxonomy) -> None:
+    sections = {"1": frozenset({"sofp.made_up", "sofp.also_made_up"})}
+    with pytest.raises(ChartRulesError) as exc_info:
+        ChartRules.for_taxonomy(ifrs, sections_by_class=sections)
+    assert str(exc_info.value) == (
+        "chart rules reference lines missing from taxonomy 'ifrs_full': "
+        "sofp.also_made_up, sofp.made_up"
+    )

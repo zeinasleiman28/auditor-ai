@@ -8,6 +8,7 @@ import pytest
 from auditor_ai.domain import MappingDecision, MappingStatus, TrialBalance, TrialBalanceRow
 from auditor_ai.statements import (
     FinancialStatements,
+    GateResult,
     PriorYear,
     StatementFigure,
     StatementLine,
@@ -446,3 +447,96 @@ def test_yoy_gate_runs_inside_run_gates(
     prior = PriorYear(_with_revenue(fs, "50000.00"))
     report = run_gates(sample_tb, sample_mappings, fs, ifrs, prior)
     assert [r.gate for r in report.failures] == ["yoy_changes"]
+
+
+# --- Mutation-testing regressions -------------------------------------------
+
+
+def test_unknown_account_listed_first_does_not_hide_later_mappings(
+    sample_tb: TrialBalance,
+    sample_mappings: list[MappingDecision],
+    fs: FinancialStatements,
+    ifrs: Taxonomy,
+    make_approved: Any,
+) -> None:
+    ghost = make_approved({"999": "pl.revenue"})
+    assert _ties(sample_tb, [*ghost, *sample_mappings], fs, ifrs) == ()
+
+
+def test_dropped_multi_account_line_lists_every_account(
+    sample_tb: TrialBalance,
+    sample_mappings: list[MappingDecision],
+    fs: FinancialStatements,
+    ifrs: Taxonomy,
+) -> None:
+    details = _ties(
+        sample_tb, sample_mappings, _drop_line(fs, "sofp.cash_and_cash_equivalents"), ifrs
+    )
+    assert (
+        "sofp.cash_and_cash_equivalents: missing from statements (TB accounts 512, 531)" in details
+    )
+
+
+def test_line_shown_without_its_accounts_is_caught(
+    sample_tb: TrialBalance,
+    sample_mappings: list[MappingDecision],
+    fs: FinancialStatements,
+    ifrs: Taxonomy,
+) -> None:
+    bad = _replace_line(fs, "sofp.cash_and_cash_equivalents", account_codes=())
+    details = _ties(sample_tb, sample_mappings, bad, ifrs)
+    assert "sofp.cash_and_cash_equivalents: shows accounts -, mappings give 512, 531" in details
+
+
+def test_line_shown_with_an_extra_account_is_caught(
+    sample_tb: TrialBalance,
+    sample_mappings: list[MappingDecision],
+    fs: FinancialStatements,
+    ifrs: Taxonomy,
+) -> None:
+    bad = _replace_line(fs, "sofp.cash_and_cash_equivalents", account_codes=("512", "531", "622"))
+    details = _ties(sample_tb, sample_mappings, bad, ifrs)
+    assert (
+        "sofp.cash_and_cash_equivalents: shows accounts 512, 531, 622, mappings give 512, 531"
+        in details
+    )
+
+
+def test_line_shown_with_accounts_it_should_not_have_is_caught(
+    sample_tb: TrialBalance,
+    sample_mappings: list[MappingDecision],
+    fs: FinancialStatements,
+    ifrs: Taxonomy,
+) -> None:
+    extra = StatementLine(line_id="sofp.investment_property", amount=D(0), account_codes=("512",))
+    sofp, pl = fs.statements
+    bad = fs.model_copy(
+        update={"statements": (sofp.model_copy(update={"lines": (*sofp.lines, extra)}), pl)}
+    )
+    details = _ties(sample_tb, sample_mappings, bad, ifrs)
+    assert "sofp.investment_property: shows accounts 512, mappings give -" in details
+
+
+def test_balance_sheet_gate_without_profit_link_reports_exactly(
+    fs: FinancialStatements, ifrs: Taxonomy
+) -> None:
+    no_link = ifrs.model_copy(update={"profit_to_equity": None})
+    assert gate_balance_sheet_balances(fs, no_link) == GateResult(
+        gate="assets_eq_liabilities_plus_equity",
+        passed=False,
+        details=("taxonomy declares no profit_to_equity",),
+    )
+
+
+def test_explicit_yoy_threshold_overrides_settings(fs: FinancialStatements, ifrs: Taxonomy) -> None:
+    prior = PriorYear(_with_revenue(fs, "110000.00"))  # +13.6%: under 25%, over 10%
+    assert not gate_yoy_changes(fs, prior, ifrs, threshold=D("0.10")).passed
+
+
+def test_statements_not_built_is_reported_exactly(
+    sample_tb: TrialBalance, sample_mappings: list[MappingDecision], ifrs: Taxonomy
+) -> None:
+    report = run_gates(sample_tb, sample_mappings, None, ifrs)
+    assert report.failures == (
+        GateResult(gate="statements_built", passed=False, details=("not built",)),
+    )

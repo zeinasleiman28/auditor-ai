@@ -99,7 +99,11 @@ def test_mixed_currency_tb_is_refused(ifrs: Taxonomy) -> None:
     tb = TrialBalance(
         entity="Dual SAL", period_start="2025-01-01", period_end="2025-12-31", rows=tuple(rows)
     )
-    with pytest.raises(BuildError, match=re.escape("more than one currency (LBP, USD)")):
+    message = (
+        "trial balance has more than one currency (LBP, USD); translation is not implemented "
+        "yet and no default rate is assumed (docs/adr/0004-hyperinflation-and-fx-rates.md)"
+    )
+    with pytest.raises(BuildError, match=f"^{re.escape(message)}$"):
         build_statements(tb, [], ifrs)
 
 
