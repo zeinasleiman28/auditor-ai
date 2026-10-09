@@ -90,7 +90,7 @@ taxonomy file's header comment.
 
 ## Domain invariants (enforced today)
 
-- A `TrialBalance` has at least one row, `period_start <= period_end`, no
+- Every TB row has an account code. A `TrialBalance` has at least one row, `period_start <= period_end`, no
   duplicate (account code, currency) pair, and balances **exactly** per
   currency. A rounding tolerance for LBP is deliberately deferred: it is a
   business decision and, if adopted, will live in config.

@@ -101,14 +101,6 @@ def test_same_account_code_in_different_currencies_is_allowed(make_row: Any, mak
     TrialBalance(**make_tb(rows))
 
 
-def test_rows_without_codes_are_not_treated_as_duplicates(make_row: Any, make_tb: Any) -> None:
-    rows = [
-        make_row(account_code=None, account_name="Divers", debit="0", credit="0"),
-        make_row(account_code=None, account_name="Divers", debit="0", credit="0"),
-    ]
-    TrialBalance(**make_tb(rows))
-
-
 def test_tb_is_immutable(make_row: Any, make_tb: Any) -> None:
     tb = TrialBalance(**make_tb([make_row(debit="0", credit="0")]))
     with pytest.raises(ValidationError):
@@ -228,6 +220,14 @@ def test_account_code_keeps_leading_zeros(make_row: Any) -> None:
     assert row.account_code == "0401"
 
 
-def test_account_code_is_optional(make_row: Any) -> None:
-    row = TrialBalanceRow(**make_row(account_code=None))
-    assert row.account_code is None
+@pytest.mark.parametrize("code", [None, "", "   "])
+def test_account_code_is_required(make_row: Any, code: str | None) -> None:
+    with pytest.raises(ValidationError, match="account_code"):
+        TrialBalanceRow(**make_row(account_code=code))
+
+
+def test_missing_account_code_is_rejected(make_row: Any) -> None:
+    row = make_row()
+    del row["account_code"]
+    with pytest.raises(ValidationError, match=r"account_code\s+Field required"):
+        TrialBalanceRow(**row)
