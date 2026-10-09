@@ -88,6 +88,18 @@ Run `uv run poe check` before declaring any change done.
 - Tests use synthetic data only.
 - Commits: Conventional Commits, atomic. No AI attribution in commits or PRs.
 
+## Git workflow
+
+- **Never push to `main`.** Every change goes through a branch, a PR into
+  `main`, and green CI before merging. Branch protection is not enforced yet
+  (it needs GitHub Pro on a private repo), so this is a convention to follow
+  without exception until it is.
+- **Dependabot PRs are never merged.** Zeina must be the only commit author.
+  For each Dependabot PR:
+  1. redo the same version bump in Zeina's own commit, on a branch;
+  2. open her own PR for it;
+  3. close the Dependabot PR with a comment linking the replacement PR.
+
 ## Renaming the project
 
 In code, the display name ("Auditor AI") is defined **only** in
