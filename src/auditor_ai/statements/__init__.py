@@ -9,7 +9,10 @@ Implemented:
 * Six release gates (``gates``), each recomputing from the TB and mappings
   independently of the builder; any failure blocks release.
 
-Planned: the release pipeline (this step), export (step 8).
+* ``try_release``: triage, build and gate; statements come back only when every
+  gate passes, and only as *ready for sign-off* (step 9 records the sign-off).
+
+Planned: export (step 8).
 Numbers are never "fixed" to make them tie; failures are reported.
 """
 
@@ -32,6 +35,7 @@ from auditor_ai.statements.models import (
     StatementFigure,
     StatementLine,
 )
+from auditor_ai.statements.release import ReleaseResult, triage_all, try_release
 
 __all__ = [
     "BuildError",
@@ -40,6 +44,7 @@ __all__ = [
     "GateReport",
     "GateResult",
     "PriorYear",
+    "ReleaseResult",
     "StatementFigure",
     "StatementLine",
     "build_statements",
@@ -50,4 +55,6 @@ __all__ = [
     "gate_ties_to_tb",
     "gate_yoy_changes",
     "run_gates",
+    "triage_all",
+    "try_release",
 ]
