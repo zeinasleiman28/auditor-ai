@@ -105,6 +105,13 @@ Run `uv run poe check` before declaring any change done.
   2. open her own PR for it;
   3. close the Dependabot PR with a comment linking the replacement PR.
 
+## Zeina's machine
+
+- **Ask before installing anything on Zeina's machine.** This includes WSL
+  and temporary installs, such as a binary downloaded to `/tmp`, a tool run
+  through `uvx`, or a Python fetched by uv outside the project. Project
+  dependencies already approved and added with `uv add` are not new installs.
+
 ## Renaming the project
 
 In code, the display name ("Auditor AI") is defined **only** in
