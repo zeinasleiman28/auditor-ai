@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from auditor_ai.taxonomy import Taxonomy, load_framework
+
 
 @pytest.fixture
 def make_row() -> Any:
@@ -71,3 +73,9 @@ def taxonomy_data() -> dict[str, Any]:
             },
         ],
     }
+
+
+@pytest.fixture(scope="session")
+def ifrs() -> Taxonomy:
+    """The committed full IFRS taxonomy, loaded once."""
+    return load_framework("ifrs_full")
