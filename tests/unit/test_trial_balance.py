@@ -215,6 +215,21 @@ def test_empty_or_control_character_names_are_rejected(make_row: Any, name: str)
         TrialBalanceRow(**make_row(account_name=name))
 
 
+@pytest.mark.parametrize(
+    "char",
+    ["\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"],
+)
+def test_bidi_override_and_isolate_characters_are_rejected(make_row: Any, char: str) -> None:
+    with pytest.raises(ValidationError, match="bidirectional override or isolate"):
+        TrialBalanceRow(**make_row(account_name=f"Ba{char}nk"))
+
+
+@pytest.mark.parametrize("char", ["\u200f", "\u200e", "\u200c"])  # RLM, LRM, ZWNJ
+def test_legitimate_arabic_format_characters_are_kept(make_row: Any, char: str) -> None:
+    name = f"مصرف{char} لبنان"
+    assert TrialBalanceRow(**make_row(account_name=name)).account_name == name
+
+
 def test_account_code_keeps_leading_zeros(make_row: Any) -> None:
     row = TrialBalanceRow(**make_row(account_code="0401"))
     assert row.account_code == "0401"
