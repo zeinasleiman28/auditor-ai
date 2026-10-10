@@ -18,6 +18,7 @@ Input policy for amounts (see docs/adr/0002-amount-input-policy.md):
   in Python, which would otherwise be accepted as ``1``).
 """
 
+from collections.abc import Mapping
 from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Annotated, Any
 
@@ -68,3 +69,47 @@ def to_cents(value: Decimal) -> Decimal:
     aggregated amounts keep their full precision.
     """
     return value.quantize(CENT, rounding=ROUND_HALF_EVEN)
+
+
+MINOR_UNITS: Mapping[str, int] = {
+    # 0 decimal places
+    "JPY": 0,
+    # 2 decimal places
+    "AED": 2,
+    "CAD": 2,
+    "CHF": 2,
+    "EGP": 2,
+    "EUR": 2,
+    "GBP": 2,
+    "LBP": 2,
+    "MAD": 2,
+    "QAR": 2,
+    "SAR": 2,
+    "SYP": 2,
+    "TRY": 2,
+    "USD": 2,
+    # 3 decimal places
+    "BHD": 3,
+    "IQD": 3,
+    "JOD": 3,
+    "KWD": 3,
+    "LYD": 3,
+    "OMR": 3,
+    "TND": 3,
+}
+"""ISO 4217 minor units (decimal places) for the currencies we accept.
+
+Deliberately limited to currencies expected in Lebanese and MENA trial
+balances. An unknown currency is an explicit error, never a silent default.
+"""
+
+
+def minor_unit(currency: str) -> int:
+    """Decimal places of ``currency`` (ISO 4217); raises for unknown currencies."""
+    try:
+        return MINOR_UNITS[currency]
+    except KeyError:
+        raise ValueError(
+            f"currency {currency!r} is not supported: its ISO 4217 minor unit is not "
+            "configured (add it to auditor_ai.domain.money.MINOR_UNITS)"
+        ) from None
