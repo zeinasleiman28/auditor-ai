@@ -12,7 +12,7 @@ reference is never copied without review.
 |---|---|---|
 | 1 | Taxonomy loader and validation | Done |
 | 2 | Port the deterministic core | Done |
-| 3 | Port ingest | Planned |
+| 3 | Port ingest | Done |
 | 4 | Synthetic fixtures | Planned |
 | 5 | Saved per-client mappings | Planned |
 | 6 | LLM mapping agent | Planned |
@@ -114,6 +114,33 @@ reference is never copied without review.
     not truncated.
   - New dependencies (`openpyxl`, `defusedxml`) are approved before they are
     added.
+- **Result:**
+  - **Formats and safety:** CSV, XLSX and XLSM; `.xls` is refused with advice.
+    Caps of 10 MB, 20,000 rows and 100 columns; 100 MB uncompressed for Excel
+    (zip-bomb guard). Excel XML is parsed only while defusedxml is active, and
+    a test proves an XML entity declaration is refused.
+  - **Nothing guessed:** the number format (`1,234.50`, `1 234,50`, `1.234,50`)
+    and encoding (UTF-8 or cp1256) are explicit. The CSV delimiter must be
+    the only one, among comma, semicolon and tab, that yields a header row.
+    The currency comes from a column or an option. A workbook with several
+    sheets holding data must name the sheet (I7).
+  - **Amounts (I1):** decimals are checked against the currency's ISO 4217
+    minor unit. A float within 1e-9 of a clean amount is rounded with a note;
+    a genuine extra decimal is an error.
+  - **Notes for the reviewer:** every conversion, skipped row (above the
+    header, blank, a matching totals row), hidden row or column, and formula
+    result used. A totals row that does not match the account rows is an
+    error.
+  - **Tests:** the synthetic sample `data/synthetic/tb_small_usd.csv` ingests
+    to exactly the step 2 fixture and is ready for sign-off with the same
+    figures. 491 tests, 100% coverage.
+  - **Follow-ups:**
+    - The release gates still compare "to the cent" (2 places) for every
+      currency. They should use the currency's minor unit (matters for
+      3-decimal currencies such as KWD).
+    - The float tolerance is absolute (1e-9). Very large Excel-computed
+      amounts can carry artefacts larger than that; they are errors today,
+      never silently accepted. Revisit with real files.
 
 ## 4. Synthetic fixtures
 

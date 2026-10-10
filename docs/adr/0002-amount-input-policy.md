@@ -36,3 +36,10 @@ explicit, logged and tested, never done silently by the domain model.
   testable and reviewable in one place.
 - Some real exports will be rejected until an ingest rule covers them. That is
   preferable to a silently wrong statement.
+
+## Implementation
+
+Implemented in `auditor_ai.ingest` (roadmap step 3). Floats are converted
+within a 1e-9 tolerance of the currency's ISO 4217 minor unit, with a note,
+and are rejected otherwise. Negative column values are moved to the other
+column, with a note per row. See `docs/failure-matrix.md`, rows 3 and 13.

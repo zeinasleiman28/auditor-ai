@@ -36,12 +36,12 @@ and on every push/PR (GitHub Actions, which also runs a Semgrep security scan).
 
 ## Status
 
-**Deterministic core done (roadmap step 2).** Implemented: domain contracts,
-centralised configuration, the taxonomy loader, Lebanese chart rules and
+**Deterministic core and ingest done (roadmap steps 2 and 3).** Implemented:
+domain contracts, centralised configuration, CSV/Excel ingest, the taxonomy
+loader, Lebanese chart rules and
 triage, the statement builder, six release gates and the release pipeline.
 Tested with 100% coverage, Hypothesis property tests and mutation testing.
-Not implemented yet: ingest, the LLM mapping agent, export, review UI,
-observability. See
+Not implemented yet: the LLM mapping agent, export, review UI, observability. See
 [docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and
 [evals/README.md](evals/README.md) for the evaluation plan.
