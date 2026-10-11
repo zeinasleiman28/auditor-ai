@@ -163,7 +163,7 @@ def test_non_numeric_or_non_finite_strings_are_rejected(make_row: Any, value: st
         TrialBalanceRow(**make_row(debit=value))
 
 
-@pytest.mark.parametrize("currency", ["usd", "US", "USDD", "", "$"])
+@pytest.mark.parametrize("currency", ["usd", "US", "USDD", "", "$", "XYZ"])
 def test_invalid_currency_is_rejected(make_row: Any, currency: str) -> None:
     with pytest.raises(ValidationError):
         TrialBalanceRow(**make_row(currency=currency))
