@@ -177,8 +177,11 @@ reference is never copied without review.
 
 - **Goal:** measure mapping quality and gate outcomes.
 - **Done when:** one command reproduces these metrics from the synthetic
-  set: mapping accuracy, review rate, gate outcomes, and undetected errors
-  (target 0).
+  set: mapping accuracy (overall and on rare categories), review rate, gate
+  outcomes, and undetected errors (target 0).
+- **Local vs cloud (the privacy constraint):** the same metrics, plus cost,
+  tokens and latency per TB, for a local model and a cloud model, so the
+  privacy trade-off is measured rather than assumed.
 
 ## 8. Export
 
