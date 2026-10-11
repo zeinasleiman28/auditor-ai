@@ -56,6 +56,14 @@ All tasks run through poethepoet: `uv run poe <task>`.
 | `test` | `pytest` with coverage, fails under 95% |
 | `check` | lint + format-check + typecheck + test (same as CI) |
 
+Hypothesis uses profiles (registered in `tests/conftest.py`): `dev` is the
+default for local runs and pre-commit and uses few examples; CI sets
+`HYPOTHESIS_PROFILE=ci` for the full count. Set example counts in the profiles,
+never per test with `@settings(max_examples=...)`. Keep the local suite under
+about 5 s; if it grows past that, lower `dev` counts or speed up tests rather
+than skipping them. To run the full count locally:
+`HYPOTHESIS_PROFILE=ci uv run poe test`.
+
 Mutation testing (mutmut) runs in CI only (`.github/workflows/mutation.yml`,
 weekly and on demand) or in WSL; see `docs/mutation-testing.md`.
 
@@ -104,6 +112,13 @@ Run `uv run poe check` before declaring any change done.
   1. redo the same version bump in Zeina's own commit, on a branch;
   2. open her own PR for it;
   3. close the Dependabot PR with a comment linking the replacement PR.
+
+## Zeina's machine
+
+- **Ask before installing anything on Zeina's machine.** This includes WSL
+  and temporary installs, such as a binary downloaded to `/tmp`, a tool run
+  through `uvx`, or a Python fetched by uv outside the project. Project
+  dependencies already approved and added with `uv add` are not new installs.
 
 ## Renaming the project
 

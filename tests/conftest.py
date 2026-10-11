@@ -1,10 +1,12 @@
 """Shared fixtures. All data here is synthetic."""
 
+import os
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 import pytest
+from hypothesis import settings
 
 from auditor_ai.domain import (
     AccountRef,
@@ -15,6 +17,12 @@ from auditor_ai.domain import (
     TrialBalanceRow,
 )
 from auditor_ai.taxonomy import Taxonomy, load_framework
+
+# Hypothesis profiles: "dev" (default; local runs and pre-commit) keeps the suite
+# fast, "ci" runs the full example count. CI sets HYPOTHESIS_PROFILE=ci.
+settings.register_profile("dev", max_examples=10, deadline=None)
+settings.register_profile("ci", max_examples=200, deadline=None)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
 
 
 @pytest.fixture

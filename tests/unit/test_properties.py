@@ -1,9 +1,13 @@
-"""Property tests: for ANY balanced TB and ANY complete mapping, the math holds."""
+"""Property tests: for ANY balanced TB and ANY complete mapping, the math holds.
+
+Example counts come from the Hypothesis profile (tests/conftest.py): few
+locally, 200 in CI.
+"""
 
 from datetime import date
 from decimal import Decimal
 
-from hypothesis import given, settings
+from hypothesis import given
 from hypothesis import strategies as st
 
 from auditor_ai.domain import (
@@ -71,7 +75,6 @@ def balanced_tb_and_mappings(draw: st.DrawFn) -> tuple[TrialBalance, list[Mappin
     return tb, mappings
 
 
-@settings(max_examples=200, deadline=None)
 @given(balanced_tb_and_mappings())
 def test_any_balanced_tb_with_complete_mappings_is_ready_for_sign_off(
     data: tuple[TrialBalance, list[MappingDecision]],
@@ -81,7 +84,6 @@ def test_any_balanced_tb_with_complete_mappings_is_ready_for_sign_off(
     assert result.ready_for_sign_off, result.report.failures
 
 
-@settings(max_examples=100, deadline=None)
 @given(balanced_tb_and_mappings(), st.data())
 def test_any_one_cent_change_to_any_line_is_caught(
     data: tuple[TrialBalance, list[MappingDecision]], pick: st.DataObject
@@ -100,7 +102,6 @@ def test_any_one_cent_change_to_any_line_is_caught(
     assert not gate_ties_to_tb(tb, mappings, tampered, IFRS).passed
 
 
-@settings(max_examples=200, deadline=None)
 @given(balanced_tb_and_mappings())
 def test_profit_is_income_minus_expenses(
     data: tuple[TrialBalance, list[MappingDecision]],
