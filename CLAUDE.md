@@ -2,6 +2,9 @@
 
 ## Project context
 
+Read `docs/project-brief.md` for background and decision history; where it
+disagrees with the repo, the repo wins.
+
 **Auditor AI** is an agentic system that turns a client's trial balance (TB)
 into draft **full IFRS** financial statements for small accounting/audit firms
 in Lebanon (full IFRS is the framework adopted there). TBs arrive as Excel/CSV
