@@ -111,6 +111,9 @@ Run `uv run poe check` before declaring any change done.
   `main`, and green CI before merging. Branch protection is not enforced yet
   (it needs GitHub Pro on a private repo), so this is a convention to follow
   without exception until it is.
+- **Merging.** Claude may merge a PR only when Zeina says "merge" and every CI
+  check on it is green, using a merge commit (`gh pr merge <n> --merge`).
+  Otherwise Zeina merges. Claude still never pushes to `main` directly.
 - **Dependabot PRs are never merged.** Zeina must be the only commit author.
   For each Dependabot PR:
   1. redo the same version bump in Zeina's own commit, on a branch;
