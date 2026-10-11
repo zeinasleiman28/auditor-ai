@@ -1,0 +1,128 @@
+"""Turn one spreadsheet cell into an exact ``Decimal`` amount (ADR 0002).
+
+Nothing is guessed and nothing changes silently:
+
+* Text is parsed with the file's explicit ``NumberFormat``. Grouping must be
+  well formed, so ``1,23,4`` is an error, not 1234. Currency symbols, letters
+  and scientific notation are errors.
+* ``(500)`` and ``-500`` are negative. Blank cells and ``-`` are zero.
+* An amount with more decimal places than the currency's ISO 4217 minor unit
+  is an error, whatever its type.
+* A float (Excel stores numbers as binary doubles) is taken from its shortest
+  representation when that is already clean, e.g. ``100.1``. If it is within
+  1e-9 of a clean amount, e.g. ``0.30000000000000004``, it is rounded and a
+  note says so. Anything else is an error.
+
+The sign is returned as parsed; moving a negative debit to the credit column
+is the loader's job, and it records a note when it does.
+"""
+
+import math
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+
+FLOAT_TOLERANCE = Decimal("1e-9")
+"""How far a float may sit from a clean minor-unit amount and still be rounded to it."""
+
+
+class AmountError(ValueError):
+    """A cell cannot be read as an amount; the message says why."""
+
+
+@dataclass(frozen=True)
+class NumberFormat:
+    """How a file writes numbers: thousands separators and decimal mark."""
+
+    name: str
+    thousands: tuple[str, ...]
+    decimal: str
+
+
+ENGLISH = NumberFormat("1,234.50", thousands=(",",), decimal=".")
+"""The default: comma thousands, point decimal."""
+FRENCH_SPACE = NumberFormat("1 234,50", thousands=(" ", chr(0xA0), chr(0x202F)), decimal=",")
+"""French with space thousands (plain, no-break or narrow no-break), comma decimal."""
+FRENCH_POINT = NumberFormat("1.234,50", thousands=(".",), decimal=",")
+"""French with point thousands, comma decimal."""
+
+
+def _pattern(fmt: NumberFormat) -> re.Pattern[str]:
+    sep = "|".join(re.escape(s) for s in fmt.thousands)
+    dec = re.escape(fmt.decimal)
+    grouped = rf"\d{{1,3}}(?:(?:{sep})\d{{3}})+"
+    return re.compile(rf"^(?:{grouped}|\d+)(?:{dec}(\d+))?$")
+
+
+_PATTERNS = {fmt: _pattern(fmt) for fmt in (ENGLISH, FRENCH_SPACE, FRENCH_POINT)}
+
+
+def _decimal_places(value: Decimal) -> int:
+    exponent = value.normalize().as_tuple().exponent
+    return max(0, -exponent) if isinstance(exponent, int) else 0
+
+
+def _check_places(value: Decimal, minor_unit: int, raw: object) -> Decimal:
+    if _decimal_places(value) > minor_unit:
+        raise AmountError(
+            f"{raw!r} has more than {minor_unit} decimal place(s), the currency's minor unit"
+        )
+    return value
+
+
+def _parse_text(text: str, fmt: NumberFormat) -> Decimal:
+    body = text.strip()
+    negative = False
+    if body.startswith("(") and body.endswith(")"):
+        negative, body = True, body[1:-1].strip()
+    elif body.startswith("-"):
+        negative, body = True, body[1:].strip()
+    pattern = _PATTERNS.get(fmt) or _pattern(fmt)
+    match = pattern.match(body)
+    if match is None:
+        raise AmountError(f"{text!r} is not an amount in format {fmt.name}")
+    integer = body[: match.start(1) - len(fmt.decimal)] if match.group(1) else body
+    for sep in fmt.thousands:
+        integer = integer.replace(sep, "")
+    digits = integer + ("." + match.group(1) if match.group(1) else "")
+    value = Decimal(digits)
+    return -value if negative else value
+
+
+def _parse_float(value: float, minor_unit: int) -> tuple[Decimal, list[str]]:
+    shortest = Decimal(repr(value))
+    if _decimal_places(shortest) <= minor_unit:
+        return shortest, []
+    exact = Decimal(value)
+    clean = exact.quantize(Decimal(1).scaleb(-minor_unit))
+    if abs(exact - clean) <= FLOAT_TOLERANCE:
+        return clean, [f"Excel value {value!r} rounded to {clean} (binary floating-point artefact)"]
+    raise AmountError(
+        f"{value!r} has more than {minor_unit} decimal place(s), the currency's minor unit"
+    )
+
+
+def parse_amount(
+    raw: object, *, number_format: NumberFormat = ENGLISH, minor_unit: int
+) -> tuple[Decimal, list[str]]:
+    """Parse a cell into an amount and the notes describing any conversion."""
+    if raw is None:
+        return Decimal(0), []
+    if isinstance(raw, bool):
+        raise AmountError(f"{raw!r} is not an amount")
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            raise AmountError(f"{raw!r} is not a finite amount")
+        return _parse_float(raw, minor_unit)
+    if isinstance(raw, int):
+        return Decimal(raw), []
+    if isinstance(raw, Decimal):
+        if not raw.is_finite():
+            raise AmountError(f"{raw!r} is not a finite amount")
+        return _check_places(raw, minor_unit, raw), []
+    if isinstance(raw, str):
+        if raw.strip() in ("", "-"):
+            return Decimal(0), []
+        # The pattern admits digits only, so Decimal() below cannot fail.
+        return _check_places(_parse_text(raw, number_format), minor_unit, raw), []
+    raise AmountError(f"{raw!r} ({type(raw).__name__}) is not an amount")

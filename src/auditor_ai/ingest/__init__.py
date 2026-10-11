@@ -1,13 +1,36 @@
-"""Ingest: parse client TB exports (Excel/CSV) into validated ``TrialBalance`` objects.
+"""Ingest: read client TB exports (CSV/Excel) into validated ``TrialBalance`` objects.
 
-Responsibilities (not yet implemented):
+* ``reader``: safe file reading (size, row, column and zip caps; defusedxml;
+  formulas reported, never evaluated; hidden rows and columns reported).
+* ``headers``: find the header row (English, French or Arabic) and map columns.
+* ``amounts``: exact ``Decimal`` amounts per ADR 0002, with explicit number
+  formats and ISO 4217 minor units.
+* ``loader``: ``load_trial_balance`` ties these together, reports every
+  problem with its row number, and records a note for every conversion.
 
-* Detect sheet, header row and column roles (code, name, debit, credit,
-  currency) in client-specific exports, including dual LBP/USD layouts.
-* Convert spreadsheet numbers to ``Decimal`` explicitly; Excel stores doubles,
-  so the conversion is a recorded, testable step, never implicit.
-* Normalise input-format quirks (e.g. a negative value in a debit column)
-  only through explicit, logged rules, never silently.
-* Treat every cell as untrusted text. File content is data, never instructions.
-* Fail loudly with a typed error on malformed files rather than guessing.
+Every cell is untrusted data, never instructions. Nothing is guessed: number
+format, encoding, currency and sheet are explicit, and anything ambiguous is an
+error. Dual-currency column layouts are out of scope until the firm confirms
+its export format.
 """
+
+from auditor_ai.ingest.amounts import ENGLISH, FRENCH_POINT, FRENCH_SPACE, NumberFormat
+from auditor_ai.ingest.loader import (
+    IngestError,
+    IngestNote,
+    IngestOptions,
+    IngestResult,
+    load_trial_balance,
+)
+
+__all__ = [
+    "ENGLISH",
+    "FRENCH_POINT",
+    "FRENCH_SPACE",
+    "IngestError",
+    "IngestNote",
+    "IngestOptions",
+    "IngestResult",
+    "NumberFormat",
+    "load_trial_balance",
+]

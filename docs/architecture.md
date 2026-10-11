@@ -3,9 +3,10 @@
 Auditor AI turns a client's trial balance into draft full IFRS financial
 statements (the framework adopted in Lebanon).
 
-Status: deterministic core implemented: domain contracts, configuration, the
-taxonomy loader, chart rules and triage (`mapping`), and the statement builder,
-release gates and release pipeline (`statements`). Ingest, the LLM agent,
+Status: deterministic core and ingest implemented: domain contracts,
+configuration, the taxonomy loader, CSV/Excel ingest (`ingest`), chart rules and
+triage (`mapping`), and the statement builder, release gates and release
+pipeline (`statements`). The LLM agent,
 export, the review UI and observability are docstrings describing their future
 responsibility (see [roadmap](roadmap.md)).
 
@@ -64,7 +65,7 @@ field that can carry an amount.
 |---|---|
 | `auditor_ai.domain` | Pydantic contracts: `TrialBalanceRow`, `TrialBalance`, `MappingDecision`. |
 | `auditor_ai.config` | All configuration (pydantic-settings, `AUDITOR_AI_` env vars). |
-| `auditor_ai.ingest` | Parse client exports into validated `TrialBalance` objects. |
+| `auditor_ai.ingest` | Read client CSV/Excel exports safely into a validated `TrialBalance`, with row-numbered errors and reviewer notes (implemented). |
 | `auditor_ai.mapping` | Chart rules and triage (implemented); saved mappings and the LLM agent (planned). |
 | `auditor_ai.statements` | Builder, six release gates, release pipeline (implemented); export (planned). |
 | `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |

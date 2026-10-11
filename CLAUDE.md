@@ -76,7 +76,8 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/taxonomy/`: taxonomy models and YAML loader (implemented).
 - `src/auditor_ai/mapping/`: chart rules, triage, `MappingProposer` (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
-- `src/auditor_ai/{ingest,observability}/`: docstring stubs
+- `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
+- `src/auditor_ai/observability/`: docstring stub
   describing each module's responsibility. Do not add fake implementations.
 - `taxonomies/`: framework YAML (currently a PLACEHOLDER). Full IFRS only;
   see docs/adr/0003.

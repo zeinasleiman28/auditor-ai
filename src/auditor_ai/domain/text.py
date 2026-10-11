@@ -7,7 +7,11 @@ characters that have no business in a label. Everything else is stored
 verbatim as plain data.
 
 Unicode *format* characters (category ``Cf``, e.g. the right-to-left mark
-U+200F) are allowed because Arabic exports legitimately contain them.
+U+200F or the zero-width non-joiner U+200C) are allowed because Arabic text
+legitimately contains them. The exception is the bidirectional *override and
+isolate* controls (U+202A-U+202E, U+2066-U+2069): they can make text display
+differently from what it contains ("Trojan Source"), so they are rejected.
+Ingest strips them explicitly, with a note; this is the backstop.
 """
 
 import unicodedata
@@ -15,12 +19,20 @@ from typing import Annotated
 
 from pydantic import AfterValidator, StringConstraints
 
+BIDI_CONTROLS = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+"""Bidirectional embedding/override (U+202A-U+202E) and isolate (U+2066-U+2069) controls."""
+
 
 def normalize_label(value: str) -> str:
-    """Return ``value`` NFC-normalised and trimmed; reject control characters."""
+    """Return ``value`` NFC-normalised and trimmed; reject control and bidi override characters."""
     normalized = unicodedata.normalize("NFC", value).strip()
     if any(unicodedata.category(char) == "Cc" for char in normalized):
         raise ValueError("text must not contain control characters")
+    if any(char in BIDI_CONTROLS for char in normalized):
+        raise ValueError(
+            "text must not contain bidirectional override or isolate characters "
+            "(U+202A-U+202E, U+2066-U+2069)"
+        )
     return normalized
 
 
