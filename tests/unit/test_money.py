@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from auditor_ai.domain.money import minor_unit, to_cents, to_minor_unit
+from auditor_ai.domain.money import minor_unit, to_minor_unit
 
 
 @pytest.mark.parametrize(
@@ -19,12 +19,8 @@ from auditor_ai.domain.money import minor_unit, to_cents, to_minor_unit
         ("0.015", "0.02"),
     ],
 )
-def test_to_cents_uses_bankers_rounding(value: str, expected: str) -> None:
-    assert to_cents(Decimal(value)) == Decimal(expected)
-
-
-def test_to_cents_always_has_two_places() -> None:
-    assert to_cents(Decimal("7")).as_tuple().exponent == -2
+def test_to_minor_unit_uses_bankers_rounding(value: str, expected: str) -> None:
+    assert to_minor_unit(Decimal(value), "USD") == Decimal(expected)
 
 
 @pytest.mark.parametrize(

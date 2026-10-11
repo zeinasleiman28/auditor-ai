@@ -42,7 +42,7 @@ reference is never copied without review.
 
 - **Goal:** port the reference implementation, adapted to `auditor_ai.domain`
   and taxonomy line ids:
-  - `to_cents`;
+  - `to_cents` (since replaced by `to_minor_unit`, see step 3 follow-ups);
   - Lebanese chart-class rules and triage;
   - the statement builder, with every figure traceable to its account codes;
   - the six release gates;
@@ -136,9 +136,9 @@ reference is never copied without review.
     to exactly the step 2 fixture and is ready for sign-off with the same
     figures. 491 tests, 100% coverage.
   - **Follow-ups:**
-    - The release gates still compare "to the cent" (2 places) for every
-      currency. They should use the currency's minor unit (matters for
-      3-decimal currencies such as KWD).
+    - Done: the release gates compare at the currency's ISO 4217 minor unit
+      (`to_minor_unit`), so a 0.001 KWD difference blocks release. The domain
+      `Currency` type accepts only currencies with a configured minor unit.
     - Done: the float tolerance is relative, so LBP-scale Excel artefacts
       (for example `110493826154.99998`) are rounded with a note instead of
       rejected. A float too large to hold the minor unit is an error.

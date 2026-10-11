@@ -108,18 +108,6 @@ Currency = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$"), AfterValidat
 """An ISO 4217 alphabetic currency code with a configured minor unit, e.g. ``LBP``."""
 
 
-CENT = Decimal("0.01")
-
-
-def to_cents(value: Decimal) -> Decimal:
-    """Round to two decimal places with banker's rounding (round half to even).
-
-    Used only to *compare* figures "to the cent" in tie-out checks. Stored and
-    aggregated amounts keep their full precision.
-    """
-    return value.quantize(CENT, rounding=ROUND_HALF_EVEN)
-
-
 def to_minor_unit(value: Decimal, currency: str) -> Decimal:
     """Round to the currency's ISO 4217 minor unit with banker's rounding (half to even).
 

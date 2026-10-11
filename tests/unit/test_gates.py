@@ -130,6 +130,17 @@ def test_balanced_tb_passes(sample_tb: TrialBalance) -> None:
     assert gate_tb_balanced(sample_tb).passed
 
 
+def test_kwd_tb_off_by_one_fils_is_caught(sample_tb: TrialBalance) -> None:
+    # "To the cent" would round -0.001 to 0.00 and pass; KWD has 3 decimals.
+    rows = [
+        TrialBalanceRow.model_construct(**{**row.model_dump(), "currency": "KWD"})
+        for row in sample_tb.rows
+    ]
+    rows[0] = TrialBalanceRow.model_construct(**{**rows[0].model_dump(), "credit": D("50000.001")})
+    tb = TrialBalance.model_construct(**{**sample_tb.model_dump(), "rows": tuple(rows)})
+    assert gate_tb_balanced(tb).details == ("KWD: debits - credits = -0.001",)
+
+
 # --- 2. mapping_coverage -----------------------------------------------------
 
 
@@ -217,6 +228,72 @@ def test_tampered_leaf_amount_is_caught(
     assert _ties(sample_tb, sample_mappings, bad, ifrs) == (
         "sofp.inventories: shows 15000.01, TB gives 15000.00",
     )
+
+
+@pytest.fixture
+def kwd(
+    sample_tb: TrialBalance, sample_mappings: list[MappingDecision], ifrs: Taxonomy
+) -> tuple[TrialBalance, FinancialStatements]:
+    """The sample TB in KWD (3 decimal places) and its statements."""
+    rows = [row.model_copy(update={"currency": "KWD"}) for row in sample_tb.rows]
+    tb = TrialBalance(**{**sample_tb.model_dump(), "rows": rows})
+    return tb, build_statements(tb, sample_mappings, ifrs)
+
+
+def test_kwd_statements_pass_every_gate(
+    kwd: tuple[TrialBalance, FinancialStatements],
+    sample_mappings: list[MappingDecision],
+    ifrs: Taxonomy,
+) -> None:
+    tb, fs = kwd
+    assert fs.currency == "KWD"
+    assert run_gates(tb, sample_mappings, fs, ifrs).passed
+
+
+def test_kwd_line_off_by_one_fils_is_caught(
+    kwd: tuple[TrialBalance, FinancialStatements],
+    sample_mappings: list[MappingDecision],
+    ifrs: Taxonomy,
+) -> None:
+    # "To the cent" would round both to 15000.00 and pass.
+    tb, fs = kwd
+    bad = _replace_line(fs, "sofp.inventories", amount=D("15000.004"))
+    assert _ties(tb, sample_mappings, bad, ifrs) == (
+        "sofp.inventories: shows 15000.004, TB gives 15000.00",
+    )
+
+
+def test_kwd_figure_profit_and_equity_off_by_one_fils_are_caught(
+    kwd: tuple[TrialBalance, FinancialStatements],
+    sample_mappings: list[MappingDecision],
+    ifrs: Taxonomy,
+) -> None:
+    tb, fs = kwd
+    fils = D("0.001")
+    gross_profit = fs.figures_by_id()["pl.gross_profit"].amount
+    bad = _replace_figure(fs, "pl.gross_profit", gross_profit + fils)
+    bad = bad.model_copy(
+        update={
+            "profit": fs.profit + fils,
+            "equity_including_profit": fs.equity_including_profit + fils,
+        }
+    )
+    assert _ties(tb, sample_mappings, bad, ifrs) == (
+        f"pl.gross_profit: shows {gross_profit + fils}, TB gives {gross_profit}",
+        f"profit shows {fs.profit + fils}, TB income - expenses gives {fs.profit}",
+        (
+            f"equity including profit shows {fs.equity_including_profit + fils}, "
+            f"TB gives {fs.equity_including_profit}"
+        ),
+    )
+
+
+def test_kwd_balance_sheet_off_by_one_fils_blocks(
+    kwd: tuple[TrialBalance, FinancialStatements], ifrs: Taxonomy
+) -> None:
+    _, fs = kwd
+    bad = _replace_line(fs, "sofp.inventories", amount=D("15000.001"))
+    assert gate_balance_sheet_balances(bad, ifrs).details == ("A - (L + E) = 0.001",)
 
 
 def test_tampered_subtotal_is_caught(
