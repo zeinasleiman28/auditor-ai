@@ -208,7 +208,7 @@ These are the rules that every change must respect. If a change would weaken any
 **Step 3 decisions already approved by Zeina:**
 - Formats: CSV, XLSX, XLSM; `.xls` refused. Caps: 10 MB, 20,000 rows, 100 columns, 100 MB uncompressed (zip-bomb guard); defusedxml active and asserted by a test.
 - Formulas are never evaluated. A formula cell **without** a cached value is a row error (not a silent 0); with a cached value it is used and noted.
-- **I1, floats:** a float within 1e-9 of a clean minor-unit amount is rounded with a per-row note; a genuine extra decimal is a row error. Decimals come from the currency's ISO 4217 minor unit (2 for USD and LBP, 3 for KWD, BHD, OMR, JOD).
+- **I1, floats:** a float within a relative tolerance of a clean minor-unit amount (1e-12 of the amount, at least 1e-9, at most a tenth of the minor unit) is rounded with a per-row note; a genuine extra decimal, or a float too large to hold the minor unit, is a row error. Decimals come from the currency's ISO 4217 minor unit (2 for USD and LBP, 3 for KWD, BHD, OMR, JOD).
 - **I2, number format:** an explicit per-file setting (default `1,234.50`); never guessed.
 - **I3, CSV dialect:** delimiter detected only among comma, semicolon and tab, else an error; encoding UTF-8 by default with an explicit `cp1256` option; never guessed.
 - **I4, currency:** a per-file argument, or a currency column if present. Separate LBP and USD columns are out of scope until the firm confirms its layout.
