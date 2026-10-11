@@ -135,8 +135,8 @@ These are the rules that every change must respect. If a change would weaken any
 | `config` | All configuration via pydantic-settings, `AUDITOR_AI_` env prefix; thresholds live here |
 | `taxonomy` | Load and validate framework YAML (`taxonomies/ifrs_full.yaml`) |
 | `ingest` | Read client files safely into a `TrialBalance` (step 3, in progress) |
-| `mapping` | Chart rules, triage, saved mappings (later), LLM agent (later) |
-| `statements` | Builder, release gates, `try_release`, `MappingProposer` protocol |
+| `mapping` | Chart rules, triage, `MappingProposer` protocol (`mapping.proposer`), saved mappings (later), LLM agent (later) |
+| `statements` | Builder, release gates, `try_release` |
 | `observability` | Structured, redacted logging, timings, LLM cost metrics (later) |
 
 **Taxonomy conventions.**
@@ -167,7 +167,7 @@ These are the rules that every change must respect. If a change would weaken any
 
 ## 8. Triage and release gates (the safety net)
 
-**Mapping statuses.** `PROPOSED` (untriaged) → `AUTO_PASSED` or `NEEDS_REVIEW` → `APPROVED` or `REJECTED` by a human. Only `AUTO_PASSED` and `APPROVED` count as final. Sources: `llm`, `rule`, `prior_year`, `human`. Human decisions are never overridden by triage.
+**Mapping statuses.** `PROPOSED` (untriaged) → `AUTO_PASSED` or `NEEDS_REVIEW` → `APPROVED` or `REJECTED` by a human. Only `AUTO_PASSED` and `APPROVED` count as final. Sources: `agent` (the LLM), `rule`, `prior_year`, `human`. Human decisions are never overridden by triage.
 
 **A mapping goes to review if any of these hold:**
 - It violates a chart rule (for example a class 7 revenue account mapped to an asset). Flagged even at confidence 1.0.
