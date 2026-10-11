@@ -294,7 +294,7 @@ These are the rules that every change must respect. If a change would weaken any
 
 **Data sources:**
 1. **Synthetic TBs** with known ground truth (bulk of evals): messy, multilingual, multi-currency, adversarial.
-2. **3 to 5 real TBs from Accounting Vision**, anonymized by the firm **before** sharing (names replaced, amounts scaled by one secret whole number so they still balance), with written authorization, plus their final statements as ground truth. Used as a **held-out** test set. Stored only in `data/private/` (gitignored).
+2. **3 to 5 real TBs from Accounting Vision**, anonymized by the firm **before** sharing (names replaced, amounts scaled by one secret whole number so they still balance), with written authorization, plus their final statements as ground truth. Used as a **held-out** test set. Stored only in `data/private/` (gitignored). They arrive **near the end of the project**; until then all work relies on synthetic data (correction of 11 October 2026).
 3. Public examples (textbooks, published statements), with provenance recorded.
 
 **Metrics:**
@@ -343,4 +343,4 @@ These are the rules that every change must respect. If a change would weaken any
 
 ## 16. Immediate next action
 
-When Zeina tells you to proceed: confirm PR #4 is merged, pull `main`, create `feat/ingest`, and implement step 3 exactly as approved in section 9, commit by commit, with the commit list shown first. Then propose the step 4 plan (synthetic fixtures with ground truth), planning for the firm's anonymized TBs to arrive soon.
+When Zeina tells you to proceed: confirm PR #4 is merged, pull `main`, create `feat/ingest`, and implement step 3 exactly as approved in section 9, commit by commit, with the commit list shown first. Then propose the step 4 plan (synthetic fixtures with ground truth), planning for the firm's anonymized TBs to arrive near the end of the project (correction of 11 October 2026: no survey of the firm; synthetic data until then).
