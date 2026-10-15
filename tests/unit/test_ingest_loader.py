@@ -216,6 +216,40 @@ def test_totals_row_in_a_two_currency_file_is_an_error(tmp_path: Path) -> None:
     )
 
 
+# --- Subtotal rows --------------------------------------------------------------------
+# A row such as "Total classe 5" has free text where the code goes, so it would
+# otherwise be read as an account and double-count its class.
+
+
+@pytest.mark.parametrize(
+    ("row", "label"),
+    [
+        ("Total classe 5,Total classe 5,100,", "Total classe 5"),
+        (",Sous-total classe 5,100,", "Sous-total classe 5"),
+        (",مجموع الصنف 5,100,", "مجموع الصنف 5"),
+        ("Subtotal 51,,100,", "Subtotal 51"),
+    ],
+)
+def test_subtotal_row_is_an_error(tmp_path: Path, row: str, label: str) -> None:
+    text = HEADER + f"512,Bank,100,\n{row}\n101,Cap,,100\n"
+    expected = (
+        f"row 3: looks like a subtotal row ({label!r}); subtotal rows are not supported "
+        "yet: export without them or remove them"
+    )
+    assert errors_of(write_csv(tmp_path, text)) == (expected,)
+
+
+def test_account_named_total_with_a_code_is_an_account(tmp_path: Path) -> None:
+    text = HEADER + "4111,Total Liban SAL (customer),100,\n101,Cap,,100\n"
+    rows = load(write_csv(tmp_path, text)).trial_balance.rows
+    assert [r.account_code for r in rows] == ["4111", "101"]
+
+
+def test_grand_total_in_french_is_still_a_totals_row(tmp_path: Path) -> None:
+    result = load(write_csv(tmp_path, HEADER + "512,Bank,1,\n101,Cap,,1\nTotal général,,1,1\n"))
+    assert (4, "totals row skipped; it matches the sum of the account rows") in notes_of(result)
+
+
 # --- Currency (I4) ------------------------------------------------------------------
 
 

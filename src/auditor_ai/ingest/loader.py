@@ -10,6 +10,9 @@ Row handling:
 * Rows above the header and blank rows are skipped, with a note.
 * A totals row is skipped, but only after checking that its figures equal
   the sum of the account rows; a mismatch (a truncated export?) is an error.
+* A subtotal row ("Total classe 5", "Sous-total", "مجموع الصنف 5") is an
+  error for now: its label sits where the code goes, so it would otherwise be
+  read as an account.
 * Account codes Excel stored as numbers (``4011.0``) become ``"4011"``, with
   a note. Leading zeros Excel already dropped cannot be recovered.
 * Bidi override and isolate characters are removed from names, with a note.
@@ -48,6 +51,20 @@ MAX_REPORTED_ERRORS = 50
 TOTAL_WORDS = frozenset(
     {"total", "totals", "grand total", "total général", "total general", "المجموع", "الإجمالي"}
 )
+SUBTOTAL_WORDS = frozenset(
+    {
+        "total",
+        "totals",
+        "subtotal",
+        "sub-total",
+        "sous-total",
+        "مجموع",
+        "المجموع",
+        "إجمالي",
+        "الإجمالي",
+    }
+)
+"""First words of a subtotal label, already normalised (e.g. "total classe 5")."""
 DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
 
 
@@ -263,6 +280,16 @@ def _is_totals_row(state: _State, raw: RawRow) -> bool:
     return _is_blank(code) and normalize_header(name) in TOTAL_WORDS
 
 
+def _subtotal_label(state: _State, raw: RawRow) -> str | None:
+    """The row's label if it reads like "Total classe 5": from the code, or the name if no code."""
+    code, name = state.cell(raw, "code"), state.cell(raw, "name")
+    label = name if _is_blank(code) else code
+    words = normalize_header(label).split()
+    if len(words) > 1 and words[0] in SUBTOTAL_WORDS:
+        return str(label).strip()
+    return None
+
+
 def _formula_checks(state: _State, raw: RawRow) -> list[str]:
     for letter in _columns_note(raw.cached_formula_columns, state.header):
         state.note(raw.number, f"column {letter}: value taken from the formula's cached result")
@@ -368,6 +395,11 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
         elif _is_totals_row(state, raw):
             state.totals.append(
                 _Totals(raw.number, state.cell(raw, "debit"), state.cell(raw, "credit"))
+            )
+        elif (label := _subtotal_label(state, raw)) is not None:
+            state.errors.append(
+                f"row {raw.number}: looks like a subtotal row ({label!r}); subtotal rows are "
+                "not supported yet: export without them or remove them"
             )
         else:
             _parse_row(state, raw)
