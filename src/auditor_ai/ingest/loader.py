@@ -8,6 +8,12 @@ amounts and account names, so they are returned, never logged.
 Row handling:
 
 * Rows above the header and blank rows are skipped, with a note.
+* A parent account (its code is the start of other codes in the same
+  currency, as 5 is for 512) is skipped, but only after checking that its
+  net balance equals the sum of its sub-accounts, or that it has no balance
+  (a heading). Otherwise it is an error: reading both would count every
+  amount twice and the TB would still balance. ``detect_parent_accounts``
+  turns this off for charts whose posting accounts have sub-accounts.
 * A totals row is skipped, but only after checking that its figures equal
   the sum of the account rows; a mismatch (a truncated export?) is an error.
 * A subtotal row ("Total classe 5", "Sous-total", "مجموع الصنف 5") is an
@@ -111,6 +117,8 @@ class IngestOptions:
     """CSV only: "utf-8" (default) or "cp1256"."""
     sheet: str | None = None
     """Excel only: the sheet to read; required if several sheets hold data."""
+    detect_parent_accounts: bool = True
+    """Treat a code that starts other codes (5 for 512) as a summary of them."""
 
 
 class _CellError(ValueError):
@@ -353,6 +361,57 @@ def _parse_row(state: _State, raw: RawRow) -> None:
     state.rows.append(row)
 
 
+def _parents(rows: Sequence[TrialBalanceRow]) -> dict[tuple[str, str], list[TrialBalanceRow]]:
+    """Each parent account's sub-accounts, keyed by (code, currency).
+
+    Sorted by code, the codes starting with "5" sit right after "5" itself.
+    """
+    parents: dict[tuple[str, str], list[TrialBalanceRow]] = {}
+    for currency in {row.currency for row in rows}:
+        ordered = sorted((r for r in rows if r.currency == currency), key=lambda r: r.account_code)
+        for i, row in enumerate(ordered):
+            j = i + 1
+            while j < len(ordered) and ordered[j].account_code.startswith(row.account_code):
+                j += 1
+            if j > i + 1:
+                parents[(row.account_code, currency)] = ordered[i + 1 : j]
+    return parents
+
+
+def _check_parent(state: _State, parent: TrialBalanceRow, leaves: list[TrialBalanceRow]) -> None:
+    n = state.first_seen[(parent.account_code, parent.currency)]
+    code = parent.account_code
+    if parent.debit == 0 and parent.credit == 0:
+        state.note(n, f"parent account {code} skipped: a heading with no balance")
+        return
+    net = parent.debit - parent.credit
+    total = sum((leaf.debit - leaf.credit for leaf in leaves), Decimal(0))
+    if net == total:
+        message = f"it equals the sum of its {len(leaves)} sub-account(s)"
+        state.note(n, f"parent account {code} skipped: {message}")
+        return
+    state.errors.append(
+        f"row {n}: account {code} has {len(leaves)} sub-account(s) but its balance "
+        f"(debit - credit = {net}) differs from their sum ({total}); is it a summary row "
+        "that does not add up, or a posting account? If the chart has posting accounts "
+        "with sub-accounts, set detect_parent_accounts=False"
+    )
+
+
+def _skip_parent_accounts(state: _State) -> None:
+    """Check each parent against its sub-accounts that are not parents themselves, then drop it."""
+    if not state.options.detect_parent_accounts:
+        state.note(None, "parent-account detection is off: every code is read as an account")
+        return
+    parents = _parents(state.rows)
+    for row in state.rows:
+        subs = parents.get((row.account_code, row.currency))
+        if subs is not None:
+            leaves = [r for r in subs if (r.account_code, r.currency) not in parents]
+            _check_parent(state, row, leaves)
+    state.rows = [r for r in state.rows if (r.account_code, r.currency) not in parents]
+
+
 def _check_totals(state: _State) -> None:
     if not state.totals:
         return
@@ -408,6 +467,7 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
     if not state.rows and not state.errors:
         state.errors.append("no account rows found below the header")
     if state.rows:
+        _skip_parent_accounts(state)
         _check_totals(state)
 
 
