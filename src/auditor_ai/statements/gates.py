@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 
 from auditor_ai.config import get_settings
 from auditor_ai.domain import FINAL_STATUSES, MappingDecision, TrialBalance
-from auditor_ai.domain.money import to_cents
+from auditor_ai.domain.money import to_minor_unit
 from auditor_ai.statements.models import FinancialStatements
 from auditor_ai.taxonomy import Sign, Taxonomy
 
@@ -53,18 +53,22 @@ def _result(gate: str, details: Sequence[str]) -> GateResult:
     return GateResult(gate=gate, passed=not details, details=tuple(details))
 
 
+def _rounded(value: Decimal, fs: FinancialStatements) -> Decimal:
+    return to_minor_unit(value, fs.currency)
+
+
 # --- 1. tb_balanced ----------------------------------------------------------
 
 
 def gate_tb_balanced(tb: TrialBalance) -> GateResult:
-    """Total debits equal total credits, to the cent, in every currency."""
+    """Total debits equal total credits, to the minor unit, in every currency."""
     diff: dict[str, Decimal] = {}
     for row in tb.rows:
         diff[row.currency] = diff.get(row.currency, ZERO) + row.debit - row.credit
     details = [
-        f"{currency}: debits - credits = {to_cents(d)}"
+        f"{currency}: debits - credits = {to_minor_unit(d, currency)}"
         for currency, d in sorted(diff.items())
-        if to_cents(d) != 0
+        if to_minor_unit(d, currency) != 0
     ]
     return _result("tb_balanced", details)
 
@@ -159,7 +163,7 @@ def _check_lines(fs: FinancialStatements, expected: _Recompute) -> list[str]:
                 f"mappings give {', '.join(codes) or '-'}"
             )
         want = expected.amount(line.id)
-        if to_cents(shown.amount) != to_cents(want):
+        if _rounded(shown.amount, fs) != _rounded(want, fs):
             details.append(f"{line.id}: shows {shown.amount}, TB gives {want}")
     unknown = sorted(set(presented) - set(expected.taxonomy.lines_by_id()))
     details += [f"{line_id}: not a line of the taxonomy" for line_id in unknown]
@@ -190,7 +194,7 @@ def _check_figures(fs: FinancialStatements, expected: _Recompute) -> list[str]:
         want = expected.amount(figure_id)
         if figure_id not in shown:
             details.append(f"{figure_id}: missing from statements (TB gives {want})")
-        elif to_cents(shown[figure_id].amount) != to_cents(want):
+        elif _rounded(shown[figure_id].amount, fs) != _rounded(want, fs):
             details.append(f"{figure_id}: shows {shown[figure_id].amount}, TB gives {want}")
     return details
 
@@ -213,10 +217,10 @@ def _check_profit_and_equity(fs: FinancialStatements, expected: _Recompute) -> l
         ZERO,
     )
     details = []
-    if to_cents(fs.profit) != to_cents(profit):
+    if _rounded(fs.profit, fs) != _rounded(profit, fs):
         details.append(f"profit shows {fs.profit}, TB income - expenses gives {profit}")
     equity = expected.amount(link.equity) + profit
-    if to_cents(fs.equity_including_profit) != to_cents(equity):
+    if _rounded(fs.equity_including_profit, fs) != _rounded(equity, fs):
         details.append(
             f"equity including profit shows {fs.equity_including_profit}, TB gives {equity}"
         )
@@ -229,7 +233,7 @@ def gate_ties_to_tb(
     fs: FinancialStatements,
     taxonomy: Taxonomy,
 ) -> GateResult:
-    """Every line and computed figure equals its TB accounts to the cent; no account is
+    """Every line and computed figure equals its TB accounts to the minor unit; no account is
     lost or duplicated; profit equals TB income - expenses; equity includes it."""
     expected = _Recompute(tb, mappings, taxonomy)
     details = _check_lines(fs, expected)
@@ -258,7 +262,7 @@ def gate_balance_sheet_balances(fs: FinancialStatements, taxonomy: Taxonomy) -> 
     claims = sum(
         (shown[i].amount for i, s in leaves.items() if s is Sign.CREDIT and i in shown), ZERO
     )
-    diff = to_cents(assets - claims - fs.profit)
+    diff = to_minor_unit(assets - claims - fs.profit, fs.currency)
     details = [] if diff == 0 else [f"A - (L + E) = {diff}"]
     return _result("assets_eq_liabilities_plus_equity", details)
 

@@ -97,6 +97,9 @@ taxonomy file's header comment.
   duplicate (account code, currency) pair, and balances **exactly** per
   currency. A rounding tolerance for LBP is deliberately deferred: it is a
   business decision and, if adopted, will live in config.
+- Every currency is an ISO 4217 code with a configured minor unit
+  (`auditor_ai.domain.money.MINOR_UNITS`); release gates compare figures at
+  that precision (2 places for USD and LBP, 3 for KWD, 0 for JPY).
 - Amounts follow [ADR 0002](adr/0002-amount-input-policy.md): no floats, no
   negative numbers inside debit/credit columns, no NaN/infinity.
 - Text from TB files is NFC-normalised and trimmed, control characters are

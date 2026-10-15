@@ -55,22 +55,6 @@ ColumnAmount = Annotated[
 ]
 """A non-negative amount as it appears in a TB debit or credit column."""
 
-Currency = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
-"""An ISO 4217 alphabetic currency code, e.g. ``LBP`` or ``USD``."""
-
-
-CENT = Decimal("0.01")
-
-
-def to_cents(value: Decimal) -> Decimal:
-    """Round to two decimal places with banker's rounding (round half to even).
-
-    Used only to *compare* figures "to the cent" in tie-out checks. Stored and
-    aggregated amounts keep their full precision.
-    """
-    return value.quantize(CENT, rounding=ROUND_HALF_EVEN)
-
-
 MINOR_UNITS: Mapping[str, int] = {
     # 0 decimal places
     "JPY": 0,
@@ -113,3 +97,23 @@ def minor_unit(currency: str) -> int:
             f"currency {currency!r} is not supported: its ISO 4217 minor unit is not "
             "configured (add it to auditor_ai.domain.money.MINOR_UNITS)"
         ) from None
+
+
+def _supported(currency: str) -> str:
+    minor_unit(currency)
+    return currency
+
+
+Currency = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$"), AfterValidator(_supported)]
+"""An ISO 4217 alphabetic currency code with a configured minor unit, e.g. ``LBP``."""
+
+
+def to_minor_unit(value: Decimal, currency: str) -> Decimal:
+    """Round to the currency's ISO 4217 minor unit with banker's rounding (half to even).
+
+    Used only to *compare* figures in tie-out checks: to the cent for USD and
+    LBP, to the fils for KWD. Stored and aggregated amounts keep their full
+    precision.
+    """
+    quantum = Decimal(1).scaleb(-minor_unit(currency))
+    return value.quantize(quantum, rounding=ROUND_HALF_EVEN)
