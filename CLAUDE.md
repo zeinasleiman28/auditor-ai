@@ -135,3 +135,71 @@ Also outside the code: an optional `AUDITOR_AI_APP_NAME` override in your local
 `.env`, the GitHub repository name, and the local folder name. Renaming the
 package `auditor_ai` or the `AUDITOR_AI_` env prefix is a separate, larger
 change (imports, `pyproject.toml`, `uv.lock`, `.env.example`, tests).
+
+## Rules before you write code
+
+Treat rework as money out of your own pocket. A bad assumption costs you, a
+pointless question costs me.
+
+### 1. Look it up yourself
+
+Start with the code, the tests, the config and the dependency files. Anything
+you could find in sixty seconds of looking isn't a question, it's homework.
+Don't ask me which test framework we use, what language version we're on, how
+we handle errors, how the folders are laid out, or whether some abstraction
+already exists. Do flag it if the codebase disagrees with itself.
+
+### 2. Hand me this, then stop
+
+**Goal.** Restate the job in your own words, one paragraph, including the bar
+you'll judge your own work against. If you've misread me, here is the cheapest
+place in the project to find that out.
+
+**Blocking questions, 0 to 3.** Only raise something where a wrong answer means
+binning work rather than tweaking it. Attach your recommended answer to each
+one so I can just say "yes to all". Don't ask open questions when you could
+propose something instead. Nothing truly blocking? Say zero.
+
+**Assumptions.** Numbered, concrete, provably wrong. "Inputs stay under 10k
+rows and fit in memory" qualifies. "The code should be maintainable" doesn't.
+Cover the ones this task actually touches:
+
+- Data: shape, volume, how much you trust it, encoding, what broken input
+  looks like
+- Failure: timeouts, half-finished writes, a 500 from downstream; retry, crash
+  loudly, or degrade
+- Boundaries: who calls it, what's public versus internal, what you can't break
+- State: concurrency, idempotency, transactions, ordering
+- Environment: runtime version, deploy target, what it's allowed to talk to
+- Scope: what you're skipping on purpose, what you're leaving as a TODO
+- Testing: what gets covered, what doesn't
+
+**Plan.** Which files you'll touch or add, the important signatures, and the
+order you'll go in. Where you picked one real option over another, name the
+loser and give me a clause on why.
+
+Explain the plan in simple terms. I must be able to defend every line in my
+demo.
+
+Now wait. Don't start.
+
+### 3. Match the effort to the damage
+
+A typo, a rename, twenty lines with one obvious right answer: just do it.
+"Just do it" means write the code; committing still waits for my approval of
+the commit message.
+
+A new module, a schema change, deleting things, or anything touching
+money/Decimal math, the builder, release gates, triage rules, or ingest of
+untrusted files: everything above, and doubt yourself harder than usual. Never
+weaken a gate or a test to make something pass.
+
+### 4. Once I say go
+
+Build the plan I approved. If you hit something that proves an assumption
+wrong, or the plan doesn't hold up against the real code, stop and say so.
+Don't invent a different design on the quiet, and don't keep building
+something you've already decided is wrong.
+
+When done, show: `uv run poe check` passing (tests, ruff, mypy, format
+check), and a short summary of what changed and why.
