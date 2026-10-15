@@ -216,6 +216,143 @@ def test_totals_row_in_a_two_currency_file_is_an_error(tmp_path: Path) -> None:
     )
 
 
+# --- Subtotal rows --------------------------------------------------------------------
+# A row such as "Total classe 5" has free text where the code goes, so it would
+# otherwise be read as an account and double-count its class.
+
+
+@pytest.mark.parametrize(
+    ("row", "label"),
+    [
+        ("Total classe 5,Total classe 5,100,", "Total classe 5"),
+        (",Sous-total classe 5,100,", "Sous-total classe 5"),
+        (",مجموع الصنف 5,100,", "مجموع الصنف 5"),
+        ("Subtotal 51,,100,", "Subtotal 51"),
+    ],
+)
+def test_subtotal_row_is_an_error(tmp_path: Path, row: str, label: str) -> None:
+    text = HEADER + f"512,Bank,100,\n{row}\n101,Cap,,100\n"
+    expected = (
+        f"row 3: looks like a subtotal row ({label!r}); subtotal rows are not supported "
+        "yet: export without them or remove them"
+    )
+    assert errors_of(write_csv(tmp_path, text)) == (expected,)
+
+
+def test_account_named_total_with_a_code_is_an_account(tmp_path: Path) -> None:
+    text = HEADER + "4111,Total Liban SAL (customer),100,\n101,Cap,,100\n"
+    rows = load(write_csv(tmp_path, text)).trial_balance.rows
+    assert [r.account_code for r in rows] == ["4111", "101"]
+
+
+def test_grand_total_in_french_is_still_a_totals_row(tmp_path: Path) -> None:
+    result = load(write_csv(tmp_path, HEADER + "512,Bank,1,\n101,Cap,,1\nTotal général,,1,1\n"))
+    assert (4, "totals row skipped; it matches the sum of the account rows") in notes_of(result)
+
+
+# --- Parent accounts (hierarchical charts) ------------------------------------------
+# Exports of a hierarchical chart often list parent accounts (5, 51, 512) above
+# their sub-accounts. Reading both would count every amount twice, and the TB
+# would still balance, so nothing downstream could notice.
+
+
+def test_parent_accounts_equal_to_their_sub_accounts_are_skipped_with_a_note(
+    tmp_path: Path,
+) -> None:
+    text = HEADER + (
+        "1,Capital accounts,,1000\n"
+        "10,Capital,,1000\n"
+        "101,Share capital,,1000\n"
+        "5,Financial accounts,1000,\n"
+        "512,Banks,600,\n"
+        "531,Cash,400,\n"
+    )
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["101", "512", "531"]
+    assert notes_of(result)[1:] == [
+        (2, "parent account 1 skipped: it equals the sum of its 1 sub-account(s)"),
+        (3, "parent account 10 skipped: it equals the sum of its 1 sub-account(s)"),
+        (5, "parent account 5 skipped: it equals the sum of its 2 sub-account(s)"),
+    ]
+
+
+def test_every_skipped_parent_has_a_note(tmp_path: Path) -> None:
+    # Three levels (5 > 51 > 512), with 51 an empty heading: whichever path a
+    # parent takes, dropping it must leave a note the reviewer can see.
+    text = HEADER + (
+        "5,Financial accounts,1000,\n"
+        "51,Banks,,\n"
+        "512,Bank A,600,\n"
+        "53,Cash,400,\n"
+        "531,Petty cash,400,\n"
+        "1,Capital accounts,,1000\n"
+        "101,Share capital,,1000\n"
+    )
+    result = load(write_csv(tmp_path, text))
+    kept = {r.account_code for r in result.trial_balance.rows}
+    skipped = {"5", "51", "53", "1"}
+    assert kept == {"512", "531", "101"}
+    noted = {
+        message.split()[2]
+        for _, message in notes_of(result)
+        if message.startswith("parent account ") and " skipped: " in message
+    }
+    assert noted == skipped
+
+
+def test_parent_shown_gross_or_net_is_compared_on_its_net_balance(tmp_path: Path) -> None:
+    # 411 is a debit of 100 and 419 a credit of 30: the parent may show 100/30 or 70/0.
+    text = HEADER + (
+        "41,Customers (gross),100,30\n411,Customers,100,\n419,Advances,,30\n"
+        "4,Third parties (net),70,\n51,Banks,,70\n512,Bank,,70\n"
+    )
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["411", "419", "512"]
+
+
+def test_parent_heading_without_a_balance_is_skipped_with_a_note(tmp_path: Path) -> None:
+    text = HEADER + "60,Purchases,,\n601,Goods,100,\n101,Cap,,100\n"
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["601", "101"]
+    assert (2, "parent account 60 skipped: a heading with no balance") in notes_of(result)
+
+
+def test_parent_that_does_not_equal_its_sub_accounts_is_an_error(tmp_path: Path) -> None:
+    text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1900,\n101,Cap,,1000\n"
+    expected = (
+        "row 2: account 40 has 1 sub-account(s) but its balance (debit - credit = -900) "
+        "differs from their sum (-1000); is it a summary row that does not add up, or a "
+        "posting account? If the chart has posting accounts with sub-accounts, set "
+        "detect_parent_accounts=False"
+    )
+    assert errors_of(write_csv(tmp_path, text)) == (expected,)
+
+
+def test_parent_detection_can_be_turned_off_with_a_note(tmp_path: Path) -> None:
+    text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1900,\n"
+    result = load(write_csv(tmp_path, text), detect_parent_accounts=False)
+    assert [r.account_code for r in result.trial_balance.rows] == ["40", "401", "512"]
+    assert (None, "parent-account detection is off: every code is read as an account") in (
+        notes_of(result)
+    )
+
+
+def test_parent_is_only_matched_within_its_currency(tmp_path: Path) -> None:
+    text = (
+        "code,name,debit,credit,currency\n"
+        "51,Banks,5,,USD\n101,Cap,,5,USD\n"
+        "512,Bank,9,,LBP\n101,Cap,,9,LBP\n"
+    )
+    rows = load(write_csv(tmp_path, text), currency=None).trial_balance.rows
+    assert [r.account_code for r in rows] == ["51", "101", "512", "101"]
+
+
+def test_totals_row_is_checked_after_parents_are_skipped(tmp_path: Path) -> None:
+    text = HEADER + "5,Financial,100,\n512,Bank,100,\n101,Cap,,100\nTotal,,100,100\n"
+    result = load(write_csv(tmp_path, text))
+    assert (5, "totals row skipped; it matches the sum of the account rows") in notes_of(result)
+
+
 # --- Currency (I4) ------------------------------------------------------------------
 
 
