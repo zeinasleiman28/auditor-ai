@@ -134,7 +134,7 @@ These are the rules that every change must respect. If a change would weaken any
 | `domain` | Pydantic contracts: `TrialBalanceRow`, `TrialBalance`, `MappingDecision`; money and text types; `to_cents` |
 | `config` | All configuration via pydantic-settings, `AUDITOR_AI_` env prefix; thresholds live here |
 | `taxonomy` | Load and validate framework YAML (`taxonomies/ifrs_full.yaml`) |
-| `ingest` | Read client files safely into a `TrialBalance` (step 3, in progress) |
+| `ingest` | Read client files safely into a `TrialBalance` (step 3, done) |
 | `mapping` | Chart rules, triage, `MappingProposer` protocol (`mapping.proposer`), saved mappings (later), LLM agent (later) |
 | `statements` | Builder, release gates, `try_release` |
 | `observability` | Structured, redacted logging, timings, LLM cost metrics (later) |
@@ -161,7 +161,14 @@ These are the rules that every change must respect. If a change would weaken any
 - PR #1 (merged): roadmap, ADR 0004, taxonomy loader. Roadmap step 1 done.
 - PR #2 (merged): git workflow rules in CLAUDE.md.
 - PR #3 (merged): roadmap step 2, the deterministic core. Mutation score **630 of 637 killed (98.9%)**; the 7 survivors are reviewed equivalent mutants on an allowlist.
-- PR #4 (green, awaiting Zeina's merge at time of writing): "ask before installing" rule and Hypothesis profiles. Suite about 0.7 to 3.5 s locally, about 10 to 12 s in CI with 318 tests.
+- PR #4 (merged): "ask before installing" rule and Hypothesis profiles.
+- PR #5 (merged): this brief, linked from CLAUDE.md.
+- PR #6 (merged): roadmap step 3, ingest. 491 tests at the time.
+- PR #7 (merged): relative float tolerance for Excel amounts (I1 below).
+- PR #8 (merged): release gates compare at the currency's ISO 4217 minor unit; `Currency` accepts only currencies with a configured minor unit. Failure matrix row 15.
+- PR #10 (merged): subtotal rows ("Total classe 5") are an error; parent accounts of a hierarchical chart are skipped with a note after checking they equal their sub-accounts. Failure matrix rows 16 and 17.
+- PR #11 (merged): "Rules before you write code" section in CLAUDE.md.
+- PR #9 (this one): reconcile CLAUDE.md, the roadmap and this brief with the repo. After it: **530 tests, 100% coverage**, suite about 5 s locally.
 
 **Branch protection** is not enforced (GitHub Free on a private repo). Zeina is applying for the GitHub Student Developer Pack (free Pro). Until then the rule is a convention (section 12).
 
@@ -180,7 +187,7 @@ These are the rules that every change must respect. If a change would weaken any
 
 | Gate | Blocks when |
 |---|---|
-| `tb_balanced` | Debits differ from credits, to the cent (also enforced earlier by the domain model; the gate is a second line of defence) |
+| `tb_balanced` | Debits differ from credits at the currency's ISO 4217 minor unit (also enforced earlier by the domain model; the gate is a second line of defence) |
 | `mapping_coverage` | A non-zero account is unmapped or mapped twice, or a mapping points to an unknown account |
 | `mappings_final` | Any mapping is still `PROPOSED`, `NEEDS_REVIEW` or `REJECTED` |
 | `ties_to_tb` | Any statement line, or any computed figure (gross profit, operating profit, profit before tax, profit, equity including profit), differs from an independent recomputation from the TB; an account is lost or duplicated |
@@ -195,7 +202,7 @@ These are the rules that every change must respect. If a change would weaken any
 |---|---|---|
 | 1 | Taxonomy loader and validation | Done (PR #1) |
 | 2 | Port the deterministic core: rules, triage, builder, six gates, pipeline, property and mutation tests | Done (PR #3) |
-| 3 | Ingest: CSV/XLSX, EN/FR/AR headers, explicit conversions, row-numbered errors | Planned, decisions approved (below) |
+| 3 | Ingest: CSV/XLSX, EN/FR/AR headers, explicit conversions, row-numbered errors | Done (PR #6; follow-ups in PRs #7, #8, #10) |
 | 4 | Synthetic fixtures with ground truth: Arabic, French, mixed names; LBP and USD; unbalanced; prior year | Next |
 | 5 | Saved per-client mappings; chart-class rules move from code to data | Later |
 | 6 | LLM mapping agent behind `MappingProposer`; proposals only; timeouts route to review | Later |
@@ -205,7 +212,7 @@ These are the rules that every change must respect. If a change would weaken any
 | 10 | AgentOps: traces and metrics, no sensitive data | Later |
 | 11 | Security and reliability: threat model, red-team tests, every failure-matrix row linked to a test, eval gate in CI | Later |
 
-**Step 3 decisions already approved by Zeina:**
+**Step 3 decisions approved by Zeina and implemented:**
 - Formats: CSV, XLSX, XLSM; `.xls` refused. Caps: 10 MB, 20,000 rows, 100 columns, 100 MB uncompressed (zip-bomb guard); defusedxml active and asserted by a test.
 - Formulas are never evaluated. A formula cell **without** a cached value is a row error (not a silent 0); with a cached value it is used and noted.
 - **I1, floats:** a float within a relative tolerance of a clean minor-unit amount (1e-12 of the amount, at least 1e-9, at most a tenth of the minor unit) is rounded with a per-row note; a genuine extra decimal, or a float too large to hold the minor unit, is a row error. Decimals come from the currency's ISO 4217 minor unit (2 for USD and LBP, 3 for KWD, BHD, OMR, JOD).
@@ -213,6 +220,7 @@ These are the rules that every change must respect. If a change would weaken any
 - **I3, CSV dialect:** delimiter detected only among comma, semicolon and tab, else an error; encoding UTF-8 by default with an explicit `cp1256` option; never guessed.
 - **I4, currency:** a per-file argument, or a currency column if present. Separate LBP and USD columns are out of scope until the firm confirms its layout.
 - **I5, totals row:** detected and skipped, and its figures must equal the computed sums; a mismatch is an error (catches truncated exports).
+- **I5b, subtotal and parent rows (PR #10):** a subtotal row such as "Total classe 5" or "مجموع الصنف 5" is an error until the firm's export layout is known. A parent account whose code starts other codes in the same currency (5 above 51 and 512) is skipped with a note when its net balance equals the sum of its sub-accounts or it is an empty heading; otherwise it is an error. `detect_parent_accounts=False` turns detection off, with a note.
 - **I6:** `types-openpyxl` approved as a dev dependency.
 - **I7, sheets:** if no sheet is named and more than one sheet contains data, fail with an error listing the sheet names.
 - Hidden rows and columns are read but each gets a reviewer note.
@@ -343,4 +351,4 @@ These are the rules that every change must respect. If a change would weaken any
 
 ## 16. Immediate next action
 
-When Zeina tells you to proceed: confirm PR #4 is merged, pull `main`, create `feat/ingest`, and implement step 3 exactly as approved in section 9, commit by commit, with the commit list shown first. Then propose the step 4 plan (synthetic fixtures with ground truth), planning for the firm's anonymized TBs to arrive near the end of the project (correction of 11 October 2026: no survey of the firm; synthetic data until then).
+Step 3 and its follow-ups are merged (PRs #6, #7, #8, #10). Next: propose the step 4 plan (hand-written synthetic fixtures with sidecar ground truth, adversarial cases included; a generator waits for step 7) following the "Rules before you write code" section of CLAUDE.md, then wait for approval. The firm's anonymized TBs arrive near the end of the project (correction of 11 October 2026: no survey of the firm; synthetic data until then).
