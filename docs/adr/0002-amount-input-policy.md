@@ -40,6 +40,7 @@ explicit, logged and tested, never done silently by the domain model.
 ## Implementation
 
 Implemented in `auditor_ai.ingest` (roadmap step 3). Floats are converted
-within a 1e-9 tolerance of the currency's ISO 4217 minor unit, with a note,
-and are rejected otherwise. Negative column values are moved to the other
+to the currency's ISO 4217 minor unit, with a note, when they sit within a
+relative tolerance of a clean amount (1e-12 of the amount, at least 1e-9,
+at most a tenth of the minor unit), and are rejected otherwise. Negative column values are moved to the other
 column, with a note per row. See `docs/failure-matrix.md`, rows 3 and 13.

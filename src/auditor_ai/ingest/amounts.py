@@ -9,9 +9,10 @@ Nothing is guessed and nothing changes silently:
 * An amount with more decimal places than the currency's ISO 4217 minor unit
   is an error, whatever its type.
 * A float (Excel stores numbers as binary doubles) is taken from its shortest
-  representation when that is already clean, e.g. ``100.1``. If it is within
-  1e-9 of a clean amount, e.g. ``0.30000000000000004``, it is rounded and a
-  note says so. Anything else is an error.
+  representation when that is already clean, e.g. ``100.1``. If it is close
+  to a clean amount (see ``float_tolerance``), e.g. ``0.30000000000000004``
+  or ``110493826154.99998``, it is rounded and a note says so. Anything else
+  is an error.
 
 The sign is returned as parsed; moving a negative debit to the credit column
 is the loader's job, and it records a note when it does.
@@ -22,8 +23,18 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-FLOAT_TOLERANCE = Decimal("1e-9")
-"""How far a float may sit from a clean minor-unit amount and still be rounded to it."""
+FLOAT_RELATIVE_TOLERANCE = Decimal("1e-12")
+"""Relative distance from a clean amount that counts as a binary artefact.
+
+A double holds about 16 significant digits and Excel shows 15, so a value that
+agrees with a clean amount to 12 significant digits differs only by rounding
+in Excel's arithmetic (a few thousand ULPs of slack covers long SUMs).
+"""
+FLOAT_ABSOLUTE_FLOOR = Decimal("1e-9")
+"""Tolerance near zero, where a relative tolerance would shrink to nothing."""
+FLOAT_CAP_FRACTION = Decimal("0.1")
+"""The tolerance never exceeds this fraction of the minor unit, so a genuine
+extra decimal (e.g. ``100.005`` in USD) is always an error, at any magnitude."""
 
 
 class AmountError(ValueError):
@@ -89,13 +100,31 @@ def _parse_text(text: str, fmt: NumberFormat) -> Decimal:
     return -value if negative else value
 
 
+def float_tolerance(clean: Decimal, minor_unit: int) -> Decimal:
+    """How far a float may sit from ``clean`` and still be rounded to it.
+
+    Relative to the amount (1e-12), at least 1e-9 near zero, and at most a
+    tenth of the minor unit. The tolerance is relative to the result, not to
+    the operands, so a small difference of two huge numbers (cancellation)
+    can exceed it; that is an error, never a silent rounding.
+    """
+    relative = max(FLOAT_RELATIVE_TOLERANCE * abs(clean), FLOAT_ABSOLUTE_FLOOR)
+    return min(relative, FLOAT_CAP_FRACTION * Decimal(1).scaleb(-minor_unit))
+
+
 def _parse_float(value: float, minor_unit: int) -> tuple[Decimal, list[str]]:
     shortest = Decimal(repr(value))
     if _decimal_places(shortest) <= minor_unit:
         return shortest, []
     exact = Decimal(value)
     clean = exact.quantize(Decimal(1).scaleb(-minor_unit))
-    if abs(exact - clean) <= FLOAT_TOLERANCE:
+    tolerance = float_tolerance(clean, minor_unit)
+    if Decimal(math.ulp(value)) > tolerance:
+        raise AmountError(
+            f"{value!r} is too large to hold {minor_unit} decimal place(s) exactly as a "
+            "binary number; export amounts as text"
+        )
+    if abs(exact - clean) <= tolerance:
         return clean, [f"Excel value {value!r} rounded to {clean} (binary floating-point artefact)"]
     raise AmountError(
         f"{value!r} has more than {minor_unit} decimal place(s), the currency's minor unit"

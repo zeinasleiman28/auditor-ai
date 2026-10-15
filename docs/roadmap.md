@@ -125,7 +125,8 @@ reference is never copied without review.
     The currency comes from a column or an option. A workbook with several
     sheets holding data must name the sheet (I7).
   - **Amounts (I1):** decimals are checked against the currency's ISO 4217
-    minor unit. A float within 1e-9 of a clean amount is rounded with a note;
+    minor unit. A float within a relative tolerance of a clean amount (1e-12,
+    at least 1e-9, at most a tenth of the minor unit) is rounded with a note;
     a genuine extra decimal is an error.
   - **Notes for the reviewer:** every conversion, skipped row (above the
     header, blank, a matching totals row), hidden row or column, and formula
@@ -138,9 +139,9 @@ reference is never copied without review.
     - The release gates still compare "to the cent" (2 places) for every
       currency. They should use the currency's minor unit (matters for
       3-decimal currencies such as KWD).
-    - The float tolerance is absolute (1e-9). Very large Excel-computed
-      amounts can carry artefacts larger than that; they are errors today,
-      never silently accepted. Revisit with real files.
+    - Done: the float tolerance is relative, so LBP-scale Excel artefacts
+      (for example `110493826154.99998`) are rounded with a note instead of
+      rejected. A float too large to hold the minor unit is an error.
 
 ## 4. Synthetic fixtures
 
