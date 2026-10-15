@@ -89,6 +89,10 @@ reference is never copied without review.
     (630/637). The 7 survivors are reviewed equivalent mutants, so every
     killable mutant is killed; see [mutation-testing.md](mutation-testing.md).
     It runs weekly and on demand in CI.
+  - The gates compare at the currency's ISO 4217 minor unit
+    (`to_minor_unit`), so a 0.001 KWD difference blocks release, and the
+    domain `Currency` type accepts only currencies with a configured minor
+    unit (failure matrix row 15).
   - Follow-up: the chart-class rule table lives in code (checked against the
     taxonomy at startup). Move it to data with the saved client mappings in
     step 5.
@@ -128,20 +132,20 @@ reference is never copied without review.
     minor unit. A float within a relative tolerance of a clean amount (1e-12,
     at least 1e-9, at most a tenth of the minor unit) is rounded with a note;
     a genuine extra decimal is an error.
+  - **Rows that are not accounts:** a subtotal row ("Total classe 5",
+    "مجموع الصنف 5") is an error until the firm's export layout is known. A
+    parent account of a hierarchical chart (5 above 51 and 512) is skipped
+    with a note once its net balance equals the sum of its sub-accounts, or
+    it is an empty heading; otherwise it is an error.
+    `detect_parent_accounts=False` turns this off, with a note (failure
+    matrix rows 16 and 17).
   - **Notes for the reviewer:** every conversion, skipped row (above the
-    header, blank, a matching totals row), hidden row or column, and formula
-    result used. A totals row that does not match the account rows is an
-    error.
+    header, blank, a matching totals row, a checked parent account), hidden
+    row or column, and formula result used. A totals row that does not match
+    the account rows is an error.
   - **Tests:** the synthetic sample `data/synthetic/tb_small_usd.csv` ingests
     to exactly the step 2 fixture and is ready for sign-off with the same
-    figures. 491 tests, 100% coverage.
-  - **Follow-ups:**
-    - Done: the release gates compare at the currency's ISO 4217 minor unit
-      (`to_minor_unit`), so a 0.001 KWD difference blocks release. The domain
-      `Currency` type accepts only currencies with a configured minor unit.
-    - Done: the float tolerance is relative, so LBP-scale Excel artefacts
-      (for example `110493826154.99998`) are rounded with a note instead of
-      rejected. A float too large to hold the minor unit is an error.
+    figures. 530 tests, 100% coverage.
 
 ## 4. Synthetic fixtures
 
@@ -177,8 +181,11 @@ reference is never copied without review.
 
 - **Goal:** measure mapping quality and gate outcomes.
 - **Done when:** one command reproduces these metrics from the synthetic
-  set: mapping accuracy, review rate, gate outcomes, and undetected errors
-  (target 0).
+  set: mapping accuracy (overall and on rare categories), review rate, gate
+  outcomes, and undetected errors (target 0).
+- **Local vs cloud (the privacy constraint):** the same metrics, plus cost,
+  tokens and latency per TB, for a local model and a cloud model, so the
+  privacy trade-off is measured rather than assumed.
 
 ## 8. Export
 

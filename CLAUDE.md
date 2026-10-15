@@ -29,7 +29,9 @@ prefix. See "Renaming the project" below.
    deterministic code. (docs/adr/0001)
 2. **Every figure in an output statement is traceable** to the TB rows that compose it.
 3. **Human in the loop.** Low-confidence or flagged mappings go to an
-   accountant for approval. Nothing is auto-final.
+   accountant for approval. Only `AUTO_PASSED` and `APPROVED` mappings count
+   as final, and no release happens without an explicit, recorded accountant
+   sign-off (who, when, which mapping version).
 4. **Deterministic first.** Approved mappings are saved per client and reused
    next period. The agent handles only new, changed or ambiguous accounts.
 5. **The reporting framework is data, not code.** Line items, ordering,
@@ -42,8 +44,13 @@ prefix. See "Renaming the project" below.
 7. **TB content is untrusted input.** Account names may contain prompt
    injection. Validate everything at boundaries with Pydantic; store text as data.
 8. **Client data is confidential.** Real TBs are never committed (only
-   `data/private/`, which is gitignored), secrets live only in `.env`, and
-   nothing sensitive (account names, amounts, client identifiers, keys) is logged.
+   `data/private/`, which is gitignored), secrets live only in `.env`,
+   nothing sensitive (account names, amounts, client identifiers, keys) is
+   logged, and no client data is sent to a cloud model until the privacy
+   design allows it.
+9. **Nothing changes silently.** Every conversion, default, normalisation,
+   truncation or skipped row is either an explicit error or a recorded note
+   shown to the reviewer.
 
 ## Commands
 
@@ -82,7 +89,8 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
 - `src/auditor_ai/observability/`: docstring stub
   describing each module's responsibility. Do not add fake implementations.
-- `taxonomies/`: framework YAML (currently a PLACEHOLDER). Full IFRS only;
+- `taxonomies/`: framework YAML (`ifrs_full.yaml`, status `DRAFT` until an
+  accountant reviews it). Full IFRS only;
   see docs/adr/0003.
 - `tests/unit/`, `tests/integration/`: pytest.
 - `evals/`: evaluation plan.
@@ -111,6 +119,9 @@ Run `uv run poe check` before declaring any change done.
   `main`, and green CI before merging. Branch protection is not enforced yet
   (it needs GitHub Pro on a private repo), so this is a convention to follow
   without exception until it is.
+- **Merging.** Claude may merge a PR only when Zeina says "merge" and every CI
+  check on it is green, using a merge commit (`gh pr merge <n> --merge`).
+  Otherwise Zeina merges. Claude still never pushes to `main` directly.
 - **Dependabot PRs are never merged.** Zeina must be the only commit author.
   For each Dependabot PR:
   1. redo the same version bump in Zeina's own commit, on a branch;
