@@ -7,7 +7,12 @@
 * Adding a framework requires a new YAML file only, never a code change.
 """
 
-from auditor_ai.taxonomy.loader import TaxonomyError, load_framework, load_taxonomy
+from auditor_ai.taxonomy.loader import (
+    TaxonomyError,
+    UniqueKeySafeLoader,
+    load_framework,
+    load_taxonomy,
+)
 from auditor_ai.taxonomy.models import Line, Sign, Statement, Taxonomy, TaxonomyStatus
 
 __all__ = [
@@ -17,6 +22,7 @@ __all__ = [
     "Taxonomy",
     "TaxonomyError",
     "TaxonomyStatus",
+    "UniqueKeySafeLoader",
     "load_framework",
     "load_taxonomy",
 ]

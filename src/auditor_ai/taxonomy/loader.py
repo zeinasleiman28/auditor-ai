@@ -25,12 +25,12 @@ class TaxonomyError(ValueError):
     """A taxonomy file is missing, is not valid YAML, or breaks a structural rule."""
 
 
-class _UniqueKeySafeLoader(yaml.SafeLoader):
+class UniqueKeySafeLoader(yaml.SafeLoader):
     """``SafeLoader`` that rejects duplicate mapping keys."""
 
 
 def _construct_unique_mapping(
-    loader: _UniqueKeySafeLoader, node: MappingNode
+    loader: UniqueKeySafeLoader, node: MappingNode
 ) -> dict[Hashable, object]:
     loader.flatten_mapping(node)
     seen: set[Hashable] = set()
@@ -44,7 +44,7 @@ def _construct_unique_mapping(
     return loader.construct_mapping(node)
 
 
-_UniqueKeySafeLoader.add_constructor(
+UniqueKeySafeLoader.add_constructor(
     yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_unique_mapping
 )
 
@@ -56,9 +56,9 @@ def load_taxonomy(path: Path) -> Taxonomy:
     except OSError as exc:
         raise TaxonomyError(f"cannot read taxonomy file {path}: {exc.strerror}") from exc
     try:
-        # S506 is a false positive: _UniqueKeySafeLoader subclasses SafeLoader and
+        # S506 is a false positive: UniqueKeySafeLoader subclasses SafeLoader and
         # only adds the duplicate-key check, so only plain data types are constructed.
-        data = yaml.load(text, Loader=_UniqueKeySafeLoader)  # noqa: S506
+        data = yaml.load(text, Loader=UniqueKeySafeLoader)  # noqa: S506
     except yaml.YAMLError as exc:
         raise TaxonomyError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
