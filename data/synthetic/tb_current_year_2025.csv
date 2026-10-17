@@ -1,0 +1,12 @@
+Account Code,Account Name,Debit,Credit
+101,Share capital,,"50,000.00"
+120,Retained earnings brought forward,,"30,000.00"
+164,Long-term bank loan,,"20,000.00"
+213,Buildings,"60,000.00",
+2813,Accumulated depreciation - buildings,,"12,000.00"
+401,Suppliers,,"9,000.00"
+411,Customers,"16,000.00",
+512,Bank,"93,000.00",
+601,Purchases of goods,"70,000.00",
+641,Salaries,"22,000.00",
+701,Sales of goods,,"140,000.00"

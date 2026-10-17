@@ -1,0 +1,9 @@
+code,name,debit,credit,currency
+101,Share capital,,"50,000.00",USD
+512,Bank - USD account,"70,000.00",,USD
+601,Purchases of goods,"20,000.00",,USD
+701,Sales of goods,,"40,000.00",USD
+101,Share capital,,"500,000,000.00",LBP
+512,Bank - LBP account,"900,000,000.00",,LBP
+601,Purchases of goods,"200,000,000.00",,LBP
+701,Sales of goods,,"600,000,000.00",LBP

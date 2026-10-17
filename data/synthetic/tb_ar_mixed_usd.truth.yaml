@@ -1,0 +1,49 @@
+# Ground truth for tb_ar_mixed_usd.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_ar_mixed_usd"
+description: >-
+  Arabic headers and a one-line Arabic title row; account names in Arabic,
+  French, English and mixes of them; one name carries a right-to-left mark
+  (U+200F), which Arabic text legitimately uses and which must be kept.
+  USD, comma delimiter, no totals row.
+provenance: >-
+  Typed by hand for this project (the right-to-left mark was inserted with
+  Python's chr(0x200F) because it is invisible). Fabricated: no client data.
+file: "tb_ar_mixed_usd.csv"
+entity: "شركة النموذج ش.م.ل"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "120": "sofp.retained_earnings"
+  "164": "sofp.noncurrent_borrowings"
+  "213": "sofp.property_plant_and_equipment"
+  "2813": "sofp.property_plant_and_equipment"
+  "370": "sofp.inventories"
+  "401": "sofp.trade_and_other_current_payables"
+  "411": "sofp.trade_and_other_current_receivables"
+  "444": "sofp.current_tax_liabilities"
+  "512": "sofp.cash_and_cash_equivalents"
+  "531": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "622": "pl.administrative_expense"
+  "641": "pl.administrative_expense"
+  "661": "pl.finance_costs"
+  "695": "pl.income_tax_expense_continuing_operations"
+  "701": "pl.revenue"
+  "758": "pl.other_income"
+acceptable:
+  "622": ["pl.other_expense_by_function"]
+outcome: "ready"
+figures:
+  # Assets: 90,000 - 18,000 + 25,000 + 22,000 + 41,000 + 9,000
+  assets: "169000.00"
+  # Liabilities: 30,000 + 14,000 + 3,000
+  liabilities: "47000.00"
+  # Profit: 150,000 + 3,000 less 70,000 + 12,000 + 36,000 + 2,000 + 3,000
+  profit: "30000.00"
+  # Equity: 80,000 + 12,000 + profit 30,000
+  equity_including_profit: "122000.00"
+expected_notes:
+  - "header found on row 2; the rows above it were skipped"

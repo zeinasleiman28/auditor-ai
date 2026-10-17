@@ -1,0 +1,56 @@
+# Ground truth for tb_fr_lbp.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_fr_lbp"
+description: >-
+  French export in Lebanese pounds: French headers and account names,
+  semicolon delimiter, numbers written "1 234,50", two title rows and a blank
+  row above the header, a "Total général" row below the data, and one
+  dormant account (580) with no balance that is deliberately left unmapped.
+provenance: >-
+  Typed by hand for this project. Fabricated: no client data. Amounts are
+  round multiples of a million so every figure can be checked by hand.
+file: "tb_fr_lbp.csv"
+entity: "Société Exemple SARL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "LBP"
+  number_format: "1 234,50"
+mappings:
+  "101": "sofp.issued_capital"
+  "106": "sofp.other_reserves"
+  "120": "sofp.retained_earnings"
+  "164": "sofp.noncurrent_borrowings"
+  "213": "sofp.property_plant_and_equipment"
+  "2813": "sofp.property_plant_and_equipment"
+  "370": "sofp.inventories"
+  "401": "sofp.trade_and_other_current_payables"
+  "411": "sofp.trade_and_other_current_receivables"
+  "444": "sofp.current_tax_liabilities"
+  "512": "sofp.cash_and_cash_equivalents"
+  "531": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "613": "pl.administrative_expense"
+  "641": "pl.administrative_expense"
+  "661": "pl.finance_costs"
+  "695": "pl.income_tax_expense_continuing_operations"
+  "701": "pl.revenue"
+  "758": "pl.other_income"
+  "760": "pl.finance_income"
+unmapped:
+  - "580"
+acceptable:
+  "613": ["pl.other_expense_by_function"]
+outcome: "ready"
+figures:
+  # Assets: 600 - 120 + 250 + 280 + 340 + 40 (millions)
+  assets: "1390000000.00"
+  # Liabilities: 200 + 90 + 20
+  liabilities: "310000000.00"
+  # Profit: income 1,250 + 5 + 10 less expenses 400 + 80 + 250 + 15 + 20
+  profit: "500000000.00"
+  # Equity: 500 + 50 + 30 + profit 500
+  equity_including_profit: "1080000000.00"
+expected_notes:
+  - "CSV delimiter: semicolon"
+  - "header found on row 4; the rows above it were skipped"
+  - "totals row skipped; it matches the sum of the account rows"

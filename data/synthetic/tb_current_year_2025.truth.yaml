@@ -1,0 +1,54 @@
+# Ground truth for tb_current_year_2025.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_current_year_2025"
+description: >-
+  The second year of the pair. Last year's profit sits in retained earnings
+  (0 to 30,000), a bank loan appears (a new line), receivables grow 60%,
+  cash almost quadruples, and sales and purchases both grow 40%; buildings,
+  depreciation, suppliers and salaries move less than the 25% threshold.
+  Without the accountant's acknowledgement of the six moves, yoy_changes
+  blocks; with it, the statements are ready.
+provenance: >-
+  Typed by hand for this project. Fabricated: no client data.
+file: "tb_current_year_2025.csv"
+entity: "Two Years SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "120": "sofp.retained_earnings"
+  "164": "sofp.noncurrent_borrowings"
+  "213": "sofp.property_plant_and_equipment"
+  "2813": "sofp.property_plant_and_equipment"
+  "401": "sofp.trade_and_other_current_payables"
+  "411": "sofp.trade_and_other_current_receivables"
+  "512": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "641": "pl.administrative_expense"
+  "701": "pl.revenue"
+outcome: "ready"
+figures:
+  # Assets: 60,000 - 12,000 + 16,000 + 93,000
+  assets: "157000.00"
+  # Liabilities: 20,000 + 9,000
+  liabilities: "29000.00"
+  # Profit: 140,000 - 70,000 - 22,000
+  profit: "48000.00"
+  # Equity: 50,000 + 30,000 + profit 48,000
+  equity_including_profit: "128000.00"
+prior_year: "tb_prior_year_2024"
+acknowledged:
+  - "sofp.retained_earnings"
+  - "sofp.noncurrent_borrowings"
+  - "sofp.trade_and_other_current_receivables"
+  - "sofp.cash_and_cash_equivalents"
+  - "pl.cost_of_sales"
+  - "pl.revenue"
+unacknowledged_moves:
+  - "sofp.retained_earnings"
+  - "sofp.noncurrent_borrowings"
+  - "sofp.trade_and_other_current_receivables"
+  - "sofp.cash_and_cash_equivalents"
+  - "pl.cost_of_sales"
+  - "pl.revenue"

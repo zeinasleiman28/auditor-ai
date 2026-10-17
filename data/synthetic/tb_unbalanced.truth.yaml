@@ -1,0 +1,22 @@
+# Ground truth for tb_unbalanced.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_unbalanced"
+description: >-
+  Debits exceed credits by 100.00 (a typo in Customers: 20,100 for 20,000).
+  There is no totals row to catch it earlier, so the trial balance itself
+  must be refused at ingest with both totals and the difference.
+provenance: >-
+  Typed by hand for this project. Fabricated: no client data.
+file: "tb_unbalanced.csv"
+entity: "Unbalanced SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "411": "sofp.trade_and_other_current_receivables"
+  "512": "sofp.cash_and_cash_equivalents"
+outcome: "ingest_error"
+expected_errors:
+  - "trial balance does not balance"
+  - "USD: debit 50100.00 != credit 50000.00 (difference 100.00)"
