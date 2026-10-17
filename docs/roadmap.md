@@ -13,7 +13,7 @@ reference is never copied without review.
 | 1 | Taxonomy loader and validation | Done |
 | 2 | Port the deterministic core | Done |
 | 3 | Port ingest | Done |
-| 4 | Synthetic fixtures | Planned |
+| 4 | Synthetic fixtures | Done |
 | 5 | Saved per-client mappings | Planned |
 | 6 | LLM mapping agent | Planned |
 | 7 | Evals on the synthetic set | Planned |
@@ -141,8 +141,11 @@ reference is never copied without review.
     matrix rows 16 and 17).
   - **Notes for the reviewer:** every conversion, skipped row (above the
     header, blank, a matching totals row, a checked parent account), hidden
-    row or column, and formula result used. A totals row that does not match
-    the account rows is an error.
+    row or column, formula result used, and invisible character removed from
+    a name (zero-width space, word joiner, zero-width no-break space, soft
+    hyphen; any other format character outside the Arabic marks is a row
+    error, failure matrix row 18). A totals row that does not match the
+    account rows is an error.
   - **Tests:** the synthetic sample `data/synthetic/tb_small_usd.csv` ingests
     to exactly the step 2 fixture and is ready for sign-off with the same
     figures. 530 tests, 100% coverage.
@@ -158,6 +161,36 @@ reference is never copied without review.
   - a prior-year TB that exercises `yoy_changes`.
 
   Each fixture has ground-truth mappings and an expected outcome.
+- **Result:**
+  - 14 hand-written fixtures in `data/synthetic/`, each a CSV or XLSX file
+    plus a `<name>.truth.yaml` sidecar (provenance, ingest options, mappings,
+    expected outcome). Beyond the four cases above: a truncated export,
+    duplicate codes, subtotal rows, parent accounts, a wrong proposal that
+    triage must flag, adversarial names (prompt injection, a formula, a
+    script tag, a Trojan Source override), a `;`-delimited French file with
+    `1 234,50` numbers, title rows, and an Excel file with numeric codes and
+    a floating-point artefact.
+  - The sidecar is a frozen Pydantic model (`auditor_ai.synthetic`). Codes,
+    dates and amounts must be quoted strings: a bare `701` or `1.5` is
+    rejected, never coerced. Mappings must be leaf lines of the loaded
+    taxonomy; every account in the file must be mapped or listed as
+    deliberately unmapped; a `blocked` outcome names its gates exactly. An
+    optional `acceptable` field lists other lines an evaluation may count as
+    correct (step 7). A test proves no production module imports the package.
+  - One parametrised integration test discovers every sidecar and runs it
+    through ingest, triage and the gates; the two-year pair also runs with
+    acknowledgements withheld and must be blocked on exactly the recorded
+    lines. The xlsx is rebuilt by `data/synthetic/build_xlsx.py` with pinned
+    timestamps and compared byte for byte.
+  - The `statements_built` gate now carries the builder's reason (for a
+    two-currency TB, the ADR 0004 message), which `try_release` used to drop.
+  - Known limitation, recorded in `docs/open-questions.md`: a code stored as
+    a whole number in Excel gets no note, so a leading zero lost at export is
+    invisible to the reviewer.
+  - Finding recorded in the `tb_wrong_mapping` fixture: the balance sheet
+    identity cannot catch a misclassified account (moving a credit from
+    revenue to an asset lowers assets and profit equally); triage and the
+    chart rules are what catch it.
 
 ## 5. Saved per-client mappings
 
