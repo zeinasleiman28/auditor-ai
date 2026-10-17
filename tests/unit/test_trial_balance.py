@@ -224,10 +224,27 @@ def test_bidi_override_and_isolate_characters_are_rejected(make_row: Any, char: 
         TrialBalanceRow(**make_row(account_name=f"Ba{char}nk"))
 
 
-@pytest.mark.parametrize("char", ["\u200f", "\u200e", "\u200c"])  # RLM, LRM, ZWNJ
+@pytest.mark.parametrize(
+    "char", ["\u200f", "\u200e", "\u200c", "\u200d", "\u061c"]
+)  # RLM, LRM, ZWNJ, ZWJ, ALM
 def test_legitimate_arabic_format_characters_are_kept(make_row: Any, char: str) -> None:
     name = f"مصرف{char} لبنان"
     assert TrialBalanceRow(**make_row(account_name=name)).account_name == name
+
+
+@pytest.mark.parametrize(
+    "char",
+    ["\u200b", "\u2060", "\ufeff", "\u00ad", "\u2061", "\u180e"],
+    ids=["ZWSP", "WJ", "ZWNBSP", "SHY", "function application", "Mongolian vowel separator"],
+)
+def test_other_invisible_format_characters_are_rejected(make_row: Any, char: str) -> None:
+    with pytest.raises(ValidationError, match="invisible format characters"):
+        TrialBalanceRow(**make_row(account_name=f"Ba{char}nk"))
+
+
+def test_rejected_invisible_characters_are_named(make_row: Any) -> None:
+    with pytest.raises(ValidationError, match=r"U\+200B zero width space, U\+2060 word joiner"):
+        TrialBalanceRow(**make_row(account_name="Ba\u2060n\u200bk"))
 
 
 def test_account_code_keeps_leading_zeros(make_row: Any) -> None:

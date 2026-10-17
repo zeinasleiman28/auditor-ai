@@ -20,14 +20,20 @@ Row handling:
   error for now: its label sits where the code goes, so it would otherwise be
   read as an account.
 * Account codes Excel stored as numbers (``4011.0``) become ``"4011"``, with
-  a note. Leading zeros Excel already dropped cannot be recovered.
+  a note. Leading zeros Excel already dropped cannot be recovered, and a code
+  stored as a whole number (``4011``) gets no note; see docs/open-questions.md.
 * Bidi override and isolate characters are removed from names, with a note.
+* Invisible characters that never belong in a name (zero-width space, word
+  joiner, zero-width no-break space, soft hyphen) are removed from names, with
+  a note. Any other Unicode format character, except the marks Arabic needs
+  (ZWNJ, ZWJ, LRM, RLM, ALM), is a row error.
   Over-long names are rejected, never truncated.
 * A negative debit is moved to the credit column (and vice versa), with a note.
 * The currency comes from a currency column or the ``currency`` option. If
   both are present, every row must agree with the option.
 """
 
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -39,7 +45,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from auditor_ai.domain import TrialBalance, TrialBalanceRow
 from auditor_ai.domain.money import minor_unit
-from auditor_ai.domain.text import BIDI_CONTROLS
+from auditor_ai.domain.text import ALLOWED_FORMAT_CHARS, BIDI_CONTROLS, char_label
 from auditor_ai.ingest.amounts import ENGLISH, AmountError, NumberFormat, parse_amount
 from auditor_ai.ingest.headers import HeaderError, HeaderMap, find_header, normalize_header
 from auditor_ai.ingest.reader import (
@@ -72,6 +78,8 @@ SUBTOTAL_WORDS = frozenset(
 )
 """First words of a subtotal label, already normalised (e.g. "total classe 5")."""
 DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
+STRIPPED_INVISIBLES = frozenset("\u200b\u2060\ufeff\u00ad")
+"""Zero-width space, word joiner, zero-width no-break space, soft hyphen: stripped with a note."""
 
 
 class IngestNote(BaseModel):
@@ -242,6 +250,20 @@ def _account_name(value: object, state: _State, row: int) -> str:
         text = "".join(ch for ch in text if ch not in BIDI_CONTROLS)
         state.note(
             row, f"removed {removed} bidirectional override/isolate character(s) from the name"
+        )
+    invisible = [ch for ch in text if ch in STRIPPED_INVISIBLES]
+    if invisible:
+        text = "".join(ch for ch in text if ch not in STRIPPED_INVISIBLES)
+        labels = ", ".join(sorted({char_label(ch) for ch in invisible}))
+        state.note(row, f"removed {len(invisible)} invisible character(s) from the name ({labels})")
+    other = sorted(
+        {ch for ch in text if unicodedata.category(ch) == "Cf" and ch not in ALLOWED_FORMAT_CHARS}
+    )
+    if other:
+        labels = ", ".join(char_label(ch) for ch in other)
+        raise _CellError(
+            f"account name contains format character(s) {labels}; only ZWNJ, ZWJ, LRM, RLM and "
+            "ALM are allowed"
         )
     return text
 
