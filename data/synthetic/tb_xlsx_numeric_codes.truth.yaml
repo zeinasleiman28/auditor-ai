@@ -1,0 +1,40 @@
+# Ground truth for tb_xlsx_numeric_codes.xlsx. Codes, dates and amounts are quoted on purpose.
+name: "tb_xlsx_numeric_codes"
+description: >-
+  An Excel workbook, as a spreadsheet export writes it: a title row and a
+  blank row above the header, every account code stored as a number (101.0,
+  so a code such as 0401 would already have lost its leading zero), and the
+  Customers balance carrying a binary floating-point artefact
+  (18000.300000000003 for 18000.30). Each code conversion and the rounding
+  of the artefact is recorded as a note for the reviewer.
+provenance: >-
+  Built by data/synthetic/build_xlsx.py from rows typed by hand; the script
+  pins timestamps so a rebuild is byte-identical, and a test checks that.
+  Fabricated: no client data.
+file: "tb_xlsx_numeric_codes.xlsx"
+entity: "Numeric Codes SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "213": "sofp.property_plant_and_equipment"
+  "411": "sofp.trade_and_other_current_receivables"
+  "512": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "701": "pl.revenue"
+outcome: "ready"
+figures:
+  # Assets: 40,000 + 18,000.30 + 11,999.70
+  assets: "70000.00"
+  liabilities: "0.00"
+  # Profit: 50,000 - 30,000
+  profit: "20000.00"
+  # Equity: 50,000 + profit 20,000
+  equity_including_profit: "70000.00"
+expected_notes:
+  - "header found on row 3; the rows above it were skipped"
+  - "account code read from a number (101.0 -> '101')"
+  - "account code read from a number (701.0 -> '701')"
+  - "debit: Excel value 18000.300000000003 rounded to 18000.30 (binary floating-point artefact)"

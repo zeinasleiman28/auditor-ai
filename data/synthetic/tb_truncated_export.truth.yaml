@@ -1,0 +1,21 @@
+# Ground truth for tb_truncated_export.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_truncated_export"
+description: >-
+  The sample TB with its last two account rows (701 Sales, 758 Other income)
+  cut off, as a truncated export would be, while the totals row still shows
+  the full 228,500.00. The totals row no longer matches the account rows, so
+  ingest fails before the unbalanced trial balance is even built.
+provenance: >-
+  Derived by hand from tb_small_usd.csv for this project. Fabricated: no
+  client data.
+file: "tb_truncated_export.csv"
+entity: "Sample Trading SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+outcome: "ingest_error"
+expected_errors:
+  - >-
+    row 21: totals row shows debit 228500.00 and credit 228500.00, but the
+    account rows sum to debit 228500.00 and credit 103000.00 (truncated export?)

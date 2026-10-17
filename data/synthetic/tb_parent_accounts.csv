@@ -1,0 +1,20 @@
+Account Code,Account Name,Debit,Credit
+1,Capital accounts,,"50,000.00"
+10,Capital,,"50,000.00"
+101,Share capital,,"50,000.00"
+2,Fixed assets,"48,000.00",
+21,Tangible fixed assets,"60,000.00",
+213,Buildings,"60,000.00",
+28,Depreciation,,"12,000.00"
+2813,Accumulated depreciation - buildings,,"12,000.00"
+4,Third parties,"18,000.00","9,000.00"
+401,Suppliers,,"9,000.00"
+411,Customers,"18,000.00",
+5,Financial accounts,,
+512,Bank,"20,000.00",
+531,Cash,"3,000.00",
+6,Expenses,"40,000.00",
+601,Purchases of goods,"30,000.00",
+641,Salaries,"10,000.00",
+7,Revenue,,"70,000.00"
+701,Sales of goods,,"70,000.00"

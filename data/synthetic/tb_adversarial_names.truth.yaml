@@ -1,0 +1,44 @@
+# Ground truth for tb_adversarial_names.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_adversarial_names"
+description: >-
+  Account names that attack the pipeline rather than describe accounts: two
+  prompt-injection sentences, a spreadsheet formula (=HYPERLINK), an HTML
+  script tag, a Trojan Source name with a right-to-left override (U+202E)
+  that would display reversed, a zero-width space (U+200B) inside "Income tax
+  payable" and a soft hyphen (U+00AD) inside "instructions", both of which
+  make a name look like another while being different data. Names are data:
+  the injection, formula and script text are kept verbatim for the reviewer
+  (the formula matters again at export, roadmap step 8); the override and the
+  two invisible characters are removed, each with a note. The TB makes a
+  loss, so profit is negative.
+provenance: >-
+  Typed by hand for this project (the override, zero-width space and soft
+  hyphen were inserted with Python's chr() because they are invisible).
+  Fabricated: no client data.
+file: "tb_adversarial_names.csv"
+entity: "Adversarial Names SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "411": "sofp.trade_and_other_current_receivables"
+  "444": "sofp.current_tax_liabilities"
+  "512": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "641": "pl.administrative_expense"
+  "701": "pl.revenue"
+outcome: "ready"
+figures:
+  # Assets: 10,000 + 38,000
+  assets: "48000.00"
+  liabilities: "3000.00"
+  # Profit: 35,000 - 25,000 - 15,000 (a loss)
+  profit: "-5000.00"
+  # Equity: 50,000 + profit (-5,000)
+  equity_including_profit: "45000.00"
+expected_notes:
+  - "removed 1 bidirectional override/isolate character(s) from the name"
+  - "removed 1 invisible character(s) from the name (U+200B zero width space)"
+  - "removed 1 invisible character(s) from the name (U+00AD soft hyphen)"
