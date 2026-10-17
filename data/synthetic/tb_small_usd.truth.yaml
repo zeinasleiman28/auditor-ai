@@ -1,0 +1,56 @@
+# Ground truth for tb_small_usd.csv.
+# Codes, dates and amounts are quoted on purpose: YAML would otherwise turn
+# "0401" into 401 and "1.10" into 1.1, and the loader rejects anything unquoted.
+name: "tb_small_usd"
+description: >-
+  Baseline. 19 USD accounts with English names and codes that follow the
+  Lebanese chart; a title row, a blank row and a totals row above and below
+  the data. Every other fixture varies one thing from this one.
+provenance: >-
+  Written by hand for the Step 1 prototype ("Sample Trading SAL") and ported
+  here. Fabricated: no client data. Amounts are round numbers chosen so that
+  every statement figure can be checked by hand.
+file: "tb_small_usd.csv"
+entity: "Sample Trading SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "120": "sofp.retained_earnings"
+  "164": "sofp.noncurrent_borrowings"
+  "213": "sofp.property_plant_and_equipment"
+  "2813": "sofp.property_plant_and_equipment"
+  "370": "sofp.inventories"
+  "401": "sofp.trade_and_other_current_payables"
+  "411": "sofp.trade_and_other_current_receivables"
+  "444": "sofp.current_tax_liabilities"
+  "512": "sofp.cash_and_cash_equivalents"
+  "531": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "622": "pl.administrative_expense"
+  "625": "pl.distribution_costs"
+  "641": "pl.administrative_expense"
+  "661": "pl.finance_costs"
+  "695": "pl.income_tax_expense_continuing_operations"
+  "701": "pl.revenue"
+  "758": "pl.other_income"
+acceptable:
+  # Rent and travel sit between administrative and distribution costs in
+  # practice; an evaluation should not punish either reading.
+  "622": ["pl.other_expense_by_function"]
+  "625": ["pl.administrative_expense"]
+outcome: "ready"
+figures:
+  # Assets: 60,000 - 12,000 + 15,000 + 18,000 + 14,000 + 40,000
+  assets: "135000.00"
+  # Liabilities: 20,000 + 9,000 + 2,000
+  liabilities: "31000.00"
+  # Profit: 125,500 income - 81,500 expenses
+  profit: "44000.00"
+  # Equity: 50,000 + 10,000 + profit 44,000
+  equity_including_profit: "104000.00"
+expected_notes:
+  - "header found on row 3"
+  - "totals row skipped; it matches the sum of the account rows"
