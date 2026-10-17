@@ -128,13 +128,45 @@ def test_code_in_two_currencies_stays_untriaged(rules: ChartRules) -> None:
     assert triage_all(tb, proposals, rules, POLICY) == proposals
 
 
-def test_build_failure_is_reported_as_a_gate(
+def test_build_failure_is_reported_as_a_gate_with_its_reason(
     sample_tb: TrialBalance, sample_truth: dict[str, str], make_approved: Any, ifrs: Taxonomy
 ) -> None:
     mappings = make_approved({**sample_truth, "701": "pl.income"})  # a subtotal, not a leaf
     result = try_release(sample_tb, mappings, ifrs)
     assert not result.ready_for_sign_off
     assert "statements_built" in _failed(result)
+    (gate,) = [r for r in result.report.failures if r.gate == "statements_built"]
+    assert gate.details == ("account '701' is mapped to 'pl.income', which is not a leaf line",)
+
+
+def test_two_currency_tb_blocks_with_the_adr_0004_reason(
+    make_approved: Any, ifrs: Taxonomy
+) -> None:
+    rows = tuple(
+        TrialBalanceRow(account_code=c, account_name="a", debit=d, credit=k, currency=cur)
+        for c, d, k, cur in [
+            ("512", "100", "0", "USD"),
+            ("101", "0", "100", "USD"),
+            ("512", "8950000", "0", "LBP"),
+            ("101", "0", "8950000", "LBP"),
+        ]
+    )
+    tb = TrialBalance(
+        entity="Dual SAL", period_start="2025-01-01", period_end="2025-12-31", rows=rows
+    )
+    mappings = make_approved(
+        {"512": "sofp.cash_and_cash_equivalents", "101": "sofp.issued_capital"}
+    )
+    result = try_release(tb, mappings, ifrs)
+    assert _failed(result) == {"statements_built"}
+    (gate,) = result.report.failures
+    assert gate.details == (
+        (
+            "trial balance has more than one currency (LBP, USD); translation is not "
+            "implemented yet and no default rate is assumed "
+            "(docs/adr/0004-hyperinflation-and-fx-rates.md)"
+        ),
+    )
 
 
 def test_unacknowledged_yoy_move_blocks_release(

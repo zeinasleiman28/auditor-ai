@@ -64,10 +64,12 @@ def try_release(
     taxonomy: Taxonomy,
     prior: PriorYear | None = None,
 ) -> ReleaseResult:
-    """Build and gate. A build failure is reported as a failed gate, never raised."""
+    """Build and gate. A build failure is a failed gate carrying its reason, never raised."""
+    build_error: str | None = None
     try:
         fs: FinancialStatements | None = build_statements(tb, mappings, taxonomy)
-    except BuildError:
+    except BuildError as exc:
         fs = None
-    report = run_gates(tb, mappings, fs, taxonomy, prior)
+        build_error = str(exc)
+    report = run_gates(tb, mappings, fs, taxonomy, prior, build_error=build_error)
     return ReleaseResult(report=report, statements=fs if report.passed else None)

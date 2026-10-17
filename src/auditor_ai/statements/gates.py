@@ -309,21 +309,28 @@ def gate_yoy_changes(
 # --- All gates ---------------------------------------------------------------
 
 
-def run_gates(
+def run_gates(  # noqa: PLR0913  (six distinct inputs; a parameter object would add nothing)
     tb: TrialBalance,
     mappings: Sequence[MappingDecision],
     fs: FinancialStatements | None,
     taxonomy: Taxonomy,
     prior: PriorYear | None = None,
+    *,
+    build_error: str | None = None,
 ) -> GateReport:
-    """Run every gate. If the statements could not be built, that is a failure too."""
+    """Run every gate. Statements that could not be built fail ``statements_built``.
+
+    ``build_error`` is the builder's reason, shown as the gate's detail so the
+    reviewer learns why (for example a two-currency TB pointing to ADR 0004).
+    """
     results = [
         gate_tb_balanced(tb),
         gate_mapping_coverage(tb, mappings),
         gate_mappings_final(mappings),
     ]
     if fs is None:
-        results.append(GateResult(gate="statements_built", passed=False, details=("not built",)))
+        detail = build_error or "not built"
+        results.append(GateResult(gate="statements_built", passed=False, details=(detail,)))
     else:
         results += [
             gate_ties_to_tb(tb, mappings, fs, taxonomy),
