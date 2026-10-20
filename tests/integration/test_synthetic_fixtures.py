@@ -8,6 +8,7 @@ a blocked release naming its gates, or statements with exact headline figures.
 """
 
 import runpy
+import sys
 from decimal import Decimal
 from pathlib import Path
 
@@ -108,6 +109,18 @@ BUILD_SCRIPTS = sorted(FIXTURES.glob("build_*.py"))
 def test_built_fixtures_rebuild_byte_for_byte(script: Path) -> None:
     # Build scripts pin timestamps so provenance is checkable, not claimed.
     module = runpy.run_path(str(script), run_name="fixture_build")
+    assert module["build"]() == Path(module["TARGET"]).read_bytes()
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("script", BUILD_SCRIPTS, ids=lambda path: path.stem)
+def test_built_fixtures_do_not_depend_on_the_platform(
+    script: Path, platform: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # zipfile.ZipInfo records the host system from sys.platform unless pinned;
+    # the first CI run of this file differed between Windows and Ubuntu.
+    module = runpy.run_path(str(script), run_name="fixture_build")
+    monkeypatch.setattr(sys, "platform", platform)
     assert module["build"]() == Path(module["TARGET"]).read_bytes()
 
 

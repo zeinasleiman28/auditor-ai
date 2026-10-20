@@ -7,8 +7,11 @@ Run from the repository root::
 The workbook is written by openpyxl from the rows below, then two kinds of
 fix-up are applied to the saved bytes. For reproducibility: the ``modified``
 property that openpyxl stamps at save time is reset to a fixed instant, and
-the zip is rewritten with epoch entry dates and no compression, so the bytes
-do not depend on the clock or the zlib build. For realism: openpyxl writes
+the zip is rewritten with epoch entry dates, no compression, and fixed
+creator-system and file-mode fields, so the bytes do not depend on the clock,
+the zlib build or the operating system (``ZipInfo`` otherwise records whether
+it ran on Windows or Unix, and openpyxl copies the mode of its temporary
+files into some entries). For realism: openpyxl writes
 ``101.0`` as ``101`` and shortens ``18000.300000000003`` to ``18000.3``, so the
 sheet XML is patched to hold what a spreadsheet export really writes: account
 codes stored as numbers (``101.0``; an ``0401`` would have lost its zero) and
@@ -30,6 +33,10 @@ HERE = Path(__file__).resolve().parent
 TARGET = HERE / "tb_xlsx_numeric_codes.xlsx"
 PINNED = datetime(2026, 10, 17, 12, 0, 0, tzinfo=UTC)
 DOS_EPOCH = (1980, 1, 1, 0, 0, 0)
+CREATE_SYSTEM = 0
+"""Zip "made by" host system: 0 (FAT), what Python writes on Windows."""
+FILE_MODE = 0o600 << 16
+"""External attributes of every entry: a regular file, owner read/write."""
 
 ARTEFACT = math.nextafter(18000.3, math.inf)
 """One ulp above 18000.3 (18000.300000000003): what an Excel SUM can leave behind."""
@@ -107,7 +114,8 @@ def _rewrite_zip(data: bytes) -> bytes:
         for item in source.infolist():
             info = zipfile.ZipInfo(item.filename, date_time=DOS_EPOCH)
             info.compress_type = zipfile.ZIP_STORED
-            info.external_attr = item.external_attr
+            info.create_system = CREATE_SYSTEM
+            info.external_attr = FILE_MODE
             target.writestr(info, _patched(item.filename, source.read(item.filename)))
     return out.getvalue()
 
