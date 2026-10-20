@@ -18,9 +18,10 @@ note; this is the backstop.
 """
 
 import unicodedata
-from typing import Annotated
+from datetime import date
+from typing import Annotated, Any
 
-from pydantic import AfterValidator, StringConstraints
+from pydantic import AfterValidator, BeforeValidator, StringConstraints
 
 BIDI_CONTROLS = frozenset(chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)))
 """Bidirectional embedding/override (U+202A-U+202E) and isolate (U+2066-U+2069) controls."""
@@ -89,3 +90,29 @@ Rationale = Annotated[
     StringConstraints(max_length=1000),
 ]
 """A short human- or model-written justification, stored verbatim as data."""
+
+
+def quoted(value: Any) -> Any:
+    """Accept text only: YAML turns a bare ``701``, ``1.5`` or ``2025-01-01`` into another type.
+
+    Used for every scalar read from a YAML file that must stay text (account codes,
+    line ids, dates, amounts). A value YAML has already coerced is rejected with a
+    message naming the type it produced, never converted back. The value itself is
+    not echoed: the file may hold client data and the message may reach a log.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"must be a quoted string in the YAML file, got {type(value).__name__}")
+    return value
+
+
+QuotedStr = Annotated[str, BeforeValidator(quoted)]
+"""Free text that must be written as a quoted string in YAML."""
+
+QuotedLabel = Annotated[Label, BeforeValidator(quoted)]
+"""A ``Label`` that must be written as a quoted string in YAML."""
+
+QuotedAccountCode = Annotated[AccountCode, BeforeValidator(quoted)]
+"""An ``AccountCode`` that must be quoted in YAML, so ``0401`` keeps its zero."""
+
+QuotedDate = Annotated[date, BeforeValidator(quoted)]
+"""An ISO date written as text (``"2025-12-31"``), parsed after the quote check."""

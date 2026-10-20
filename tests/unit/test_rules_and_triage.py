@@ -249,3 +249,29 @@ def test_missing_rule_ids_are_all_listed(ifrs: Taxonomy) -> None:
         "chart rules reference lines missing from taxonomy 'ifrs_full': "
         "sofp.also_made_up, sofp.made_up"
     )
+
+
+# --- Proposer flags are kept ------------------------------------------------
+
+
+def test_proposer_flags_are_kept_and_force_review(rules: ChartRules) -> None:
+    flag = "account name changed since 2024-12-31"
+    decision = proposal("701", "pl.revenue", confidence=1.0, flags=(flag,))
+    result = triage(row("701", credit="100"), decision, BIG, rules, POLICY)
+    assert result.status is MappingStatus.NEEDS_REVIEW
+    assert result.flags == (flag,)
+
+
+def test_proposer_flags_come_before_triage_flags(rules: ChartRules) -> None:
+    decision = proposal("701", "pl.revenue", confidence=0.6, flags=("renamed",))
+    result = triage(row("701", credit="100"), decision, BIG, rules, POLICY)
+    assert result.flags == ("renamed", "low confidence (0.60)")
+
+
+def test_proposer_flags_are_kept_when_the_target_is_not_a_line(rules: ChartRules) -> None:
+    decision = proposal("701", "pl.made_up_line", flags=("stale",))
+    result = triage(row("701", credit="100"), decision, BIG, rules, POLICY)
+    assert result.flags == (
+        "stale",
+        "RULE: 'pl.made_up_line' is not a line of taxonomy 'ifrs_full'",
+    )

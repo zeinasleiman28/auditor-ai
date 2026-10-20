@@ -2,8 +2,10 @@
 
 Hard rule violations, an unknown or non-leaf target, low confidence, a balance
 opposite to the line's normal side (a contra account?), a code outside the
-chart, and material balances always go to review. A human decision is never
-overridden.
+chart, and material balances always go to review. Flags a proposer attached
+(for example "account name changed since last period") are kept and added to:
+a proposer can push a mapping toward review, never away from it. A human
+decision is never overridden.
 """
 
 from dataclasses import dataclass
@@ -83,8 +85,9 @@ def triage(
         MappingStatus.REJECTED,
     ):
         return decision
-    flags = _target_problems(rules, decision.target_line_id)
-    if not flags:
+    problems = _target_problems(rules, decision.target_line_id)
+    flags = [*decision.flags, *problems]
+    if not problems:
         flags += [
             f"{RULE_PREFIX}{v}" for v in rules.violations(row.account_code, decision.target_line_id)
         ]

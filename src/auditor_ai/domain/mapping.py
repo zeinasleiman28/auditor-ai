@@ -7,9 +7,9 @@ arithmetic happens later in deterministic code (design principle 1).
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from auditor_ai.domain.text import AccountCode, Label, Rationale
+from auditor_ai.domain.text import AccountCode, Label, Rationale, quoted
 
 
 class MappingSource(StrEnum):
@@ -43,6 +43,9 @@ FINAL_STATUSES = frozenset({MappingStatus.AUTO_PASSED, MappingStatus.APPROVED})
 
 LineId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.]*$", max_length=128)]
 """A taxonomy line identifier, e.g. ``sofp.assets.current.cash``."""
+
+QuotedLineId = Annotated[LineId, BeforeValidator(quoted)]
+"""A ``LineId`` that must be written as a quoted string in YAML."""
 
 Confidence = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)]
 """A score in [0, 1]. Not money, so ``float`` is acceptable here."""
