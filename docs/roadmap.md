@@ -14,7 +14,7 @@ reference is never copied without review.
 | 2 | Port the deterministic core | Done |
 | 3 | Port ingest | Done |
 | 4 | Synthetic fixtures | Done |
-| 5 | Saved per-client mappings | Planned |
+| 5 | Saved per-client mappings | In progress |
 | 6 | LLM mapping agent | Planned |
 | 7 | Evals on the synthetic set | Planned |
 | 8 | Export | Planned |
@@ -197,8 +197,48 @@ reference is never copied without review.
 - **Goal:** persist approved mappings per client and reuse them next period
   (`source: prior_year`). This sits alongside the chart rules ported in
   step 2.
-- **Done when:** in a second period, only new, changed or ambiguous accounts
-  reach triage.
+- **Done when:** in a second period, only new, changed, ambiguous or material
+  accounts reach the accountant; everything else is reused from the saved set.
+- **Result so far** (the chart-rules move is still open):
+  - **Storage** ([ADR 0005](adr/0005-saved-mappings-are-files.md)): one
+    append-only YAML file per client and period under
+    `data/private/mappings/<client_id>/<period_end>.yaml`, written
+    atomically with every string quoted, never overwritten. `version` is a
+    digest of the entries, recomputed at load, so a hand edit fails to load
+    (failure matrix row 21). The client id is a slug that names the folder,
+    so it cannot escape the root.
+  - **Data model** (`auditor_ai.mapping.saved`): per account the code, the
+    name at release, the target line, the side of the net balance, the
+    status and source at release, and who approved it and when
+    (timezone-aware). Only `auto_passed` and `approved` decisions are saved,
+    each tagged with its status. `save_final_mappings` refuses non-final,
+    duplicate or unknown-account decisions.
+  - **Reuse** (`auditor_ai.mapping.prior_year`): `PriorYearProposer`
+    implements `MappingProposer`. Every saved account present in the new TB
+    gets a `prior_year` proposal at confidence 1.0. A changed name, a flipped
+    balance side or a target that is no longer a leaf of the loaded taxonomy
+    becomes a flag (rows 19 and 20); a different framework is an error.
+    Triage now keeps proposer flags, so a flagged proposal always reaches
+    review: a proposer can push a mapping toward review, never away.
+    `unproposed_codes` lists what is left for the agent (row 2). The reuse
+    report holds counts only.
+  - **Two-year fixture**: 2024 releases, its mappings are saved, and the
+    saved set alone proposes all ten 2024 accounts for 2025; only the new
+    bank loan is left. Under the current policy the material accounts and
+    the contra account (accumulated depreciation) still go to review; with
+    materiality set aside, every reused account auto-passes and 2025
+    releases with its recorded figures.
+  - **Still to do in this step:** move the chart-class rule table from code
+    to data (own PR).
+- **Questions for the firm raised by this step** (also listed under the open
+  domain questions):
+  - should an unchanged account that a human approved last period still go
+    to review this period because its balance is material, or because it is
+    a contra account (a credit balance on a debit line)?
+  - do clients ever reuse an account code for a different account? That
+    decides how hard a rename flag should be;
+  - should a per-account balance jump be flagged, and at what threshold
+    (today only line-level moves are, in `yoy_changes`)?
 
 ## 6. LLM mapping agent
 
@@ -281,4 +321,9 @@ built:
   - whether chart classes 8 and 9 appear;
   - the materiality threshold for "always review" (5% of total debits);
   - the YoY flag threshold (25%);
-  - whether a human override of a rule violation needs a written reason.
+  - whether a human override of a rule violation needs a written reason;
+  - whether a prior-year approval of a material or contra account still
+    needs review every period (step 5);
+  - whether clients reuse account codes for different accounts (step 5);
+  - whether a per-account balance jump should be flagged, and at what
+    threshold (step 5).
