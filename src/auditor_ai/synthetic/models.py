@@ -9,10 +9,9 @@ is the one plain number, because it is a score, not money.
 """
 
 import re
-from datetime import date
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -23,9 +22,9 @@ from pydantic import (
     model_validator,
 )
 
-from auditor_ai.domain.mapping import Confidence, LineId
+from auditor_ai.domain.mapping import Confidence, QuotedLineId
 from auditor_ai.domain.money import Currency
-from auditor_ai.domain.text import AccountCode, Label
+from auditor_ai.domain.text import QuotedAccountCode, QuotedDate, QuotedLabel, QuotedStr, quoted
 from auditor_ai.ingest import ENGLISH, FRENCH_POINT, FRENCH_SPACE, IngestOptions, NumberFormat
 
 NUMBER_FORMATS: dict[str, NumberFormat] = {
@@ -36,25 +35,17 @@ NUMBER_FORMATS: dict[str, NumberFormat] = {
 _NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
-def quoted(value: Any) -> Any:
-    """Accept text only; YAML turns a bare ``701``, ``1.5`` or ``2025-01-01`` into another type."""
-    if not isinstance(value, str):
-        raise ValueError(
-            f"must be a quoted string in the YAML file, got {type(value).__name__} {value!r}"
-        )
-    return value
-
-
 def _fixture_name(value: str) -> str:
     if not _NAME.match(value):
         raise ValueError("fixture name must be lowercase letters, digits and underscores")
     return value
 
 
-Quoted = Annotated[str, BeforeValidator(quoted)]
-Code = Annotated[AccountCode, BeforeValidator(quoted)]
-Line = Annotated[LineId, BeforeValidator(quoted)]
-Day = Annotated[date, BeforeValidator(quoted)]
+# Short local names for the quoted-scalar types shared with the saved mappings.
+Quoted = QuotedStr
+Code = QuotedAccountCode
+Line = QuotedLineId
+Day = QuotedDate
 Amount = Annotated[Decimal, BeforeValidator(quoted), Field(allow_inf_nan=False)]
 """A signed amount written as text, e.g. ``"135000.00"``. Never a YAML number."""
 Name = Annotated[str, BeforeValidator(quoted), AfterValidator(_fixture_name)]
@@ -128,7 +119,7 @@ class FixtureTruth(BaseModel):
     """How the file was made. Fixtures are fabricated; this says so and by whom."""
     file: Quoted
     """The trial balance file, relative to the truth file."""
-    entity: Annotated[Label, BeforeValidator(quoted)]
+    entity: QuotedLabel
     period_start: Day
     period_end: Day
     ingest: IngestSpec = IngestSpec()
