@@ -39,6 +39,20 @@ class Settings(BaseSettings):
     """Fabricated trial balances with ground truth (committed; never client data)."""
     llm_api_key: SecretStr | None = None
 
+    # The LLM mapping agent (roadmap step 6). Client data never goes to a cloud
+    # model until the privacy design allows it (principle 8): the switch below
+    # is off by default and the cloud adapter refuses to start without it.
+    cloud_llm_enabled: bool = False
+    """Allow the Anthropic adapter to run. Off: only fake clients in tests and evals."""
+    llm_model: str = "claude-opus-5-5"
+    llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0)
+    """Retries the SDK makes on 429 and 5xx; the agent adds none of its own."""
+    llm_max_output_tokens: int = Field(default=8000, ge=256)
+    llm_batch_size: int = Field(default=40, ge=1, le=200)
+    """Accounts per request. A failed request costs its batch, nothing more."""
+
     # Triage and release thresholds. All three are assumptions until the firm
     # confirms them (docs/roadmap.md, open domain questions).
     auto_pass_confidence: float = Field(default=0.90, ge=0.0, le=1.0)
