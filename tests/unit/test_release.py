@@ -24,7 +24,7 @@ POLICY = TriagePolicy(auto_pass_confidence=0.90, material_share=D("1.0"))  # iso
 
 @pytest.fixture
 def rules(ifrs: Taxonomy) -> ChartRules:
-    return ChartRules.for_taxonomy(ifrs)
+    return ChartRules.load(ifrs)
 
 
 def _agent_proposals(truth: dict[str, str], confidence: float = 0.97) -> list[MappingDecision]:

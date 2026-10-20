@@ -1,7 +1,15 @@
-"""Lebanese chart-of-accounts rules: which statement sections an account may map to.
+"""Chart-of-accounts rules: which statement sections an account may map to.
 
-The rule keys on the account's chart class, the first digit of its code, in
-the Lebanese General Chart of Accounts:
+The rules are **data**, not code (design principle 5): a YAML file under
+``<taxonomy_dir>/charts/<name>.yaml`` lists, per chart class (the first digit of
+an account code), the taxonomy subtotals an account may map into and, where the
+chart is unambiguous, the exact leaf lines. ``ChartRules.load`` reads the file
+named by ``Settings.chart_rules`` (``lebanese`` by default) and binds it to a
+taxonomy, checking that every id exists, that sections are subtotals, and that
+narrow lines are leaves under the class's sections. A renamed taxonomy line
+therefore fails at startup instead of silently allowing everything.
+
+The Lebanese General Chart of Accounts (``charts/lebanese.yaml``):
 
   1 Capital accounts      -> equity, long-term liabilities, provisions
   2 Fixed assets          -> non-current assets
@@ -12,54 +20,59 @@ the Lebanese General Chart of Accounts:
   7 Revenues              -> income lines
 
 TO CONFIRM WITH THE FIRM: how strictly clients follow the chart, and whether
-classes 8 and 9 appear in trial balances. Codes outside classes 1-7 are a
-review flag, not a violation.
-
-Sections are subtotal lines of the taxonomy. ``ChartRules.for_taxonomy`` checks
-that every id exists, so a renamed line fails at startup instead of silently
-allowing everything.
+classes 8 and 9 appear in trial balances. Codes outside the listed classes are
+a review flag, not a violation.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
 
-from auditor_ai.taxonomy import Taxonomy
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
-LEBANESE_SECTIONS_BY_CLASS: Mapping[str, frozenset[str]] = {
-    "1": frozenset(
-        {"sofp.equity_before_profit", "sofp.noncurrent_liabilities", "sofp.current_liabilities"}
-    ),
-    "2": frozenset({"sofp.noncurrent_assets"}),
-    "3": frozenset({"sofp.current_assets"}),
-    "4": frozenset(
-        {
-            "sofp.noncurrent_assets",
-            "sofp.current_assets",
-            "sofp.noncurrent_liabilities",
-            "sofp.current_liabilities",
-        }
-    ),
-    "5": frozenset({"sofp.current_assets", "sofp.current_liabilities"}),
-    "6": frozenset({"pl.expenses"}),
-    "7": frozenset({"pl.income"}),
-}
-"""Allowed sections per chart class, as ``ifrs_full`` subtotal ids."""
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.domain.mapping import QuotedLineId
+from auditor_ai.domain.text import QuotedLabel, QuotedStr
+from auditor_ai.taxonomy import Taxonomy, TaxonomyStatus, UniqueKeySafeLoader
 
-LEBANESE_LINES_BY_CLASS: Mapping[str, frozenset[str]] = {
-    "3": frozenset({"sofp.inventories"}),
-    "5": frozenset(
-        {
-            "sofp.cash_and_cash_equivalents",
-            "sofp.other_current_financial_assets",
-            "sofp.current_borrowings",
-        }
-    ),
-}
-"""Narrower allowed lines where the chart is unambiguous."""
+CHARTS_SUBDIR = "charts"
+"""Folder under ``Settings.taxonomy_dir`` that holds the chart rule files."""
+
+_CHART_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
+
+ChartClass = Annotated[QuotedStr, StringConstraints(pattern=r"^[0-9]$")]
+"""A chart class: one digit, quoted in the YAML so ``1`` is not read as a number."""
 
 
 class ChartRulesError(ValueError):
-    """The rules reference a line the taxonomy does not have."""
+    """The rules file is missing or malformed, or references lines the taxonomy does not have."""
+
+
+class ClassRule(BaseModel):
+    """What one chart class may map to."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sections: tuple[QuotedLineId, ...] = Field(min_length=1)
+    """Taxonomy subtotals; any leaf under one of them is allowed."""
+    lines: tuple[QuotedLineId, ...] = ()
+    """Exact leaf lines, when the chart is unambiguous. Empty means any leaf of the sections."""
+
+
+class ChartSpec(BaseModel):
+    """A chart rules file as data, before it is bound to a taxonomy."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    chart: QuotedStr
+    version: QuotedLabel
+    status: TaxonomyStatus
+    framework: QuotedStr
+    """The taxonomy whose line ids the rules use."""
+    classes: dict[ChartClass, ClassRule] = Field(min_length=1)
 
 
 @dataclass(frozen=True)
@@ -71,19 +84,47 @@ class ChartRules:
     lines_by_class: Mapping[str, frozenset[str]]
 
     @classmethod
+    def load(
+        cls, taxonomy: Taxonomy, name: str | None = None, settings: Settings | None = None
+    ) -> "ChartRules":
+        """Load ``<taxonomy_dir>/charts/<name>.yaml`` (default: ``Settings.chart_rules``)."""
+        s = settings or get_settings()
+        chart = name if name is not None else s.chart_rules
+        if not _CHART_NAME.match(chart):
+            raise ChartRulesError(f"invalid chart rules name {chart!r}")
+        spec = load_chart_spec(s.taxonomy_dir / CHARTS_SUBDIR / f"{chart}.yaml")
+        if spec.chart != chart:
+            raise ChartRulesError(
+                f"{chart}.yaml declares chart {spec.chart!r}; the file name and the chart "
+                "field must match"
+            )
+        return cls.from_spec(spec, taxonomy)
+
+    @classmethod
+    def from_spec(cls, spec: ChartSpec, taxonomy: Taxonomy) -> "ChartRules":
+        """Bind a parsed rules file to a taxonomy, checking every reference."""
+        if spec.framework != taxonomy.framework:
+            raise ChartRulesError(
+                f"chart rules {spec.chart!r} are for framework {spec.framework!r}; "
+                f"the loaded taxonomy is {taxonomy.framework!r}"
+            )
+        sections = {cls_: frozenset(rule.sections) for cls_, rule in spec.classes.items()}
+        lines = {cls_: frozenset(rule.lines) for cls_, rule in spec.classes.items() if rule.lines}
+        return cls.for_taxonomy(taxonomy, sections, lines)
+
+    @classmethod
     def for_taxonomy(
         cls,
         taxonomy: Taxonomy,
-        sections_by_class: Mapping[str, frozenset[str]] = LEBANESE_SECTIONS_BY_CLASS,
-        lines_by_class: Mapping[str, frozenset[str]] = LEBANESE_LINES_BY_CLASS,
+        sections_by_class: Mapping[str, frozenset[str]],
+        lines_by_class: Mapping[str, frozenset[str]],
     ) -> "ChartRules":
-        known = taxonomy.lines_by_id()
-        referenced = set().union(*sections_by_class.values(), *lines_by_class.values())
-        missing = sorted(ref for ref in referenced if ref not in known)
-        if missing:
+        """Bind rule tables to a taxonomy, checking that every id exists and has the right kind."""
+        problems = _section_problems(taxonomy, sections_by_class)
+        problems += _line_problems(taxonomy, sections_by_class, lines_by_class)
+        if problems:
             raise ChartRulesError(
-                f"chart rules reference lines missing from taxonomy "
-                f"{taxonomy.framework!r}: {', '.join(missing)}"
+                f"chart rules do not fit taxonomy {taxonomy.framework!r}: {'; '.join(problems)}"
             )
         return cls(taxonomy, sections_by_class, lines_by_class)
 
@@ -105,3 +146,65 @@ class ChartRules:
         if narrow is not None and line_id not in narrow:
             return [f"class {chart_class} account cannot map to {line_id!r}"]
         return []
+
+
+def _section_problems(
+    taxonomy: Taxonomy, sections_by_class: Mapping[str, frozenset[str]]
+) -> list[str]:
+    known = taxonomy.lines_by_id()
+    problems = []
+    for chart_class, section_ids in sorted(sections_by_class.items()):
+        for section in sorted(section_ids):
+            line = known.get(section)
+            if line is None:
+                problems.append(f"class {chart_class}: section {section!r} is not a line")
+            elif line.sign is not None:
+                problems.append(f"class {chart_class}: section {section!r} is not a subtotal")
+    return problems
+
+
+def _line_problems(
+    taxonomy: Taxonomy,
+    sections_by_class: Mapping[str, frozenset[str]],
+    lines_by_class: Mapping[str, frozenset[str]],
+) -> list[str]:
+    known = taxonomy.lines_by_id()
+    problems = []
+    for chart_class, line_ids in sorted(lines_by_class.items()):
+        sections = sections_by_class.get(chart_class, frozenset())
+        if not sections:
+            problems.append(f"class {chart_class}: lines given without sections")
+            continue
+        under: set[str] = set()
+        for section in sections:
+            if section in known:
+                under.update(taxonomy.expand(section))
+        for line_id in sorted(line_ids):
+            line = known.get(line_id)
+            if line is None:
+                problems.append(f"class {chart_class}: line {line_id!r} is not a line")
+            elif line.sign is None:
+                problems.append(f"class {chart_class}: line {line_id!r} is not a leaf")
+            elif line_id not in under:
+                problems.append(f"class {chart_class}: line {line_id!r} is not under its sections")
+    return problems
+
+
+def load_chart_spec(path: Path) -> ChartSpec:
+    """Read and validate one chart rules file (structure only; binding checks the ids)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ChartRulesError(f"cannot read chart rules file {path}: {exc.strerror}") from exc
+    try:
+        # S506 is a false positive: UniqueKeySafeLoader is a SafeLoader that also
+        # rejects duplicate keys, so only plain data types are constructed.
+        data = yaml.load(text, Loader=UniqueKeySafeLoader)  # noqa: S506
+    except yaml.YAMLError as exc:
+        raise ChartRulesError(f"{path}: invalid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ChartRulesError(f"{path}: top level must be a mapping, got {type(data).__name__}")
+    try:
+        return ChartSpec.model_validate(data)
+    except ValidationError as exc:
+        raise ChartRulesError(f"{path}: invalid chart rules: {exc}") from exc

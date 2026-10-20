@@ -43,7 +43,7 @@ def fixture_id(path: Path) -> str:
 
 @pytest.fixture(scope="module")
 def rules(ifrs: Taxonomy) -> ChartRules:
-    return ChartRules.for_taxonomy(ifrs)
+    return ChartRules.load(ifrs)
 
 
 def ingest(truth: FixtureTruth, path: Path) -> IngestResult:

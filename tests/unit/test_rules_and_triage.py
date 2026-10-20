@@ -17,7 +17,7 @@ POLICY = TriagePolicy(auto_pass_confidence=0.90, material_share=Decimal("0.05"))
 
 @pytest.fixture
 def rules(ifrs: Taxonomy) -> ChartRules:
-    return ChartRules.for_taxonomy(ifrs)
+    return ChartRules.load(ifrs)
 
 
 def row(code: str, debit: str = "0", credit: str = "0") -> TrialBalanceRow:
@@ -82,12 +82,14 @@ def test_non_chart_code_has_no_violation(rules: ChartRules) -> None:
 
 def test_rules_reject_unknown_section_ids(ifrs: Taxonomy) -> None:
     with pytest.raises(ChartRulesError, match=re.escape("sofp.made_up")):
-        ChartRules.for_taxonomy(ifrs, sections_by_class={"1": frozenset({"sofp.made_up"})})
+        ChartRules.for_taxonomy(ifrs, {"1": frozenset({"sofp.made_up"})}, {})
 
 
 def test_rules_reject_unknown_narrow_line_ids(ifrs: Taxonomy) -> None:
     with pytest.raises(ChartRulesError, match=re.escape("sofp.made_up")):
-        ChartRules.for_taxonomy(ifrs, lines_by_class={"5": frozenset({"sofp.made_up"})})
+        ChartRules.for_taxonomy(
+            ifrs, {"5": frozenset({"sofp.current_assets"})}, {"5": frozenset({"sofp.made_up"})}
+        )
 
 
 # --- Triage -----------------------------------------------------------------
@@ -244,10 +246,11 @@ def test_narrow_violation_message(rules: ChartRules) -> None:
 def test_missing_rule_ids_are_all_listed(ifrs: Taxonomy) -> None:
     sections = {"1": frozenset({"sofp.made_up", "sofp.also_made_up"})}
     with pytest.raises(ChartRulesError) as exc_info:
-        ChartRules.for_taxonomy(ifrs, sections_by_class=sections)
+        ChartRules.for_taxonomy(ifrs, sections, {})
     assert str(exc_info.value) == (
-        "chart rules reference lines missing from taxonomy 'ifrs_full': "
-        "sofp.also_made_up, sofp.made_up"
+        "chart rules do not fit taxonomy 'ifrs_full': "
+        "class 1: section 'sofp.also_made_up' is not a line; "
+        "class 1: section 'sofp.made_up' is not a line"
     )
 
 
