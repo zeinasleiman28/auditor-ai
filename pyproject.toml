@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "Proprietary" }
 dependencies = [
+    "anthropic>=1.15.0",
     "defusedxml>=0.7.1",
     "openpyxl>=3.1.5",
     "pydantic>=2.13.5",
