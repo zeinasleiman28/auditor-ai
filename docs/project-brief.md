@@ -168,7 +168,8 @@ These are the rules that every change must respect. If a change would weaken any
 - PR #8 (merged): release gates compare at the currency's ISO 4217 minor unit; `Currency` accepts only currencies with a configured minor unit. Failure matrix row 15.
 - PR #10 (merged): subtotal rows ("Total classe 5") are an error; parent accounts of a hierarchical chart are skipped with a note after checking they equal their sub-accounts. Failure matrix rows 16 and 17.
 - PR #11 (merged): "Rules before you write code" section in CLAUDE.md.
-- PR #9 (this one): reconcile CLAUDE.md, the roadmap and this brief with the repo. After it: **530 tests, 100% coverage**, suite about 5 s locally.
+- PR #9 (merged): reconcile CLAUDE.md, the roadmap and this brief with the repo. After it: 530 tests, 100% coverage.
+- PR #17 (this one): roadmap step 4, synthetic fixtures. 14 fabricated trial balances with `<name>.truth.yaml` sidecars validated by `auditor_ai.synthetic`, one parametrised integration test, a byte-identical xlsx build script. Also: invisible characters in names are stripped with a note (failure matrix row 18), and the `statements_built` gate carries the builder's reason. **642 tests, 100% coverage**, suite about 6 to 8 s locally.
 
 **Branch protection** is not enforced (GitHub Free on a private repo). Zeina is applying for the GitHub Student Developer Pack (free Pro). Until then the rule is a convention (section 12).
 
@@ -203,8 +204,8 @@ These are the rules that every change must respect. If a change would weaken any
 | 1 | Taxonomy loader and validation | Done (PR #1) |
 | 2 | Port the deterministic core: rules, triage, builder, six gates, pipeline, property and mutation tests | Done (PR #3) |
 | 3 | Ingest: CSV/XLSX, EN/FR/AR headers, explicit conversions, row-numbered errors | Done (PR #6; follow-ups in PRs #7, #8, #10) |
-| 4 | Synthetic fixtures with ground truth: Arabic, French, mixed names; LBP and USD; unbalanced; prior year | Next |
-| 5 | Saved per-client mappings; chart-class rules move from code to data | Later |
+| 4 | Synthetic fixtures with ground truth: Arabic, French, mixed names; LBP and USD; unbalanced; prior year; adversarial and messy exports; sidecar truth validated by a Pydantic model | Done (PR #17) |
+| 5 | Saved per-client mappings; chart-class rules move from code to data | Next |
 | 6 | LLM mapping agent behind `MappingProposer`; proposals only; timeouts route to review | Later |
 | 7 | Evals: accuracy (overall and rare categories), review rate, gate outcomes, undetected errors (target 0), local vs cloud | Later |
 | 8 | Export: Excel and PDF with formula-injection escaping | Later |
@@ -224,7 +225,7 @@ These are the rules that every change must respect. If a change would weaken any
 - **I6:** `types-openpyxl` approved as a dev dependency.
 - **I7, sheets:** if no sheet is named and more than one sheet contains data, fail with an error listing the sheet names.
 - Hidden rows and columns are read but each gets a reviewer note.
-- Names: bidi override and isolate characters (U+202A to U+202E, U+2066 to U+2069) are stripped at ingest with a note and rejected by the domain as a backstop; RLM, LRM and ZWNJ are kept because Arabic text uses them; overlong names are rejected, not truncated.
+- Names: bidi override and isolate characters (U+202A to U+202E, U+2066 to U+2069) are stripped at ingest with a note and rejected by the domain as a backstop; so are the zero-width space, word joiner, zero-width no-break space and soft hyphen (PR #17). The domain allows only the five format characters Arabic uses (ZWNJ, ZWJ, LRM, RLM, ALM); any other is a row error. Overlong names are rejected, not truncated.
 - Notes go to the reviewer and are never logged, because they contain amounts.
 - The synthetic sample TB moves to `data/synthetic/`, and a test checks that ingesting it reproduces the step 2 fixture exactly.
 
@@ -351,4 +352,4 @@ These are the rules that every change must respect. If a change would weaken any
 
 ## 16. Immediate next action
 
-Step 3 and its follow-ups are merged (PRs #6, #7, #8, #10). Next: propose the step 4 plan (hand-written synthetic fixtures with sidecar ground truth, adversarial cases included; a generator waits for step 7) following the "Rules before you write code" section of CLAUDE.md, then wait for approval. The firm's anonymized TBs arrive near the end of the project (correction of 11 October 2026: no survey of the firm; synthetic data until then).
+Steps 3 and 4 are merged (PRs #6, #7, #8, #10, #17). Next: propose the step 5 plan (saved per-client mappings reused next period as `source: prior_year`, and the chart-class rule table moved from code to data) following the "Rules before you write code" section of CLAUDE.md, then wait for approval. The firm's anonymized TBs arrive near the end of the project (correction of 11 October 2026: no survey of the firm; synthetic data until then).

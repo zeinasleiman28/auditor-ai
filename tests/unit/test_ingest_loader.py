@@ -159,6 +159,67 @@ def test_bidi_override_is_removed_from_names_with_a_note(tmp_path: Path) -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("char", "label"),
+    [
+        ("\u200b", "U+200B zero width space"),
+        ("\u2060", "U+2060 word joiner"),
+        ("\ufeff", "U+FEFF zero width no-break space"),
+        ("\u00ad", "U+00AD soft hyphen"),
+    ],
+)
+def test_invisible_characters_are_removed_from_names_with_a_note(
+    tmp_path: Path, char: str, label: str
+) -> None:
+    result = load(write_csv(tmp_path, HEADER + f"512,Ba{char}nk,100,\n101,Cap,,100\n"))
+    assert result.trial_balance.rows[0].account_name == "Bank"
+    assert (2, f"removed 1 invisible character(s) from the name ({label})") in notes_of(result)
+
+
+def test_invisible_characters_are_counted_and_each_kind_named_once(tmp_path: Path) -> None:
+    name = "Ba\u200bn\u200bk\u00ad"
+    result = load(write_csv(tmp_path, HEADER + f"512,{name},100,\n101,Cap,,100\n"))
+    assert result.trial_balance.rows[0].account_name == "Bank"
+    assert (
+        2,
+        (
+            "removed 3 invisible character(s) from the name "
+            "(U+00AD soft hyphen, U+200B zero width space)"
+        ),
+    ) in notes_of(result)
+
+
+def test_bidi_override_and_invisible_character_each_get_a_note(tmp_path: Path) -> None:
+    result = load(write_csv(tmp_path, HEADER + f"512,Ba{RLO}n\u200bk,100,\n101,Cap,,100\n"))
+    assert result.trial_balance.rows[0].account_name == "Bank"
+    notes = notes_of(result)
+    assert (2, "removed 1 bidirectional override/isolate character(s) from the name") in notes
+    assert (2, "removed 1 invisible character(s) from the name (U+200B zero width space)") in notes
+
+
+@pytest.mark.parametrize(
+    ("char", "label"),
+    [("\u2061", "U+2061 function application"), ("\u180e", "U+180E mongolian vowel separator")],
+)
+def test_other_format_characters_in_a_name_are_a_row_error(
+    tmp_path: Path, char: str, label: str
+) -> None:
+    errors = errors_of(write_csv(tmp_path, HEADER + f"512,Ba{char}nk,100,\n101,Cap,,100\n"))
+    assert errors == (
+        (
+            f"row 2: account name contains format character(s) {label}; only ZWNJ, ZWJ, LRM, "
+            "RLM and ALM are allowed"
+        ),
+    )
+
+
+def test_arabic_marks_in_names_are_kept_without_a_note(tmp_path: Path) -> None:
+    name = "مصرف\u200c\u200d\u200e\u200f\u061cلبنان"
+    result = load(write_csv(tmp_path, HEADER + f"512,{name},100,\n101,Cap,,100\n"))
+    assert result.trial_balance.rows[0].account_name == name
+    assert notes_of(result) == [(None, "CSV delimiter: comma")]
+
+
 def test_blank_rows_are_skipped_with_a_note(tmp_path: Path) -> None:
     result = load(write_csv(tmp_path, HEADER + "512,Bank,1,\n,,,\n101,Cap,,1\n , , , \n"))
     assert len(result.trial_balance.rows) == 2

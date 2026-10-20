@@ -1,0 +1,16 @@
+# Ground truth for tb_duplicate_codes.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_duplicate_codes"
+description: >-
+  Two bank accounts exported under the same code 512. A mapping keys on the
+  code, so the second row is refused with the row number of the first.
+provenance: >-
+  Typed by hand for this project. Fabricated: no client data.
+file: "tb_duplicate_codes.csv"
+entity: "Duplicate Codes SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+outcome: "ingest_error"
+expected_errors:
+  - "row 4: duplicate account code 512 in USD (first on row 3)"

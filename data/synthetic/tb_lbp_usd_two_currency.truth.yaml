@@ -1,0 +1,25 @@
+# Ground truth for tb_lbp_usd_two_currency.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_lbp_usd_two_currency"
+description: >-
+  A dual-currency export: a currency column, the same four accounts once in
+  USD and once in LBP, each currency balanced on its own. Ingest accepts it;
+  the builder refuses to mix currencies (one statement set per currency,
+  ADR 0004), so release is blocked by the statements_built gate.
+provenance: >-
+  Typed by hand for this project. Fabricated: no client data.
+file: "tb_lbp_usd_two_currency.csv"
+entity: "Two Currency SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest: {}
+mappings:
+  "101": "sofp.issued_capital"
+  "512": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "701": "pl.revenue"
+outcome: "blocked"
+failing_gates:
+  - "statements_built"
+expected_gate_details:
+  - "trial balance has more than one currency (LBP, USD)"
+  - "docs/adr/0004-hyperinflation-and-fx-rates.md"

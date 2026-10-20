@@ -617,3 +617,12 @@ def test_statements_not_built_is_reported_exactly(
     assert report.failures == (
         GateResult(gate="statements_built", passed=False, details=("not built",)),
     )
+
+
+def test_build_error_text_becomes_the_gate_detail(
+    sample_tb: TrialBalance, sample_mappings: list[MappingDecision], ifrs: Taxonomy
+) -> None:
+    report = run_gates(sample_tb, sample_mappings, None, ifrs, build_error="why it failed")
+    assert report.failures == (
+        GateResult(gate="statements_built", passed=False, details=("why it failed",)),
+    )

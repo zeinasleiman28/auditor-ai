@@ -1,0 +1,47 @@
+# Ground truth for tb_parent_accounts.csv. Codes, dates and amounts are quoted on purpose.
+name: "tb_parent_accounts"
+description: >-
+  A hierarchical chart exported with its parent accounts: class totals (1, 2,
+  4, 6, 7), intermediate levels (10, 21, 28), one parent shown gross (4:
+  debit 18,000 and credit 9,000 for a net of 9,000), one shown net (2:
+  48,000 for 60,000 less 12,000) and one empty heading (5). Reading them
+  would count every amount twice. Each is skipped with a note after its net
+  balance is checked against its sub-accounts (failure matrix row 16).
+provenance: >-
+  Typed by hand for this project. Fabricated: no client data.
+file: "tb_parent_accounts.csv"
+entity: "Hierarchy SAL"
+period_start: "2025-01-01"
+period_end: "2025-12-31"
+ingest:
+  currency: "USD"
+mappings:
+  "101": "sofp.issued_capital"
+  "213": "sofp.property_plant_and_equipment"
+  "2813": "sofp.property_plant_and_equipment"
+  "401": "sofp.trade_and_other_current_payables"
+  "411": "sofp.trade_and_other_current_receivables"
+  "512": "sofp.cash_and_cash_equivalents"
+  "531": "sofp.cash_and_cash_equivalents"
+  "601": "pl.cost_of_sales"
+  "641": "pl.administrative_expense"
+  "701": "pl.revenue"
+outcome: "ready"
+figures:
+  # Assets: 60,000 - 12,000 + 18,000 + 20,000 + 3,000
+  assets: "89000.00"
+  liabilities: "9000.00"
+  # Profit: 70,000 - 30,000 - 10,000
+  profit: "30000.00"
+  # Equity: 50,000 + profit 30,000
+  equity_including_profit: "80000.00"
+expected_notes:
+  - "parent account 1 skipped: it equals the sum of its 1 sub-account(s)"
+  - "parent account 10 skipped: it equals the sum of its 1 sub-account(s)"
+  - "parent account 2 skipped: it equals the sum of its 2 sub-account(s)"
+  - "parent account 21 skipped: it equals the sum of its 1 sub-account(s)"
+  - "parent account 28 skipped: it equals the sum of its 1 sub-account(s)"
+  - "parent account 4 skipped: it equals the sum of its 2 sub-account(s)"
+  - "parent account 5 skipped: a heading with no balance"
+  - "parent account 6 skipped: it equals the sum of its 2 sub-account(s)"
+  - "parent account 7 skipped: it equals the sum of its 1 sub-account(s)"

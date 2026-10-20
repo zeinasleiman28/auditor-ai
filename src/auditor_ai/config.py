@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     taxonomy_dir: Path = Path("taxonomies")
     private_data_dir: Path = Path("data/private")
+    synthetic_dir: Path = Path("data/synthetic")
+    """Fabricated trial balances with ground truth (committed; never client data)."""
     llm_api_key: SecretStr | None = None
 
     # Triage and release thresholds. All three are assumptions until the firm

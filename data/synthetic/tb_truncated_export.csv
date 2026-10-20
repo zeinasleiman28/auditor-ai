@@ -1,0 +1,21 @@
+Sample Trading SAL - Trial Balance 31/12/2025 (synthetic, truncated),,,
+,,,
+Account Code,Account Name,Debit,Credit
+101,Share capital,,"50,000.00"
+120,Retained earnings brought forward,,"10,000.00"
+164,Long-term bank loan,,"20,000.00"
+213,Buildings,"60,000.00",
+2813,Accumulated depreciation - buildings,,"12,000.00"
+370,Merchandise inventory,"15,000.00",
+401,Suppliers,,"9,000.00"
+411,Customers,"18,000.00",
+444,Income tax payable,,"2,000.00"
+512,Bank - USD current account,"14,000.00",
+531,Cash on hand,"40,000.00",
+601,Purchases of goods,"40,000.00",
+622,Rent,"8,000.00",
+625,Travel and transport,"5,000.00",
+641,Salaries,"25,000.00",
+661,Interest expense,"1,500.00",
+695,Income tax,"2,000.00",
+Total,,"228,500.00","228,500.00"
