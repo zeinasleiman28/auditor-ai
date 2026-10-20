@@ -15,6 +15,7 @@ def test_defaults_load_without_env_file() -> None:
     assert settings.environment == "dev"
     assert settings.llm_api_key is None
     assert settings.taxonomy_dir == Path("taxonomies")
+    assert settings.chart_rules == "lebanese"
     assert settings.synthetic_dir == Path("data/synthetic")
 
 

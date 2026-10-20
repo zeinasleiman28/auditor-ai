@@ -2,7 +2,8 @@
 
 Implemented:
 
-* Lebanese chart-class rules (``rules``), bound to and checked against a taxonomy.
+* Chart-class rules (``rules``), loaded from ``taxonomies/charts/<name>.yaml`` and
+  checked against the taxonomy at startup (Lebanese chart first).
 * ``MappingProposer``: the interface every mapping source implements.
 * Triage (``triage``): auto-pass confident, rule-clean mappings; send violations,
   low confidence, contra balances, non-chart codes and material balances to the
@@ -24,7 +25,7 @@ Planned (roadmap step 6):
 
 from auditor_ai.mapping.prior_year import PriorYearProposer, ReuseReport
 from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes
-from auditor_ai.mapping.rules import ChartRules, ChartRulesError
+from auditor_ai.mapping.rules import ChartRules, ChartRulesError, ChartSpec, ClassRule
 from auditor_ai.mapping.saved import (
     Approval,
     BalanceSide,
@@ -42,6 +43,8 @@ __all__ = [
     "BalanceSide",
     "ChartRules",
     "ChartRulesError",
+    "ChartSpec",
+    "ClassRule",
     "ClientMappings",
     "MappingProposer",
     "MappingStore",

@@ -85,14 +85,17 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/domain/`: Pydantic contracts (implemented).
 - `src/auditor_ai/config.py`: all configuration (implemented). Read settings via `get_settings()` only.
 - `src/auditor_ai/taxonomy/`: taxonomy models and YAML loader (implemented).
-- `src/auditor_ai/mapping/`: chart rules, triage, `MappingProposer` (implemented).
+- `src/auditor_ai/mapping/`: chart rules (loaded from `taxonomies/charts/`), triage,
+  `MappingProposer`, saved per-client mappings and their `prior_year` reuse
+  (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
 - `src/auditor_ai/observability/`: docstring stub
   describing each module's responsibility. Do not add fake implementations.
 - `taxonomies/`: framework YAML (`ifrs_full.yaml`, status `DRAFT` until an
-  accountant reviews it). Full IFRS only;
-  see docs/adr/0003.
+  accountant reviews it). Full IFRS only; see docs/adr/0003. Chart-of-accounts
+  rules live in `taxonomies/charts/<name>.yaml` (`lebanese.yaml` first) and
+  are loaded by `ChartRules.load`; a new chart is a new file, not code.
 - `tests/unit/`, `tests/integration/`: pytest.
 - `evals/`: evaluation plan.
 - `data/synthetic/` (committed, fabricated only), `data/private/` (gitignored).

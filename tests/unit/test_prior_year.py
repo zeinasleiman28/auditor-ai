@@ -86,7 +86,7 @@ def tb(*rows: TrialBalanceRow) -> TrialBalance:
 
 @pytest.fixture
 def rules() -> ChartRules:
-    return ChartRules.for_taxonomy(IFRS)
+    return ChartRules.load(IFRS)
 
 
 # --- Unchanged accounts -------------------------------------------------------------

@@ -14,7 +14,7 @@ reference is never copied without review.
 | 2 | Port the deterministic core | Done |
 | 3 | Port ingest | Done |
 | 4 | Synthetic fixtures | Done |
-| 5 | Saved per-client mappings | In progress |
+| 5 | Saved per-client mappings | Done |
 | 6 | LLM mapping agent | Planned |
 | 7 | Evals on the synthetic set | Planned |
 | 8 | Export | Planned |
@@ -93,9 +93,9 @@ reference is never copied without review.
     (`to_minor_unit`), so a 0.001 KWD difference blocks release, and the
     domain `Currency` type accepts only currencies with a configured minor
     unit (failure matrix row 15).
-  - Follow-up: the chart-class rule table lives in code (checked against the
-    taxonomy at startup). Move it to data with the saved client mappings in
-    step 5.
+  - Follow-up (closed in step 5): the chart-class rule table lived in code;
+    it is now data in `taxonomies/charts/lebanese.yaml`, still checked
+    against the taxonomy at startup.
 
 ## 3. Port ingest
 
@@ -199,7 +199,7 @@ reference is never copied without review.
   step 2.
 - **Done when:** in a second period, only new, changed, ambiguous or material
   accounts reach the accountant; everything else is reused from the saved set.
-- **Result so far** (the chart-rules move is still open):
+- **Result:**
   - **Storage** ([ADR 0005](adr/0005-saved-mappings-are-files.md)): one
     append-only YAML file per client and period under
     `data/private/mappings/<client_id>/<period_end>.yaml`, written
@@ -228,8 +228,15 @@ reference is never copied without review.
     the contra account (accumulated depreciation) still go to review; with
     materiality set aside, every reused account auto-passes and 2025
     releases with its recorded figures.
-  - **Still to do in this step:** move the chart-class rule table from code
-    to data (own PR).
+  - **Chart rules as data** (`taxonomies/charts/lebanese.yaml`, principle
+    5): per chart class, the taxonomy subtotals an account may map into and
+    the exact leaf lines where the chart is unambiguous. `ChartRules.load`
+    reads the file named by `Settings.chart_rules` and binds it to the
+    taxonomy, checking that every id exists, that sections are subtotals and
+    that narrow lines are leaves under the class's sections, each with its
+    own message. Class keys are quoted so `1` is not read as a number. A test
+    proves the file reproduces the former code table exactly. Adding a chart
+    (for example for a UAE client) is a new YAML file, not a code change.
 - **Questions for the firm raised by this step** (also listed under the open
   domain questions):
   - should an unchanged account that a human approved last period still go

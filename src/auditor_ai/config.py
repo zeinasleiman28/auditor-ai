@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     environment: Literal["dev", "test", "prod"] = "dev"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     taxonomy_dir: Path = Path("taxonomies")
+    chart_rules: str = "lebanese"
+    """Chart-of-accounts rules file, ``<taxonomy_dir>/charts/<chart_rules>.yaml``."""
     private_data_dir: Path = Path("data/private")
     synthetic_dir: Path = Path("data/synthetic")
     """Fabricated trial balances with ground truth (committed; never client data)."""

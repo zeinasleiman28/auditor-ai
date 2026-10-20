@@ -1,0 +1,58 @@
+# =============================================================================
+# Chart-of-accounts rules: Lebanese General Chart of Accounts (Plan Comptable)
+# against the ifrs_full taxonomy.
+# STATUS: DRAFT. NOT REVIEWED BY AN ACCOUNTANT. The class structure is
+# UNVERIFIED against an official source (docs/project-brief.md).
+#
+# The rule keys on an account's chart class, the first digit of its code. For
+# each class, "sections" lists the taxonomy subtotals an account of that class
+# may map into (any leaf under one of them is allowed); "lines" narrows that to
+# exact leaf lines where the chart is unambiguous. A mapping outside the
+# allowed set is a hard violation at triage. Codes whose first character is
+# not a class here are a review flag, not a violation.
+#
+# Every id must exist in the taxonomy named by "framework", and the loader
+# checks it at startup. Class keys are quoted on purpose: a bare 1 would be
+# read as a number.
+#
+# TO CONFIRM WITH THE FIRM: how strictly clients follow the chart, and whether
+# classes 8 and 9 appear in trial balances.
+# =============================================================================
+chart: lebanese
+version: "0.1.0-draft"
+status: DRAFT
+framework: ifrs_full
+classes:
+  "1":  # Capital accounts: equity, long-term liabilities, provisions
+    sections:
+      - sofp.equity_before_profit
+      - sofp.noncurrent_liabilities
+      - sofp.current_liabilities
+  "2":  # Fixed assets
+    sections:
+      - sofp.noncurrent_assets
+  "3":  # Inventories
+    sections:
+      - sofp.current_assets
+    lines:
+      - sofp.inventories
+  "4":  # Third-party accounts: receivables, payables, tax, other (either side)
+    sections:
+      - sofp.noncurrent_assets
+      - sofp.current_assets
+      - sofp.noncurrent_liabilities
+      - sofp.current_liabilities
+  "5":  # Financial accounts: cash, current financial assets, short-term borrowings
+    sections:
+      - sofp.current_assets
+      - sofp.current_liabilities
+    lines:
+      - sofp.cash_and_cash_equivalents
+      - sofp.other_current_financial_assets
+      - sofp.current_borrowings
+  "6":  # Expenses
+    sections:
+      - pl.expenses
+  "7":  # Revenues
+    sections:
+      - pl.income

@@ -58,7 +58,7 @@ def load(name: str) -> tuple[FixtureTruth, TrialBalance]:
 
 @pytest.fixture(scope="module")
 def rules(ifrs: Taxonomy) -> ChartRules:
-    return ChartRules.for_taxonomy(ifrs)
+    return ChartRules.load(ifrs)
 
 
 @pytest.fixture(scope="module")
