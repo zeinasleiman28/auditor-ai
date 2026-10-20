@@ -22,6 +22,23 @@ Status: **stub.** To be completed before the first real client TB is processed.
 - Tampering with approved mappings or taxonomy files.
 - Supply-chain risk in dependencies and CI actions.
 
+## The LLM boundary (roadmap step 6)
+
+- **What leaves the machine:** per account, the code, the name, the side of
+  the net balance and the currency; never amounts, never the entity name, and
+  nothing at all while `AUDITOR_AI_CLOUD_LLM_ENABLED` is false (the default).
+- **Prompt injection:** names travel inside a JSON payload in the user
+  message; the system prompt is frozen and says names are data. The answer is
+  constrained by a JSON schema of taxonomy leaf ids and re-checked. The model
+  has no tools and no way to approve: every proposal is `PROPOSED` with a
+  first-sight flag, and a human decides.
+- **Leakage through errors and logs:** `LLMError` carries a kind and a count,
+  never the request or the response; the API key is a `SecretStr`; the
+  adapter and the agent log nothing.
+- **Open:** whether the firm accepts any cloud model for client data, or only
+  a local one (step 7 measures both); provider data retention; the heuristic
+  flag for instruction-like names (failure matrix row 4).
+
 ## Existing controls
 
 - Pydantic validation at boundaries; immutable models; unknown fields rejected.

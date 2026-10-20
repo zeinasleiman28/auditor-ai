@@ -15,7 +15,7 @@ reference is never copied without review.
 | 3 | Port ingest | Done |
 | 4 | Synthetic fixtures | Done |
 | 5 | Saved per-client mappings | Done |
-| 6 | LLM mapping agent | Planned |
+| 6 | LLM mapping agent | Done |
 | 7 | Evals on the synthetic set | Planned |
 | 8 | Export | Planned |
 | 9 | Accountant review UI | Planned |
@@ -256,6 +256,41 @@ reference is never copied without review.
   - Timeouts, API errors and malformed responses route the affected accounts
     to review (failure matrix row 5).
   - Tests use a fake client.
+- **Result:**
+  - **Two layers.** `LLMClient` (`mapping.llm`) is a one-method seam: a
+    frozen system prompt, a user message and a JSON schema in, text and token
+    counts out, or an `LLMError` with a kind. `AgentProposer` (`mapping.agent`)
+    implements `MappingProposer` over it: prompt, batching, parsing,
+    validation and failure routing, all tested with a fake client.
+    `AnthropicClient` (`mapping.anthropic_client`) is the first adapter; a
+    local model is step 7's second one.
+  - **What the model sees.** A deterministic system prompt (leaf lines with
+    titles, chart-class hints from the rules file, and the rule that names
+    are data) sent with a cache breakpoint, and the batch of accounts as JSON:
+    code, name, balance side, currency. No amounts.
+  - **What it may answer.** Structured output against a JSON schema whose
+    `line_id` is an enum of the taxonomy's leaf ids and whose `code` is an
+    enum of the batch; the code re-checks every field and the coverage of the
+    batch anyway. Default model `claude-opus-5-5`, effort `medium`, both
+    settings.
+  - **Every agent proposal carries the flag "first sight: no saved mapping
+    for this account"** and triage keeps it, so a human looks at it once
+    whatever its confidence; saved next period, it becomes a `prior_year`
+    proposal.
+  - **Failures cost one batch** (default 40 accounts): the SDK retries 429 and
+    5xx, then the batch's accounts stay unproposed and `mapping_coverage`
+    blocks. The result reports kinds, counts and token usage only.
+  - **The cloud switch.** `AUDITOR_AI_CLOUD_LLM_ENABLED` is off by default and
+    the adapter refuses to start without it and a key, so no client data
+    leaves the machine until the privacy design allows it (principle 8). CI
+    never calls the network.
+  - **Tests:** fake-client unit tests for every failure kind, batching, the
+    request shape, the property that decisions cover exactly the asked
+    accounts with leaf lines; the adversarial-names fixture through the agent
+    with a scripted model (names verbatim in the payload, injection text
+    stored as a rationale, nothing approved, release blocked on
+    `mappings_final` until the accountant approves); the 2025 fixture where
+    the agent is asked only about the one account saved mappings left.
 
 ## 7. Evals on the synthetic set
 
