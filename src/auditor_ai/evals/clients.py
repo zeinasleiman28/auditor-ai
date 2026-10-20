@@ -28,6 +28,27 @@ _SERVER_ERROR = 500
 """First HTTP status that is the server's fault, not the request's."""
 
 
+def _http_only_opener() -> urllib.request.OpenerDirector:
+    """An opener that knows http and https only, so a file:// or ftp:// URL cannot be opened.
+
+    ``build_opener`` would add the default handlers (file, ftp, data) back in; a bare
+    ``OpenerDirector`` holds exactly the handlers it is given.
+    """
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.UnknownHandler(),  # any other scheme raises "unknown url type"
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_HTTP_ONLY = _http_only_opener()
+
+
 @dataclass(frozen=True)
 class Price:
     """US dollars per million tokens."""
@@ -108,14 +129,14 @@ class OpenAICompatibleClient:
         }
         if not self.base_url.startswith(("http://", "https://")):
             raise LLMError(LLMErrorKind.CLIENT_ERROR, "base URL must be http or https")
-        http = urllib.request.Request(  # noqa: S310 (scheme checked above)
+        http = urllib.request.Request(  # noqa: S310 (scheme checked; http-only opener)
             f"{self.base_url.rstrip('/')}/chat/completions",
             data=json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(http, timeout=self.timeout_seconds) as response:  # noqa: S310
+            with _HTTP_ONLY.open(http, timeout=self.timeout_seconds) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             server = exc.code >= _SERVER_ERROR

@@ -219,13 +219,14 @@ def local_client(
 ) -> tuple[OpenAICompatibleClient, list[Any]]:
     calls: list[Any] = []
 
-    def fake_urlopen(http: Any, timeout: float) -> FakeResponse:
-        calls.append((http, timeout))
-        if isinstance(outcome, Exception):
-            raise outcome
-        return FakeResponse(json.dumps(outcome).encode("utf-8"))
+    class FakeOpener:
+        def open(self, http: Any, timeout: float) -> FakeResponse:
+            calls.append((http, timeout))
+            if isinstance(outcome, Exception):
+                raise outcome
+            return FakeResponse(json.dumps(outcome).encode("utf-8"))
 
-    monkeypatch.setattr(clients_module.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", FakeOpener())
     return OpenAICompatibleClient("http://localhost:11434/v1/", "qwen3", timeout_seconds=7.5), calls
 
 
@@ -279,10 +280,11 @@ def test_local_client_failures_become_kinds(
 
 
 def test_local_client_rejects_non_json_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_urlopen(http: Any, timeout: float) -> FakeResponse:
-        return FakeResponse(b"<html>")
+    class HtmlOpener:
+        def open(self, http: Any, timeout: float) -> FakeResponse:
+            return FakeResponse(b"<html>")
 
-    monkeypatch.setattr(clients_module.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", HtmlOpener())
     with pytest.raises(LLMError) as exc_info:
         OpenAICompatibleClient("http://localhost:1", "m").complete(REQUEST)
     assert exc_info.value.kind is LLMErrorKind.INVALID_JSON
@@ -447,10 +449,11 @@ def test_git_commit_is_none_without_git(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 def test_command_runs_a_local_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_urlopen(http: Any, timeout: float) -> FakeResponse:
-        raise urllib.error.URLError("connection refused")
+    class RefusingOpener:
+        def open(self, http: Any, timeout: float) -> FakeResponse:
+            raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr(clients_module.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", RefusingOpener())
     target = tmp_path / "local.json"
     code, _, err = run("--client", "local", "--model", "qwen3", "--out", str(target))
     assert code == EXIT_OK, (
@@ -500,3 +503,8 @@ def test_command_runs_the_cloud_adapter_when_enabled(
     assert data["total_cost_usd"] is not None  # a priced model
     assert code in (EXIT_OK, EXIT_UNDETECTED)
     assert "cost $" in out
+
+
+def test_the_real_opener_cannot_open_file_urls() -> None:
+    with pytest.raises(urllib.error.URLError, match="unknown url type"):
+        clients_module._HTTP_ONLY.open("file:///etc/hosts", timeout=1)
