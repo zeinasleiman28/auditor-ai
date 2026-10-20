@@ -59,7 +59,7 @@ sign-off, 1 blocked by a gate, 2 the file could not be read, 3 usage.
 
 ## Status
 
-**Roadmap steps 1 to 6 and 8 done.** Implemented: domain contracts,
+**Roadmap steps 1 to 8 done.** Implemented: domain contracts,
 centralised configuration, CSV/Excel ingest, the taxonomy loader, chart rules
 as data, triage, the statement builder, six release gates, the release
 pipeline, fabricated trial balances with validated ground truth in
@@ -67,7 +67,8 @@ pipeline, fabricated trial balances with validated ground truth in
 next period, the LLM mapping agent behind a provider seam (cloud switch off by
 default), Excel export and the `auditor-ai` command. Tested with 100%
 coverage, Hypothesis property tests and mutation testing. Not implemented
-yet: evals on the synthetic set, PDF export, the review UI, observability. See
+yet: PDF export, the review UI, observability. Run `uv run poe eval` for the
+evaluation harness on the synthetic set. See
 [docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and
 [evals/README.md](evals/README.md) for the evaluation plan.

@@ -104,7 +104,9 @@ Run `uv run poe check` before declaring any change done.
   rules live in `taxonomies/charts/<name>.yaml` (`lebanese.yaml` first) and
   are loaded by `ChartRules.load`; a new chart is a new file, not code.
 - `tests/unit/`, `tests/integration/`: pytest.
-- `evals/`: evaluation plan.
+- `src/auditor_ai/evals/`: metrics, clients and the `auditor-ai-eval` runner (`poe eval`
+  runs the oracle). Tests and evaluations only, like `synthetic`; production never
+  imports it. `evals/`: the evaluation README; `evals/results/` is gitignored.
 - `data/synthetic/` (committed, fabricated only), `data/private/` (gitignored).
 - `docs/`: architecture, ADRs, failure matrix, threat model.
 - `docs/roadmap.md`: ordered build steps with "done when" criteria and open

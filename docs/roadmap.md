@@ -16,7 +16,7 @@ reference is never copied without review.
 | 4 | Synthetic fixtures | Done |
 | 5 | Saved per-client mappings | Done |
 | 6 | LLM mapping agent | Done |
-| 7 | Evals on the synthetic set | Planned |
+| 7 | Evals on the synthetic set | Done |
 | 8 | Export | Done (Excel; PDF planned) |
 | 9 | Accountant review UI | Planned |
 | 10 | AgentOps | Planned |
@@ -301,6 +301,23 @@ reference is never copied without review.
 - **Local vs cloud (the privacy constraint):** the same metrics, plus cost,
   tokens and latency per TB, for a local model and a cloud model, so the
   privacy trade-off is measured rather than assumed.
+- **Result:**
+  - `uv run poe eval` (the oracle) and `auditor-ai-eval --client
+    anthropic|local` reproduce, for every evaluable fixture: accuracy overall
+    and on rare lines, review rate and review rate for cause, undetected
+    errors, unproposed accounts, calibration per confidence bucket, the
+    truth's gate outcome, tokens, cost and latency. The JSON report records
+    the git commit, taxonomy version, model, prompt hash and dataset hash.
+    See [evals/README.md](../evals/README.md).
+  - The oracle scores 100% with zero undetected errors; a deliberately wrong
+    model is scored below 50% with undetected errors above zero, and the
+    command exits 1. Both are tests.
+  - The local client speaks the OpenAI chat-completions format through the
+    standard library, so a local model needs no new dependency. Prices are
+    data in `evals/clients.py`; an unknown model gets no cost.
+  - Follow-ups: the rule-based keyword baseline and a development/test split
+    from the original plan; a run against real TBs from `data/private/`
+    once they arrive.
 
 ## 8. Export
 
