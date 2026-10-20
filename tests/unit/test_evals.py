@@ -1,0 +1,502 @@
+"""Unit tests for the evaluation package: metrics, clients, and the runner on the synthetic set."""
+
+import io
+import json
+import urllib.error
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.domain import AccountRef, MappingDecision, MappingSource, MappingStatus
+from auditor_ai.evals import (
+    OpenAICompatibleClient,
+    OracleClient,
+    cost_usd,
+    rare_lines,
+    run_evals,
+    score_fixture,
+    totals,
+)
+from auditor_ai.evals import clients as clients_module
+from auditor_ai.evals import runner as runner_module
+from auditor_ai.evals.clients import Timed
+from auditor_ai.evals.metrics import Calibration, bucket
+from auditor_ai.evals.runner import (
+    EXIT_OK,
+    EXIT_UNDETECTED,
+    EXIT_USAGE,
+    dataset_hash,
+    git_commit,
+    main,
+    oracle_per_fixture,
+    same_client,
+)
+from auditor_ai.mapping import (
+    FIRST_SIGHT_FLAG,
+    LLMError,
+    LLMErrorKind,
+    LLMReply,
+    LLMRequest,
+    LLMUsage,
+)
+from auditor_ai.mapping import anthropic_client as adapter_module
+
+FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
+REQUEST = LLMRequest(
+    "system", json.dumps({"accounts": [{"code": "512", "name": "Bank"}]}), {"type": "object"}
+)
+
+
+def decision(
+    code: str, line: str, confidence: float = 0.95, flags: tuple[str, ...] = (FIRST_SIGHT_FLAG,)
+) -> MappingDecision:
+    status = MappingStatus.NEEDS_REVIEW if flags else MappingStatus.AUTO_PASSED
+    return MappingDecision(
+        account=AccountRef(code=code, name=f"account {code}"),
+        target_line_id=line,
+        confidence=confidence,
+        rationale="r",
+        source=MappingSource.AGENT,
+        status=status,
+        flags=flags,
+    )
+
+
+# --- Metrics ----------------------------------------------------------------------------
+
+
+def test_rare_lines_count_across_fixtures() -> None:
+    rare = rare_lines([{"1": "a", "2": "a", "3": "b"}, {"4": "a", "5": "c"}])
+    assert rare == {"b", "c"}  # a has 3 accounts, b and c have 1
+
+
+@pytest.mark.parametrize(
+    ("confidence", "name"),
+    [(0.0, "0.0-0.5"), (0.49, "0.0-0.5"), (0.5, "0.5-0.7"), (0.9, "0.9-1.0"), (1.0, "0.9-1.0")],
+)
+def test_confidence_buckets(confidence: float, name: str) -> None:
+    assert bucket(confidence) == name
+
+
+def test_score_counts_correct_rare_reviewed_and_undetected() -> None:
+    truth = {"512": "sofp.cash", "701": "pl.revenue", "641": "pl.admin", "999": "pl.other"}
+    acceptable = {"641": ("pl.cost_of_sales",)}
+    triaged = [
+        decision("512", "sofp.cash", 0.95),  # correct, reviewed only for first sight
+        decision("701", "sofp.cash", 0.95),  # wrong and nothing but first sight: undetected
+        decision(
+            "641", "pl.cost_of_sales", 0.6, (FIRST_SIGHT_FLAG, "low confidence (0.60)")
+        ),  # acceptable
+        # 999: no proposal
+    ]
+    score = score_fixture(
+        "demo", truth, acceptable, triaged, rare=frozenset({"pl.other", "pl.admin"})
+    )
+    assert score.accounts == 4
+    assert score.proposed == 3
+    assert score.correct == 2
+    assert score.accuracy == 0.5
+    assert score.rare_accounts == 2
+    assert score.rare_correct == 1  # 641 counts as correct via acceptable
+    assert score.reviewed == 3
+    assert score.reviewed_for_cause == 1
+    assert score.undetected_errors == 1
+    assert score.unproposed == 1
+    assert score.calibration.counts == {"0.9-1.0": 2, "0.5-0.7": 1}
+    assert score.calibration.accuracy() == {"0.9-1.0": 0.5, "0.5-0.7": 1.0}
+
+
+def test_wrong_proposal_flagged_for_cause_is_not_undetected() -> None:
+    triaged = [
+        decision(
+            "701",
+            "sofp.cash",
+            1.0,
+            (FIRST_SIGHT_FLAG, "RULE: class 7 account cannot map to 'sofp.cash'"),
+        )
+    ]
+    score = score_fixture("demo", {"701": "pl.revenue"}, {}, triaged, frozenset())
+    assert score.undetected_errors == 0
+    assert score.reviewed_for_cause == 1
+
+
+def test_auto_passed_wrong_proposal_without_flags_is_undetected() -> None:
+    triaged = [decision("701", "sofp.cash", 1.0, ())]
+    score = score_fixture("demo", {"701": "pl.revenue"}, {}, triaged, frozenset())
+    assert score.undetected_errors == 1
+    assert score.reviewed == 0
+
+
+def test_totals_sum_fixtures_and_rates() -> None:
+    a = score_fixture("a", {"1": "x"}, {}, [decision("1", "x")], frozenset())
+    b = score_fixture(
+        "b", {"2": "y", "3": "y"}, {}, [decision("2", "z", 0.3, ())], frozenset({"y"})
+    )
+    t = totals([a, b])
+    assert (t.fixtures, t.accounts, t.proposed, t.correct) == (2, 3, 2, 1)
+    assert t.accuracy == pytest.approx(1 / 3)
+    assert t.rare_accounts == 2
+    assert t.rare_accuracy == 0.0
+    assert t.review_rate == 0.5
+    assert t.review_rate_for_cause == 0.0
+    assert t.undetected_errors == 1
+    assert t.unproposed == 1
+    assert t.calibration.accuracy() == {"0.9-1.0": 1.0, "0.0-0.5": 0.0}
+
+
+def test_empty_totals_have_no_rates() -> None:
+    t = totals([])
+    assert t.accuracy is None
+    assert t.rare_accuracy is None
+    assert t.review_rate is None
+    assert t.review_rate_for_cause is None
+    assert Calibration().accuracy() == {}
+
+
+# --- Clients ------------------------------------------------------------------------------
+
+
+def test_cost_from_prices() -> None:
+    usage = LLMUsage(
+        input_tokens=1_000_000,
+        output_tokens=100_000,
+        cache_read_tokens=500_000,
+        cache_write_tokens=0,
+    )
+    assert cost_usd("claude-opus-5-5", usage) == pytest.approx(4.0 + 2.0 + 0.10)
+    assert cost_usd("oracle", usage) == 0.0
+    assert cost_usd("unknown-model", usage) is None
+
+
+def test_oracle_answers_from_truth() -> None:
+    oracle = OracleClient({"512": "sofp.cash_and_cash_equivalents"})
+    reply = oracle.complete(REQUEST)
+    assert json.loads(reply.text) == {
+        "mappings": [
+            {
+                "code": "512",
+                "line_id": "sofp.cash_and_cash_equivalents",
+                "confidence": 1.0,
+                "rationale": "ground truth",
+            }
+        ]
+    }
+    assert reply.model == "oracle"
+    assert reply.usage == LLMUsage()
+    assert oracle.requests == 1
+
+
+def test_timed_records_seconds_even_on_failure() -> None:
+    class Failing:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            raise LLMError(LLMErrorKind.TIMEOUT)
+
+    timed = Timed(Failing())
+    with pytest.raises(LLMError):
+        timed.complete(REQUEST)
+    assert len(timed.seconds) == 1
+    assert timed.seconds[0] >= 0
+
+
+class FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def read(self) -> bytes:
+        return self.body
+
+    def __enter__(self) -> "FakeResponse":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+
+def local_client(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any
+) -> tuple[OpenAICompatibleClient, list[Any]]:
+    calls: list[Any] = []
+
+    def fake_urlopen(http: Any, timeout: float) -> FakeResponse:
+        calls.append((http, timeout))
+        if isinstance(outcome, Exception):
+            raise outcome
+        return FakeResponse(json.dumps(outcome).encode("utf-8"))
+
+    monkeypatch.setattr(clients_module.urllib.request, "urlopen", fake_urlopen)
+    return OpenAICompatibleClient("http://localhost:11434/v1/", "qwen3", timeout_seconds=7.5), calls
+
+
+def test_local_client_request_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "model": "qwen3:8b",
+        "choices": [{"message": {"content": '{"mappings": []}'}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 9},
+    }
+    client, calls = local_client(monkeypatch, body)
+    reply = client.complete(REQUEST)
+    ((http, timeout),) = calls
+    assert http.full_url == "http://localhost:11434/v1/chat/completions"
+    assert timeout == 7.5
+    sent = json.loads(http.data.decode("utf-8"))
+    assert sent["model"] == "qwen3"
+    assert sent["messages"] == [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": REQUEST.user},
+    ]
+    assert sent["response_format"]["json_schema"]["schema"] == {"type": "object"}
+    assert sent["temperature"] == 0
+    assert reply.text == '{"mappings": []}'
+    assert reply.model == "qwen3:8b"
+    assert reply.usage == LLMUsage(50, 9, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (urllib.error.HTTPError("u", 500, "boom", {}, None), LLMErrorKind.SERVER_ERROR),  # type: ignore[arg-type]
+        (urllib.error.HTTPError("u", 404, "nope", {}, None), LLMErrorKind.CLIENT_ERROR),  # type: ignore[arg-type]
+        (TimeoutError(), LLMErrorKind.TIMEOUT),
+        (urllib.error.URLError("refused"), LLMErrorKind.CONNECTION),
+        (ConnectionResetError(), LLMErrorKind.CONNECTION),
+        ({"choices": []}, LLMErrorKind.SCHEMA),
+        ({"choices": [{"message": {"content": None}}]}, LLMErrorKind.INVALID_JSON),
+        (
+            {"choices": [{"message": {"content": "{}"}, "finish_reason": "length"}]},
+            LLMErrorKind.TRUNCATED,
+        ),
+    ],
+)
+def test_local_client_failures_become_kinds(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, kind: LLMErrorKind
+) -> None:
+    client, _ = local_client(monkeypatch, outcome)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind is kind
+
+
+def test_local_client_rejects_non_json_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_urlopen(http: Any, timeout: float) -> FakeResponse:
+        return FakeResponse(b"<html>")
+
+    monkeypatch.setattr(clients_module.urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(LLMError) as exc_info:
+        OpenAICompatibleClient("http://localhost:1", "m").complete(REQUEST)
+    assert exc_info.value.kind is LLMErrorKind.INVALID_JSON
+
+
+# --- The runner on the real synthetic set ---------------------------------------------------
+
+
+def test_oracle_scores_perfectly_on_the_synthetic_set() -> None:
+    report = run_evals(oracle_per_fixture, "oracle", "oracle", Settings(_env_file=None))
+    t = report.totals
+    assert t.fixtures >= 10
+    assert t.accuracy == 1.0
+    assert t.rare_accuracy == 1.0
+    assert t.undetected_errors == 0
+    assert t.unproposed == 0
+    assert t.review_rate == 1.0  # every agent proposal is reviewed on first sight
+    assert t.review_rate_for_cause is not None
+    assert t.review_rate_for_cause < 1.0
+    assert report.total_usage == LLMUsage()
+    assert report.total_cost_usd == 0.0
+    assert report.taxonomy.startswith("ifrs_full ")
+    assert len(report.prompt_sha256) == 64
+    assert len(report.dataset_sha256) == 64
+    names = {f.score.name for f in report.fixtures}
+    assert "tb_small_usd" in names
+    assert "tb_unbalanced" not in names  # an ingest-error fixture is not evaluable
+    blocked = {f.score.name: f.truth_gates_failed for f in report.fixtures if f.truth_gates_failed}
+    # Two currencies are refused by design (ADR 0004); the wrong-mapping fixture feeds a
+    # deliberately wrong untriaged proposal. 2025 releases: without a prior year, yoy skips.
+    assert set(blocked) == {"tb_lbp_usd_two_currency", "tb_wrong_mapping"}
+    data = report.to_dict()
+    assert data["totals"]["accuracy"] == 1.0
+    assert data["fixtures"][0]["score"]["accuracy"] == 1.0
+    json.dumps(data)  # serialisable
+
+
+def test_a_wrong_model_is_scored_and_detected() -> None:
+    class AlwaysCash:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {
+                    "code": a["code"],
+                    "line_id": "sofp.cash_and_cash_equivalents",
+                    "confidence": 0.99,
+                    "rationale": "cash",
+                }
+                for a in accounts
+            ]
+            return LLMReply(
+                json.dumps({"mappings": mappings}), "always-cash", LLMUsage(10, 2, 0, 0)
+            )
+
+    report = run_evals(same_client(AlwaysCash()), "fake", "always-cash", Settings(_env_file=None))
+    t = report.totals
+    assert t.accuracy is not None
+    assert 0 < t.accuracy < 0.5
+    assert t.review_rate_for_cause is not None
+    assert t.review_rate_for_cause > 0.5  # chart rules catch most of it
+    assert t.undetected_errors > 0  # a class 4 receivable mapped to cash passes the chart rule
+    assert report.total_cost_usd is None  # unknown model, no guess
+    assert report.total_usage.input_tokens == 10 * sum(f.requests for f in report.fixtures)
+
+
+def test_dataset_hash_is_order_independent_and_content_sensitive(tmp_path: Path) -> None:
+    a, b = tmp_path / "a.yaml", tmp_path / "b.yaml"
+    a.write_text("x", encoding="utf-8")
+    b.write_text("y", encoding="utf-8")
+    assert dataset_hash([a, b]) == dataset_hash([b, a])
+    before = dataset_hash([a, b])
+    b.write_text("z", encoding="utf-8")
+    assert dataset_hash([a, b]) != before
+    assert len(dataset_hash([a])) == 64
+
+
+def test_git_commit_is_a_hash_or_none() -> None:
+    commit = git_commit()
+    assert commit is None or len(commit) == 40
+
+
+# --- The command ------------------------------------------------------------------------------
+
+
+def run(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = main(list(argv), out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_command_writes_a_report(tmp_path: Path) -> None:
+    target = tmp_path / "oracle.json"
+    code, out, err = run("--client", "oracle", "--out", str(target))
+    assert code == EXIT_OK, err
+    assert "accuracy            100.0%" in out
+    assert "undetected errors   0 (target 0)" in out
+    assert f"Report written to {target}" in out
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data["client"] == "oracle"
+    assert data["totals"]["undetected_errors"] == 0
+
+
+def test_command_default_report_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AUDITOR_AI_SYNTHETIC_DIR", str(FIXTURES))
+    monkeypatch.setenv("AUDITOR_AI_TAXONOMY_DIR", str(FIXTURES.parents[1] / "taxonomies"))
+    get_settings.cache_clear()
+    try:
+        code, _, _ = run("--client", "oracle")
+    finally:
+        get_settings.cache_clear()
+    assert code == EXIT_OK
+    written = list((tmp_path / "evals" / "results").glob("oracle-*.json"))
+    assert len(written) == 1
+
+
+def test_local_needs_a_model() -> None:
+    code, _, err = run("--client", "local")
+    assert code == EXIT_USAGE
+    assert "--client local needs --model" in err
+
+
+def test_anthropic_is_refused_while_the_cloud_switch_is_off() -> None:
+    code, _, err = run("--client", "anthropic")
+    assert code == EXIT_USAGE
+    assert "switched off" in err
+
+
+def test_undetected_errors_set_the_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class AlwaysCash:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {
+                    "code": a["code"],
+                    "line_id": "sofp.cash_and_cash_equivalents",
+                    "confidence": 0.99,
+                    "rationale": "c",
+                }
+                for a in accounts
+            ]
+            return LLMReply(json.dumps({"mappings": mappings}), "always-cash", LLMUsage())
+
+    monkeypatch.setattr(runner_module, "oracle_per_fixture", lambda truth: AlwaysCash())
+    code, out, _ = run("--client", "oracle", "--out", str(tmp_path / "r.json"))
+    assert code == EXIT_UNDETECTED
+    assert "undetected errors" in out
+
+
+def test_local_client_rejects_other_url_schemes() -> None:
+    with pytest.raises(LLMError) as exc_info:
+        OpenAICompatibleClient("ftp://localhost/v1", "m").complete(REQUEST)
+    assert exc_info.value.kind is LLMErrorKind.CLIENT_ERROR
+    assert "http or https" in str(exc_info.value)
+
+
+def test_git_commit_is_none_without_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner_module.shutil, "which", lambda name: None)
+    assert git_commit() is None
+
+
+def test_command_runs_a_local_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_urlopen(http: Any, timeout: float) -> FakeResponse:
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(clients_module.urllib.request, "urlopen", fake_urlopen)
+    target = tmp_path / "local.json"
+    code, _, err = run("--client", "local", "--model", "qwen3", "--out", str(target))
+    assert code == EXIT_OK, (
+        err
+    )  # every batch failed, so nothing was proposed and nothing undetected
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data["client"] == "local"
+    assert data["model"] == "qwen3"
+    assert data["totals"]["unproposed"] == data["totals"]["accounts"]
+    assert {kind for f in data["fixtures"] for kind in f["failures"]} == {"connection"}
+    assert data["total_cost_usd"] is None  # unknown model, no price
+
+
+@pytest.mark.parametrize("override", [None, "claude-haiku-5-5"])
+def test_command_runs_the_cloud_adapter_when_enabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, override: str | None
+) -> None:
+    class FakeAdapter:
+        def __init__(self, sdk: Any, model: str, effort: str, max_output_tokens: int) -> None:
+            self.sdk, self.model, self.effort, self.max_output_tokens = (
+                sdk,
+                model,
+                effort,
+                max_output_tokens,
+            )
+
+        @classmethod
+        def from_settings(cls, settings: Any = None) -> "FakeAdapter":
+            return cls("stub-sdk", "claude-opus-5-5", "medium", 8000)
+
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {"code": a["code"], "line_id": "pl.revenue", "confidence": 0.8, "rationale": "r"}
+                for a in accounts
+            ]
+            return LLMReply(json.dumps({"mappings": mappings}), self.model, LLMUsage(100, 10, 0, 0))
+
+    monkeypatch.setattr(adapter_module, "AnthropicClient", FakeAdapter)
+    target = tmp_path / "cloud.json"
+    argv = ["--client", "anthropic", "--out", str(target)]
+    if override:
+        argv += ["--model", override]
+    code, out, _ = run(*argv)
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data["model"] == (override or "claude-opus-5-5")  # the override reached the adapter
+    assert data["total_cost_usd"] is not None  # a priced model
+    assert code in (EXIT_OK, EXIT_UNDETECTED)
+    assert "cost $" in out

@@ -22,6 +22,7 @@ dist/
 .venv/
 
 # --- Tooling caches & reports ---
+evals/results/
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/

@@ -16,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 auditor-ai = "auditor_ai.cli:main"
+auditor-ai-eval = "auditor_ai.evals.runner:main"
 
 [dependency-groups]
 dev = [
@@ -52,6 +53,7 @@ format-check = { cmd = "ruff format --check .", help = "Verify formatting withou
 typecheck = { cmd = "mypy", help = "Type-check src/ with mypy --strict" }
 test = { cmd = "pytest --cov --cov-report=term-missing --cov-report=xml", help = "Run tests with coverage (fails under 95%)" }
 check = { sequence = ["lint", "format-check", "typecheck", "test"], help = "Run every check CI runs" }
+eval = { cmd = "auditor-ai-eval --client oracle", help = "Evaluate the harness on the synthetic set with the oracle (no model)" }
 
 # ---------------------------------------------------------------------------
 # Ruff
