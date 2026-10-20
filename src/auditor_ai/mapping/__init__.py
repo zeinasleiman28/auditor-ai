@@ -16,13 +16,33 @@ Implemented:
   line changed so they reach the accountant. ``unproposed_codes`` lists what is
   left for the next proposer.
 
-Planned (roadmap step 6):
-
-* Send only new, changed or ambiguous accounts to the LLM agent, which returns
-  ``MappingDecision`` proposals (line id, confidence, rationale) and never numbers.
-* Treat account names as untrusted data inside prompts (prompt-injection defence).
+* The LLM mapping agent (``agent``) behind the ``LLMClient`` seam (``llm``):
+  proposes a line, a confidence and a rationale for the accounts nothing else
+  resolved, never numbers; account names travel as data inside a JSON payload;
+  the answer is constrained by a JSON schema of taxonomy leaf ids and re-checked;
+  every proposal is flagged for first-sight review; a failed request costs only
+  its batch. ``auditor_ai.mapping.anthropic_client`` is the cloud adapter, off
+  unless ``Settings.cloud_llm_enabled`` is true. It is not imported here: loading
+  the SDK costs about three seconds, so only code that uses the adapter pays it.
 """
 
+from auditor_ai.mapping.agent import (
+    FIRST_SIGHT_FLAG,
+    AgentFailure,
+    AgentProposer,
+    AgentResult,
+    response_schema,
+    system_prompt,
+    user_message,
+)
+from auditor_ai.mapping.llm import (
+    LLMClient,
+    LLMError,
+    LLMErrorKind,
+    LLMReply,
+    LLMRequest,
+    LLMUsage,
+)
 from auditor_ai.mapping.prior_year import PriorYearProposer, ReuseReport
 from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes
 from auditor_ai.mapping.rules import ChartRules, ChartRulesError, ChartSpec, ClassRule
@@ -38,7 +58,11 @@ from auditor_ai.mapping.saved import (
 from auditor_ai.mapping.triage import RULE_PREFIX, TriagePolicy, review_flags, triage
 
 __all__ = [
+    "FIRST_SIGHT_FLAG",
     "RULE_PREFIX",
+    "AgentFailure",
+    "AgentProposer",
+    "AgentResult",
     "Approval",
     "BalanceSide",
     "ChartRules",
@@ -46,6 +70,12 @@ __all__ = [
     "ChartSpec",
     "ClassRule",
     "ClientMappings",
+    "LLMClient",
+    "LLMError",
+    "LLMErrorKind",
+    "LLMReply",
+    "LLMRequest",
+    "LLMUsage",
     "MappingProposer",
     "MappingStore",
     "PriorYearProposer",
@@ -53,8 +83,11 @@ __all__ = [
     "SavedMapping",
     "SavedMappingsError",
     "TriagePolicy",
+    "response_schema",
     "review_flags",
     "save_final_mappings",
+    "system_prompt",
     "triage",
     "unproposed_codes",
+    "user_message",
 ]

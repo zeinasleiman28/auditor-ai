@@ -34,16 +34,41 @@ uv run poe check     # lint, format check, mypy --strict, tests + coverage
 The same checks run on every commit (pre-commit, plus a gitleaks secret scan)
 and on every push/PR (GitHub Actions, which also runs a Semgrep security scan).
 
+## Usage
+
+```sh
+# Read a file and see what was read: rows, totals, every note or error.
+uv run auditor-ai ingest data/synthetic/tb_small_usd.csv \
+  --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
+  --currency USD
+
+# Map, triage, gate and report; export when ready; save the mappings for next period.
+uv run auditor-ai run data/synthetic/tb_small_usd.csv \
+  --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
+  --currency USD --client sample_sal \
+  --mappings my_mappings.yaml --approved-by "Your Name" \
+  --export out/sample.xlsx --save
+```
+
+`my_mappings.yaml` lists quoted `"code": "line id"` pairs; its lines are
+recorded as your decisions. Next period the saved mappings propose
+themselves, and `--agent` asks the LLM about what is left (it needs
+`AUDITOR_AI_CLOUD_LLM_ENABLED=true` and a key in `.env`; keep it off for
+client data until the privacy design allows it). Exit codes: 0 ready for
+sign-off, 1 blocked by a gate, 2 the file could not be read, 3 usage.
+
 ## Status
 
-**Deterministic core, ingest and synthetic fixtures done (roadmap steps 2
-to 4).** Implemented: domain contracts, centralised configuration, CSV/Excel
-ingest, the taxonomy loader, Lebanese chart rules and triage, the statement
-builder, six release gates, the release pipeline, and a set of fabricated
-trial balances with validated ground truth in
-[data/synthetic/](data/synthetic/README.md) that one test runs end to end.
-Tested with 100% coverage, Hypothesis property tests and mutation testing.
-Not implemented yet: the LLM mapping agent, export, review UI, observability. See
+**Roadmap steps 1 to 8 done.** Implemented: domain contracts,
+centralised configuration, CSV/Excel ingest, the taxonomy loader, chart rules
+as data, triage, the statement builder, six release gates, the release
+pipeline, fabricated trial balances with validated ground truth in
+[data/synthetic/](data/synthetic/README.md), saved per-client mappings reused
+next period, the LLM mapping agent behind a provider seam (cloud switch off by
+default), Excel export and the `auditor-ai` command. Tested with 100%
+coverage, Hypothesis property tests and mutation testing. Not implemented
+yet: PDF export, the review UI, observability. Run `uv run poe eval` for the
+evaluation harness on the synthetic set. See
 [docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and
 [evals/README.md](evals/README.md) for the evaluation plan.

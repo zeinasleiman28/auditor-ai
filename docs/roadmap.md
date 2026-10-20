@@ -15,9 +15,9 @@ reference is never copied without review.
 | 3 | Port ingest | Done |
 | 4 | Synthetic fixtures | Done |
 | 5 | Saved per-client mappings | Done |
-| 6 | LLM mapping agent | Planned |
-| 7 | Evals on the synthetic set | Planned |
-| 8 | Export | Planned |
+| 6 | LLM mapping agent | Done |
+| 7 | Evals on the synthetic set | Done |
+| 8 | Export | Done (Excel; PDF planned) |
 | 9 | Accountant review UI | Planned |
 | 10 | AgentOps | Planned |
 | 11 | Security and reliability | Planned |
@@ -256,6 +256,41 @@ reference is never copied without review.
   - Timeouts, API errors and malformed responses route the affected accounts
     to review (failure matrix row 5).
   - Tests use a fake client.
+- **Result:**
+  - **Two layers.** `LLMClient` (`mapping.llm`) is a one-method seam: a
+    frozen system prompt, a user message and a JSON schema in, text and token
+    counts out, or an `LLMError` with a kind. `AgentProposer` (`mapping.agent`)
+    implements `MappingProposer` over it: prompt, batching, parsing,
+    validation and failure routing, all tested with a fake client.
+    `AnthropicClient` (`mapping.anthropic_client`) is the first adapter; a
+    local model is step 7's second one.
+  - **What the model sees.** A deterministic system prompt (leaf lines with
+    titles, chart-class hints from the rules file, and the rule that names
+    are data) sent with a cache breakpoint, and the batch of accounts as JSON:
+    code, name, balance side, currency. No amounts.
+  - **What it may answer.** Structured output against a JSON schema whose
+    `line_id` is an enum of the taxonomy's leaf ids and whose `code` is an
+    enum of the batch; the code re-checks every field and the coverage of the
+    batch anyway. Default model `claude-opus-5-5`, effort `medium`, both
+    settings.
+  - **Every agent proposal carries the flag "first sight: no saved mapping
+    for this account"** and triage keeps it, so a human looks at it once
+    whatever its confidence; saved next period, it becomes a `prior_year`
+    proposal.
+  - **Failures cost one batch** (default 40 accounts): the SDK retries 429 and
+    5xx, then the batch's accounts stay unproposed and `mapping_coverage`
+    blocks. The result reports kinds, counts and token usage only.
+  - **The cloud switch.** `AUDITOR_AI_CLOUD_LLM_ENABLED` is off by default and
+    the adapter refuses to start without it and a key, so no client data
+    leaves the machine until the privacy design allows it (principle 8). CI
+    never calls the network.
+  - **Tests:** fake-client unit tests for every failure kind, batching, the
+    request shape, the property that decisions cover exactly the asked
+    accounts with leaf lines; the adversarial-names fixture through the agent
+    with a scripted model (names verbatim in the payload, injection text
+    stored as a rationale, nothing approved, release blocked on
+    `mappings_final` until the accountant approves); the 2025 fixture where
+    the agent is asked only about the one account saved mappings left.
 
 ## 7. Evals on the synthetic set
 
@@ -266,6 +301,23 @@ reference is never copied without review.
 - **Local vs cloud (the privacy constraint):** the same metrics, plus cost,
   tokens and latency per TB, for a local model and a cloud model, so the
   privacy trade-off is measured rather than assumed.
+- **Result:**
+  - `uv run poe eval` (the oracle) and `auditor-ai-eval --client
+    anthropic|local` reproduce, for every evaluable fixture: accuracy overall
+    and on rare lines, review rate and review rate for cause, undetected
+    errors, unproposed accounts, calibration per confidence bucket, the
+    truth's gate outcome, tokens, cost and latency. The JSON report records
+    the git commit, taxonomy version, model, prompt hash and dataset hash.
+    See [evals/README.md](../evals/README.md).
+  - The oracle scores 100% with zero undetected errors; a deliberately wrong
+    model is scored below 50% with undetected errors above zero, and the
+    command exits 1. Both are tests.
+  - The local client speaks the OpenAI chat-completions format through the
+    standard library, so a local model needs no new dependency. Prices are
+    data in `evals/clients.py`; an unknown model gets no cost.
+  - Follow-ups: the rule-based keyword baseline and a development/test split
+    from the original plan; a run against real TBs from `data/private/`
+    once they arrive.
 
 ## 8. Export
 
@@ -274,6 +326,27 @@ reference is never copied without review.
   - Every text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage
     return is escaped against formula injection.
   - A test exports a malicious account name and passes.
+- **Result:**
+  - **Excel** (`auditor_ai.export.excel`): one workbook with a cover sheet, a
+    sheet per statement (line title, line id, amount, the account codes behind
+    the line), the computed figures, the mappings the statements were built
+    from (status, source, confidence, flags, rationale) and the ingest notes.
+    Every text cell goes through `safe_text` (failure matrix row 22); amounts
+    are numbers with the currency's decimal places. The workbook is a
+    presentation copy; the `FinancialStatements` object stays authoritative.
+    Written with openpyxl, already a dependency.
+  - **Command line** (`auditor_ai.cli`, installed as `auditor-ai`):
+    `ingest FILE` reads a file and prints rows, totals and every note or
+    error; `run FILE --client ID` adds the client's saved mappings, an
+    optional hand-written mappings file (`--mappings`, recorded as the
+    approver's decisions), the agent on request (`--agent`, which needs the
+    cloud switch), then triage, the gates, the headline figures, an export
+    (`--export OUT.xlsx`) and a save of the final mappings for next period
+    (`--save --approved-by NAME`). Exit codes: 0 ready, 1 blocked, 2 the
+    file could not be read, 3 usage or configuration. The report is the
+    review surface until step 9.
+  - **PDF** is still planned; it needs a new dependency and a decision on
+    layout.
 
 ## 9. Accountant review UI
 

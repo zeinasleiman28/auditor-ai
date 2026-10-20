@@ -70,9 +70,12 @@ Hypothesis uses profiles (registered in `tests/conftest.py`): `dev` is the
 default for local runs and pre-commit and uses few examples; CI sets
 `HYPOTHESIS_PROFILE=ci` for the full count. Set example counts in the profiles,
 never per test with `@settings(max_examples=...)`. Keep the local suite under
-about 5 s measured without coverage (`uv run pytest --no-cov`; `poe test`
-adds coverage overhead); if it grows past that, lower `dev` counts or speed
-up tests rather than skipping them. To run the full count locally:
+about 5 s of test time measured without coverage (`uv run pytest --no-cov`;
+`poe test` adds coverage overhead); if it grows past that, lower `dev` counts
+or speed up tests rather than skipping them. Importing the `anthropic` SDK
+costs about 3 s on its own, so only `mapping/anthropic_client.py` and its test
+module may import it (a static test enforces this); that import is the one
+fixed cost above the budget. To run the full count locally:
 `HYPOTHESIS_PROFILE=ci uv run poe test`.
 
 Mutation testing (mutmut) runs in CI only (`.github/workflows/mutation.yml`,
@@ -86,10 +89,14 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/config.py`: all configuration (implemented). Read settings via `get_settings()` only.
 - `src/auditor_ai/taxonomy/`: taxonomy models and YAML loader (implemented).
 - `src/auditor_ai/mapping/`: chart rules (loaded from `taxonomies/charts/`), triage,
-  `MappingProposer`, saved per-client mappings and their `prior_year` reuse
-  (implemented).
+  `MappingProposer`, saved per-client mappings and their `prior_year` reuse,
+  the LLM agent (`agent.py` over the `LLMClient` seam in `llm.py`; the
+  Anthropic adapter in `anthropic_client.py` is off unless
+  `AUDITOR_AI_CLOUD_LLM_ENABLED=true`) (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
+- `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
+- `src/auditor_ai/cli.py`: the `auditor-ai` command (`ingest`, `run`); the reviewer report until step 9.
 - `src/auditor_ai/observability/`: docstring stub
   describing each module's responsibility. Do not add fake implementations.
 - `taxonomies/`: framework YAML (`ifrs_full.yaml`, status `DRAFT` until an
@@ -97,7 +104,9 @@ Run `uv run poe check` before declaring any change done.
   rules live in `taxonomies/charts/<name>.yaml` (`lebanese.yaml` first) and
   are loaded by `ChartRules.load`; a new chart is a new file, not code.
 - `tests/unit/`, `tests/integration/`: pytest.
-- `evals/`: evaluation plan.
+- `src/auditor_ai/evals/`: metrics, clients and the `auditor-ai-eval` runner (`poe eval`
+  runs the oracle). Tests and evaluations only, like `synthetic`; production never
+  imports it. `evals/`: the evaluation README; `evals/results/` is gitignored.
 - `data/synthetic/` (committed, fabricated only), `data/private/` (gitignored).
 - `docs/`: architecture, ADRs, failure matrix, threat model.
 - `docs/roadmap.md`: ordered build steps with "done when" criteria and open
