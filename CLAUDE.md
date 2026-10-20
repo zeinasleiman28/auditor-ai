@@ -95,6 +95,8 @@ Run `uv run poe check` before declaring any change done.
   `AUDITOR_AI_CLOUD_LLM_ENABLED=true`) (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
+- `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
+- `src/auditor_ai/cli.py`: the `auditor-ai` command (`ingest`, `run`); the reviewer report until step 9.
 - `src/auditor_ai/observability/`: docstring stub
   describing each module's responsibility. Do not add fake implementations.
 - `taxonomies/`: framework YAML (`ifrs_full.yaml`, status `DRAFT` until an

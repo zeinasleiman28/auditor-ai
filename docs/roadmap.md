@@ -17,7 +17,7 @@ reference is never copied without review.
 | 5 | Saved per-client mappings | Done |
 | 6 | LLM mapping agent | Done |
 | 7 | Evals on the synthetic set | Planned |
-| 8 | Export | Planned |
+| 8 | Export | Done (Excel; PDF planned) |
 | 9 | Accountant review UI | Planned |
 | 10 | AgentOps | Planned |
 | 11 | Security and reliability | Planned |
@@ -309,6 +309,27 @@ reference is never copied without review.
   - Every text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage
     return is escaped against formula injection.
   - A test exports a malicious account name and passes.
+- **Result:**
+  - **Excel** (`auditor_ai.export.excel`): one workbook with a cover sheet, a
+    sheet per statement (line title, line id, amount, the account codes behind
+    the line), the computed figures, the mappings the statements were built
+    from (status, source, confidence, flags, rationale) and the ingest notes.
+    Every text cell goes through `safe_text` (failure matrix row 22); amounts
+    are numbers with the currency's decimal places. The workbook is a
+    presentation copy; the `FinancialStatements` object stays authoritative.
+    Written with openpyxl, already a dependency.
+  - **Command line** (`auditor_ai.cli`, installed as `auditor-ai`):
+    `ingest FILE` reads a file and prints rows, totals and every note or
+    error; `run FILE --client ID` adds the client's saved mappings, an
+    optional hand-written mappings file (`--mappings`, recorded as the
+    approver's decisions), the agent on request (`--agent`, which needs the
+    cloud switch), then triage, the gates, the headline figures, an export
+    (`--export OUT.xlsx`) and a save of the final mappings for next period
+    (`--save --approved-by NAME`). Exit codes: 0 ready, 1 blocked, 2 the
+    file could not be read, 3 usage or configuration. The report is the
+    review surface until step 9.
+  - **PDF** is still planned; it needs a new dependency and a decision on
+    layout.
 
 ## 9. Accountant review UI
 
