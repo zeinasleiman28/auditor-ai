@@ -12,7 +12,9 @@ Status: **stub.** To be completed before the first real client TB is processed.
 
 - TB files → ingest (untrusted content).
 - Application → LLM provider (data leaves the machine).
-- Reviewer → mapping store (who may approve).
+- Reviewer → mapping store and release store (who may approve and sign). Today
+  the reviewer is a name typed on the command line; every decision and the
+  sign-off carry it, but nothing authenticates it. Authentication is open.
 
 ## Threats to analyse
 
