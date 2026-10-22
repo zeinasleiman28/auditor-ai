@@ -3,6 +3,7 @@
 import io
 import json
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,7 @@ from auditor_ai.cli import EXIT_BLOCKED, EXIT_INGEST, EXIT_READY, EXIT_USAGE, bu
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.mapping import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage, MappingStore
 from auditor_ai.mapping import anthropic_client as adapter_module
+from auditor_ai.review import ReleaseStore, read_from
 from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
@@ -134,7 +136,7 @@ def test_run_without_mappings_is_blocked_on_coverage(private_dir: Path) -> None:
     assert "Blocked" in out
 
 
-def test_run_with_hand_mappings_releases_exports_and_saves(
+def test_run_with_hand_mappings_releases_a_draft_but_never_signs(
     private_dir: Path, truth_file: Path, tmp_path: Path
 ) -> None:
     export = tmp_path / "out.xlsx"
@@ -152,28 +154,144 @@ def test_run_with_hand_mappings_releases_exports_and_saves(
         "Zeina",
         "--export",
         str(export),
-        "--save",
     )
     assert code == EXIT_READY, err
+    assert "No signed prior period" in out
     assert "Ready for sign-off (USD)" in out
     assert "approved      human" in out
     assert "PASS  ties_to_tb" in out
+    assert f"Exported DRAFT {export}" in out
+    assert "Not signed off: run `auditor-ai review`" in out
+    cover = load_workbook(export)["Cover"]
+    assert cover["B1"].value == "Sample Trading SAL"
+    assert cover["B6"].value.startswith("DRAFT")
+    assert MappingStore.from_settings().load_latest("sample_sal") is None  # run never saves
+
+
+def review(answers: list[str], *argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = main(list(argv), out=out, err=err, read=read_from(answers))
+    return code, out.getvalue(), err.getvalue()
+
+
+REVIEW_ARGS = ("review", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal")
+
+
+def test_review_signs_off_saves_and_exports(
+    private_dir: Path, truth_file: Path, tmp_path: Path
+) -> None:
+    export = tmp_path / "signed.xlsx"
+    code, out, err = review(
+        ["y"],
+        *REVIEW_ARGS,
+        "--reviewer",
+        "Zeina",
+        "--mappings",
+        str(truth_file),
+        "--export",
+        str(export),
+    )
+    assert code == EXIT_READY, err
+    assert "Nothing to review: every mapping is final." in out
+    assert "PASS  mappings_final" in out
+    assert "Signed off by Zeina; mapping version" in out
+    assert out.count("Saved ") == 3
     assert f"Exported {export}" in out
-    assert load_workbook(export)["Cover"]["B1"].value == "Sample Trading SAL"
-    store = MappingStore.from_settings()
-    saved = store.load_latest("sample_sal")
+    assert load_workbook(export)["Cover"]["B6"].value.startswith("Signed off by Zeina on 20")
+    saved = MappingStore.from_settings().load_latest("sample_sal")
     assert saved is not None
     assert len(saved.entries) == 19
-    assert saved.entries[0].approved_by == "Zeina"
+    release = ReleaseStore.from_settings().load("sample_sal", date(2025, 12, 31))
+    assert release.signoff.signed_by == "Zeina"
+    assert release.signoff.mapping_version == saved.version
+    assert set(release.signoff.gates) == {
+        "tb_balanced",
+        "mapping_coverage",
+        "mappings_final",
+        "ties_to_tb",
+        "assets_eq_liabilities_plus_equity",
+        "yoy_changes",
+    }
 
-    # Next run: the saved mappings carry the whole TB without a mappings file.
-    code, out, err = run("run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal")
-    assert "Saved mappings from 2025-12-31" in out
+    # The same period cannot be signed twice.
+    code, _, err = review(["y"], *REVIEW_ARGS, "--reviewer", "Zeina", "--mappings", str(truth_file))
+    assert code == EXIT_USAGE
+    assert "never overwritten" in err
+
+
+def test_review_second_period_reuses_mappings_and_compares_with_the_signed_year(
+    private_dir: Path, truth_file: Path
+) -> None:
+    code, _, err = review(["y"], *REVIEW_ARGS, "--reviewer", "Zeina", "--mappings", str(truth_file))
+    assert code == EXIT_READY, err
+    # A "next year" from the same file: the material accounts come back for review, the
+    # accountant approves each, no line moved so the year-over-year gate passes, and signs.
+    next_year = [
+        "--entity",
+        "Sample Trading SAL",
+        "--period-start",
+        "2026-01-01",
+        "--period-end",
+        "2026-12-31",
+    ]
+    args = (
+        "review",
+        str(SMALL),
+        *next_year,
+        "--currency",
+        "USD",
+        "--client",
+        "sample_sal",
+        "--reviewer",
+        "Zeina",
+    )
+
+    def answer(prompt: str) -> str:  # approve every item, acknowledge nothing, then sign
+        return "y" if prompt.startswith("Sign off") else "a"
+
+    out_, err_ = io.StringIO(), io.StringIO()
+    code = main(list(args), out=out_, err=err_, read=answer)
+    out, err = out_.getvalue(), err_.getvalue()
+    assert code == EXIT_READY, err
     assert "19 reused, 0 changed, 0 new, 0 dropped" in out
-    assert "prior_year" in out
-    # Under the firm policy, material accounts still need review, so release is blocked.
+    assert "Prior period: 2025-12-31, signed by Zeina" in out
+    assert "account(s) need your decision." in out
+    assert "flag: material balance" in out
+    assert "PASS  yoy_changes" in out
+    assert ReleaseStore.from_settings().periods("sample_sal") == [
+        date(2025, 12, 31),
+        date(2026, 12, 31),
+    ]
+
+
+def test_review_quit_saves_nothing(private_dir: Path) -> None:
+    code, out, _ = review(["q"], *REVIEW_ARGS, "--reviewer", "Zeina")
     assert code == EXIT_BLOCKED
-    assert "FAIL  mappings_final" in out
+    assert "Review stopped; nothing was saved." in out
+    assert MappingStore.from_settings().load_latest("sample_sal") is None
+
+
+def test_review_declined_sign_off_saves_nothing(private_dir: Path, truth_file: Path) -> None:
+    code, out, _ = review(["n"], *REVIEW_ARGS, "--reviewer", "Zeina", "--mappings", str(truth_file))
+    assert code == EXIT_BLOCKED
+    assert "Not signed off; nothing was saved." in out
+    assert ReleaseStore.from_settings().periods("sample_sal") == []
+
+
+def test_review_blocked_when_mappings_stay_open(private_dir: Path) -> None:
+    # Nothing proposed: every account must be mapped by hand; skipping all of them blocks.
+    code, out, _ = review(["s"] * 19, *REVIEW_ARGS, "--reviewer", "Zeina")
+    assert code == EXIT_BLOCKED
+    assert "FAIL  mapping_coverage" in out
+    assert "Blocked: the statements cannot be signed off." in out
+
+
+def test_review_mappings_file_is_recorded_as_the_reviewer(
+    private_dir: Path, truth_file: Path
+) -> None:
+    code, out, _ = review(["n"], *REVIEW_ARGS, "--reviewer", "Rami", "--mappings", str(truth_file))
+    assert code == EXIT_BLOCKED
+    assert "Nothing to review" in out
 
 
 def test_hand_mappings_need_an_approver(private_dir: Path, truth_file: Path) -> None:
@@ -190,15 +308,6 @@ def test_hand_mappings_need_an_approver(private_dir: Path, truth_file: Path) -> 
     )
     assert code == EXIT_USAGE
     assert "--mappings needs --approved-by" in err
-
-
-def test_save_needs_an_approver(private_dir: Path) -> None:
-    code, out, err = run(
-        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--save"
-    )
-    assert code == EXIT_USAGE, out
-    assert "--save needs --approved-by" in err
-    assert "Mappings (" not in out  # refused before any work was done
 
 
 def test_unknown_code_in_hand_mappings_is_a_usage_error(private_dir: Path, tmp_path: Path) -> None:

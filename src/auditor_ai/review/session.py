@@ -1,0 +1,189 @@
+"""The review logic, independent of any screen.
+
+A ``ReviewSession`` holds the trial balance, the triaged mappings and the
+taxonomy. It lists what needs a human (``items``), applies the accountant's
+decisions one account at a time, acknowledges year-over-year moves, and
+produces the sign-off once every gate passes. Every change goes through
+``MappingDecision`` validation; nothing is edited in place.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+
+from auditor_ai.domain import (
+    AccountRef,
+    MappingDecision,
+    MappingSource,
+    MappingStatus,
+    TrialBalance,
+)
+from auditor_ai.mapping import ClientMappings
+from auditor_ai.mapping.saved import balance_side
+from auditor_ai.review.models import ReviewAction, SignOff, statements_digest
+from auditor_ai.statements import PriorYear, ReleaseResult, try_release
+from auditor_ai.taxonomy import Taxonomy
+
+
+class ReviewError(ValueError):
+    """An action that the session cannot apply (unknown account or line, wrong state)."""
+
+
+@dataclass(frozen=True)
+class ReviewItem:
+    """One account waiting for the accountant."""
+
+    code: str
+    name: str
+    balance_side: str
+    currencies: str
+    decision: MappingDecision | None
+    """The proposal under review, or None when nothing proposed this account."""
+
+
+@dataclass
+class ReviewSession:
+    tb: TrialBalance
+    decisions: list[MappingDecision]
+    taxonomy: Taxonomy
+    reviewer: str
+    client_id: str
+    prior: PriorYear | None = None
+    acknowledged: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self._leaves = {
+            i for i, line in self.taxonomy.lines_by_id().items() if line.sign is not None
+        }
+
+    # --- What needs a human ----------------------------------------------------------------
+
+    def items(self) -> list[ReviewItem]:
+        """Accounts whose mapping is not final, plus accounts with no proposal, in TB order."""
+        rows: dict[str, list[tuple[Decimal, Decimal]]] = {}
+        names: dict[str, str] = {}
+        currencies: dict[str, set[str]] = {}
+        for row in self.tb.rows:
+            rows.setdefault(row.account_code, []).append((row.debit, row.credit))
+            names.setdefault(row.account_code, row.account_name)
+            currencies.setdefault(row.account_code, set()).add(row.currency)
+        by_code = {d.account.code: d for d in self.decisions}
+        items = []
+        for code, sides in rows.items():
+            decision = by_code.get(code)
+            if decision is not None and decision.status in (
+                MappingStatus.AUTO_PASSED,
+                MappingStatus.APPROVED,
+            ):
+                continue
+            if decision is None and all(debit == credit for debit, credit in sides):
+                continue  # a dormant account: no mapping needed, the gates do not require one
+            items.append(
+                ReviewItem(
+                    code=code,
+                    name=names[code],
+                    balance_side=balance_side(sides).value,
+                    currencies="/".join(sorted(currencies[code])),
+                    decision=decision,
+                )
+            )
+        return items
+
+    def leaf_lines(self, containing: str = "") -> list[str]:
+        """Leaf line ids, optionally filtered by a substring of the id or its title."""
+        needle = containing.casefold()
+        lines = self.taxonomy.lines_by_id()
+        return sorted(
+            i for i in self._leaves if needle in i.casefold() or needle in lines[i].title.casefold()
+        )
+
+    # --- Decisions ---------------------------------------------------------------------------
+
+    def apply(self, code: str, action: ReviewAction, line_id: str | None = None) -> None:
+        """Apply one decision to one account."""
+        current = next((d for d in self.decisions if d.account.code == code), None)
+        if action is ReviewAction.SKIP:
+            return
+        if action is ReviewAction.CORRECT:
+            if line_id is None:
+                raise ReviewError("a correction needs a line id")
+            self._set(code, self._human(code, line_id, current))
+            return
+        if current is None:
+            raise ReviewError(f"account {code!r} has no proposal to {action.value}; map it instead")
+        status = (
+            MappingStatus.APPROVED if action is ReviewAction.APPROVE else MappingStatus.REJECTED
+        )
+        self._set(
+            code,
+            MappingDecision.model_validate(
+                {
+                    **current.model_dump(),
+                    "status": status,
+                    "rationale": f"{current.rationale} [{action.value}d by {self.reviewer}]"[:1000],
+                }
+            ),
+        )
+
+    def _human(self, code: str, line_id: str, current: MappingDecision | None) -> MappingDecision:
+        if line_id not in self._leaves:
+            raise ReviewError(
+                f"{line_id!r} is not a leaf line of taxonomy {self.taxonomy.framework!r}"
+            )
+        name = next((r.account_name for r in self.tb.rows if r.account_code == code), None)
+        if name is None:
+            raise ReviewError(f"account {code!r} is not in the trial balance")
+        was = f" (was {current.target_line_id})" if current else ""
+        return MappingDecision(
+            account=AccountRef(code=code, name=name),
+            target_line_id=line_id,
+            confidence=1.0,
+            rationale=f"mapped by {self.reviewer}{was}",
+            source=MappingSource.HUMAN,
+            status=MappingStatus.APPROVED,
+        )
+
+    def _set(self, code: str, decision: MappingDecision) -> None:
+        self.decisions = [d for d in self.decisions if d.account.code != code] + [decision]
+
+    def acknowledge(self, line_id: str) -> None:
+        if line_id not in self.taxonomy.lines_by_id():
+            raise ReviewError(f"{line_id!r} is not a line of the taxonomy")
+        self.acknowledged.add(line_id)
+
+    # --- Release ----------------------------------------------------------------------------
+
+    def prior_year(self) -> PriorYear | None:
+        if self.prior is None:
+            return None
+        return PriorYear(self.prior.statements, frozenset(self.acknowledged))
+
+    def release(self) -> ReleaseResult:
+        return try_release(self.tb, self.decisions, self.taxonomy, self.prior_year())
+
+    def sign_off(self, released: ReleaseResult, mappings: ClientMappings, at: datetime) -> SignOff:
+        """The record of this release. Requires every gate to have passed."""
+        if released.statements is None:
+            raise ReviewError("cannot sign off: the gates have not all passed")
+        return SignOff.model_validate(
+            {
+                "schema_version": 1,
+                "client_id": self.client_id,
+                "period_start": self.tb.period_start.isoformat(),
+                "period_end": self.tb.period_end.isoformat(),
+                "signed_by": self.reviewer,
+                "signed_at": at.isoformat(),
+                "mapping_version": mappings.version,
+                "statements_sha256": statements_digest(released.statements),
+                "taxonomy_framework": self.taxonomy.framework,
+                "taxonomy_version": self.taxonomy.version,
+                "acknowledged_lines": sorted(self.acknowledged),
+                "gates": [r.gate for r in released.report.results],
+            }
+        )
+
+
+def final_decisions(decisions: Sequence[MappingDecision]) -> list[MappingDecision]:
+    """The decisions that count for release (auto-passed and approved)."""
+    return [d for d in decisions if d.status in (MappingStatus.AUTO_PASSED, MappingStatus.APPROVED)]

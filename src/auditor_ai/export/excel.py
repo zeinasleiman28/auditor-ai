@@ -23,6 +23,7 @@ from openpyxl.worksheet.worksheet import Worksheet
 
 from auditor_ai.domain import MappingDecision
 from auditor_ai.domain.money import minor_unit
+from auditor_ai.review.models import SignOff
 from auditor_ai.statements import FinancialStatements
 from auditor_ai.taxonomy import Taxonomy
 
@@ -65,7 +66,16 @@ def _append(sheet: Worksheet, values: Iterable[Any], amounts: dict[int, int]) ->
             sheet.cell(row=row, column=column + 1, value=safe_text(str(value)))
 
 
-def _cover(book: Workbook, fs: FinancialStatements) -> None:
+def _status(signoff: SignOff | None) -> str:
+    if signoff is None:
+        return "DRAFT, ready for sign-off; not issued"
+    return (
+        f"Signed off by {signoff.signed_by} on {signoff.signed_at.isoformat()}; "
+        f"mapping version {signoff.mapping_version}; statements {signoff.statements_sha256[:16]}"
+    )
+
+
+def _cover(book: Workbook, fs: FinancialStatements, signoff: SignOff | None) -> None:
     sheet = book.worksheets[0]
     sheet.title = "Cover"
     rows = [
@@ -74,7 +84,7 @@ def _cover(book: Workbook, fs: FinancialStatements) -> None:
         ("Period end", fs.period_end.isoformat()),
         ("Currency", fs.currency),
         ("Framework", f"{fs.framework} {fs.taxonomy_version}"),
-        ("Status", "DRAFT, ready for sign-off; not issued"),
+        ("Status", _status(signoff)),
     ]
     for key, value in rows:
         _append(sheet, (key, value), {})
@@ -167,16 +177,18 @@ def _notes(book: Workbook, notes: Sequence[tuple[int | None, str]]) -> None:
     sheet.column_dimensions["B"].width = 100
 
 
-def export_excel(
+def export_excel(  # noqa: PLR0913 (two optional extras, keyword-only)
     fs: FinancialStatements,
     taxonomy: Taxonomy,
     mappings: Sequence[MappingDecision],
     path: Path,
+    *,
     notes: Sequence[tuple[int | None, str]] = (),
+    signoff: SignOff | None = None,
 ) -> Path:
     """Write the workbook to ``path`` and return it. Overwrites an existing file."""
     book = Workbook()
-    _cover(book, fs)
+    _cover(book, fs, signoff)
     _statements(book, fs, taxonomy)
     _mappings(book, mappings)
     _notes(book, notes)
