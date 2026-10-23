@@ -18,7 +18,7 @@ reference is never copied without review.
 | 6 | LLM mapping agent | Done |
 | 7 | Evals on the synthetic set | Done |
 | 8 | Export | Done (Excel; PDF planned) |
-| 9 | Accountant review UI | Planned |
+| 9 | Accountant review UI | Done (terminal) |
 | 10 | AgentOps | Planned |
 | 11 | Security and reliability | Planned |
 
@@ -356,6 +356,36 @@ reference is never copied without review.
   - Release is possible only when all gates pass and the accountant signs off.
   - The sign-off is recorded as an audit trail: who, when, and which mapping
     version.
+- **Result:**
+  - **A review screen in the terminal**, `auditor-ai review FILE --client ID
+    --reviewer NAME`, built on a screen-free `ReviewSession`
+    (`auditor_ai.review`). Every mapping that is not final, and every account
+    with a balance and no proposal, is shown with its name, balance side,
+    proposed line, confidence, flags and rationale; the accountant answers
+    `a` (approve), `m LINE` (map it, recorded as their own decision), `r`
+    (reject; blocks), `s` (skip; blocks), `? text` (search leaf lines) or `q`.
+    Then the gates run; each large year-over-year move is offered for
+    acknowledgement; and the session ends with an explicit "Sign off as
+    NAME?" question.
+  - **The sign-off is a record** (`SignOff`): who, when (timezone-aware), the
+    mapping version saved with it, a SHA-256 of the statements, the taxonomy,
+    the acknowledged lines and the gates that passed. It is written with the
+    statements as JSON under `data/private/releases/<client>/<period_end>.*`,
+    append-only; a period cannot be signed twice. On load the statements are
+    checked against the digest, so an edited file fails (failure matrix
+    row 23).
+  - **The signed statements are next period's prior year.** `run` and
+    `review` load the client's latest signed period automatically for the
+    `yoy_changes` gate; acknowledgements are made in the review and recorded
+    in the sign-off.
+  - `run` never signs or saves: it reports and can export a workbook whose
+    cover says DRAFT. `review` is the only path that saves mappings, and its
+    export's cover names the signer, the time, the mapping version and the
+    statements digest.
+  - A web front end was not built: it would need a dependency and a decision
+    on hosting. The session logic is screen-independent, so a web screen is a
+    second thin layer when wanted. Reviewer identity is a name the reviewer
+    types until authentication exists (threat model).
 
 ## 10. AgentOps
 

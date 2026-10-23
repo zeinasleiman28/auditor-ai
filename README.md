@@ -42,32 +42,41 @@ uv run auditor-ai ingest data/synthetic/tb_small_usd.csv \
   --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
   --currency USD
 
-# Map, triage, gate and report; export when ready; save the mappings for next period.
+# Map, triage, gate and report; export a DRAFT when the gates pass. Never signs off.
 uv run auditor-ai run data/synthetic/tb_small_usd.csv \
   --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
   --currency USD --client sample_sal \
-  --mappings my_mappings.yaml --approved-by "Your Name" \
-  --export out/sample.xlsx --save
+  --mappings my_mappings.yaml --approved-by "Your Name" --export out/draft.xlsx
+
+# The same, then the review screen: decide each flagged mapping, acknowledge
+# year-over-year moves, sign off. Saves the mappings, the statements and the
+# sign-off record for next period and exports the signed workbook.
+uv run auditor-ai review data/synthetic/tb_small_usd.csv \
+  --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
+  --currency USD --client sample_sal --reviewer "Your Name" \
+  --mappings my_mappings.yaml --export out/signed.xlsx
 ```
 
 `my_mappings.yaml` lists quoted `"code": "line id"` pairs; its lines are
 recorded as your decisions. Next period the saved mappings propose
-themselves, and `--agent` asks the LLM about what is left (it needs
-`AUDITOR_AI_CLOUD_LLM_ENABLED=true` and a key in `.env`; keep it off for
-client data until the privacy design allows it). Exit codes: 0 ready for
-sign-off, 1 blocked by a gate, 2 the file could not be read, 3 usage.
+themselves, the last signed statements are the prior year for the
+year-over-year gate, and `--agent` asks the LLM about what is left (it
+needs `AUDITOR_AI_CLOUD_LLM_ENABLED=true` and a key in `.env`; keep it off
+for client data until the privacy design allows it). Exit codes: 0 ready or
+signed, 1 blocked or not signed, 2 the file could not be read, 3 usage.
 
 ## Status
 
-**Roadmap steps 1 to 8 done.** Implemented: domain contracts,
+**Roadmap steps 1 to 9 done.** Implemented: domain contracts,
 centralised configuration, CSV/Excel ingest, the taxonomy loader, chart rules
 as data, triage, the statement builder, six release gates, the release
 pipeline, fabricated trial balances with validated ground truth in
 [data/synthetic/](data/synthetic/README.md), saved per-client mappings reused
 next period, the LLM mapping agent behind a provider seam (cloud switch off by
-default), Excel export and the `auditor-ai` command. Tested with 100%
+default), Excel export, the `auditor-ai` command and the review screen with a
+recorded sign-off. Tested with 100%
 coverage, Hypothesis property tests and mutation testing. Not implemented
-yet: PDF export, the review UI, observability. Run `uv run poe eval` for the
+yet: PDF export, a web review screen, observability. Run `uv run poe eval` for the
 evaluation harness on the synthetic set. See
 [docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and

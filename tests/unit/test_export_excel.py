@@ -48,7 +48,11 @@ def test_export_writes_statements_mappings_and_notes(
 ) -> None:
     fs = build_statements(sample_tb, sample_mappings, ifrs)
     path = export_excel(
-        fs, ifrs, sample_mappings, tmp_path / "out.xlsx", [(None, "a file note"), (3, "a row note")]
+        fs,
+        ifrs,
+        sample_mappings,
+        tmp_path / "out.xlsx",
+        notes=[(None, "a file note"), (3, "a row note")],
     )
     book = load_workbook(path)
     assert book.sheetnames[:1] == ["Cover"]
@@ -102,7 +106,9 @@ def test_malicious_account_name_and_rationale_are_neutralised(
         for m in sample_mappings
     ]
     fs = build_statements(sample_tb, mappings, ifrs)
-    path = export_excel(fs, ifrs, mappings, tmp_path / "evil.xlsx", [(1, "=cmd|' /C calc'!A0")])
+    path = export_excel(
+        fs, ifrs, mappings, tmp_path / "evil.xlsx", notes=[(1, "=cmd|' /C calc'!A0")]
+    )
     book = load_workbook(path)
     sheet = book["Mappings"]
     salaries = next(row for row in sheet.iter_rows(values_only=True) if row[0] == "641")

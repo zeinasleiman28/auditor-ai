@@ -1,0 +1,165 @@
+"""Where a released period is kept: its statements and its sign-off.
+
+Layout, next to the saved mappings::
+
+    <private_data_dir>/releases/<client_id>/<period_end>.statements.json
+    <private_data_dir>/releases/<client_id>/<period_end>.signoff.yaml
+
+The statements file is the prior year the ``yoy_changes`` gate compares
+against next period; the sign-off file is the audit trail. Both are written
+atomically and never overwritten. Errors name the file, never its content.
+"""
+
+import os
+import re
+import tempfile
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+
+import yaml
+from pydantic import ValidationError
+
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.mapping.saved import SavedMappingsError, _client_id_adapter
+from auditor_ai.review.models import SignOff, statements_digest
+from auditor_ai.statements import FinancialStatements
+from auditor_ai.taxonomy import UniqueKeySafeLoader
+
+RELEASES_SUBDIR = "releases"
+_STATEMENTS = re.compile(r"^(\d{4}-\d{2}-\d{2})\.statements\.json$")
+
+
+class ReleaseStoreError(SavedMappingsError):
+    """A release file is missing, malformed, inconsistent, or would be overwritten."""
+
+
+class _QuotedDumper(yaml.SafeDumper):
+    pass
+
+
+def _quoted(dumper: yaml.SafeDumper, data: str) -> yaml.ScalarNode:
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style='"')
+
+
+_QuotedDumper.add_representer(str, _quoted)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write ``text`` to a new file; ``save`` has already checked that nothing is overwritten."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@dataclass(frozen=True)
+class Release:
+    """One signed period as read back from the store."""
+
+    statements: FinancialStatements
+    signoff: SignOff
+
+
+@dataclass(frozen=True)
+class ReleaseStore:
+    root: Path
+
+    @classmethod
+    def from_settings(cls, settings: Settings | None = None) -> "ReleaseStore":
+        s = settings or get_settings()
+        return cls(root=s.private_data_dir / RELEASES_SUBDIR)
+
+    def client_dir(self, client_id: str) -> Path:
+        try:
+            valid = _client_id_adapter.validate_python(client_id)
+        except ValidationError as exc:
+            raise ReleaseStoreError("invalid client id") from exc
+        return self.root / valid
+
+    def paths(self, client_id: str, period_end: date) -> tuple[Path, Path]:
+        folder = self.client_dir(client_id)
+        stem = period_end.isoformat()
+        return folder / f"{stem}.statements.json", folder / f"{stem}.signoff.yaml"
+
+    def periods(self, client_id: str) -> list[date]:
+        """Signed period ends, oldest first."""
+        folder = self.client_dir(client_id)
+        if not folder.is_dir():
+            return []
+        found = []
+        for path in sorted(folder.iterdir()):
+            match = _STATEMENTS.match(path.name)
+            if match:
+                found.append(date.fromisoformat(match.group(1)))
+        return found
+
+    def save(self, fs: FinancialStatements, signoff: SignOff) -> tuple[Path, Path]:
+        """Write both files. The sign-off must vouch for exactly these statements."""
+        if signoff.statements_sha256 != statements_digest(fs):
+            raise ReleaseStoreError(
+                "the sign-off's statements digest does not match the statements"
+            )
+        if signoff.period_end != fs.period_end:
+            raise ReleaseStoreError("the sign-off's period end does not match the statements")
+        statements_path, signoff_path = self.paths(signoff.client_id, signoff.period_end)
+        if statements_path.exists() or signoff_path.exists():
+            raise ReleaseStoreError(
+                f"{statements_path.parent / signoff.period_end.isoformat()}.* already exists; "
+                "releases are never overwritten"
+            )
+        _write_atomic(statements_path, fs.model_dump_json(indent=1) + "\n")
+        header = (
+            f"# Sign-off of client {signoff.client_id!r} for the period ending "
+            f"{signoff.period_end.isoformat()}. CONFIDENTIAL. Written by the application.\n"
+        )
+        body = yaml.dump(
+            signoff.model_dump(mode="json"),
+            Dumper=_QuotedDumper,
+            allow_unicode=True,
+            sort_keys=False,
+            default_flow_style=False,
+        )
+        _write_atomic(signoff_path, header + body)
+        return statements_path, signoff_path
+
+    def load(self, client_id: str, period_end: date) -> Release:
+        statements_path, signoff_path = self.paths(client_id, period_end)
+        try:
+            fs = FinancialStatements.model_validate_json(
+                statements_path.read_text(encoding="utf-8")
+            )
+        except OSError as exc:
+            raise ReleaseStoreError(f"cannot read {statements_path}: {exc.strerror}") from exc
+        except ValidationError as exc:
+            raise ReleaseStoreError(f"{statements_path}: invalid statements file") from exc
+        try:
+            text = signoff_path.read_text(encoding="utf-8")
+            # S506 is a false positive: UniqueKeySafeLoader is a SafeLoader that also
+            # rejects duplicate keys, so only plain data types are constructed.
+            data = yaml.load(text, Loader=UniqueKeySafeLoader)  # noqa: S506
+            signoff = SignOff.model_validate(data)
+        except OSError as exc:
+            raise ReleaseStoreError(f"cannot read {signoff_path}: {exc.strerror}") from exc
+        except (yaml.YAMLError, ValidationError) as exc:
+            raise ReleaseStoreError(f"{signoff_path}: invalid sign-off file") from exc
+        if signoff.statements_sha256 != statements_digest(fs):
+            raise ReleaseStoreError(
+                f"{statements_path}: the statements do not match the digest in the sign-off; "
+                "one of the files was edited or damaged"
+            )
+        if signoff.client_id != client_id or signoff.period_end != period_end:
+            raise ReleaseStoreError(f"{signoff_path}: file does not belong at this path")
+        return Release(fs, signoff)
+
+    def latest_before(self, client_id: str, period_end: date) -> Release | None:
+        """The most recent signed period that ended before ``period_end``: the prior year."""
+        earlier = [p for p in self.periods(client_id) if p < period_end]
+        if not earlier:
+            return None
+        return self.load(client_id, earlier[-1])

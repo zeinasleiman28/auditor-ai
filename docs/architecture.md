@@ -70,7 +70,8 @@ field that can carry an amount.
 | `auditor_ai.statements` | Builder, six release gates, release pipeline (implemented). |
 | `auditor_ai.export` | Excel workbook of released statements with formula-injection defence (implemented); PDF (planned). |
 | `auditor_ai.evals` | Mapping-quality metrics, oracle and local-model clients, and the `auditor-ai-eval` runner (tests and evaluations only). |
-| `auditor_ai.cli` | `auditor-ai ingest` and `auditor-ai run`: the pipeline from a file to a reviewer report, an export and saved mappings. |
+| `auditor_ai.review` | Review session, terminal review screen, sign-off record and the release store of signed statements (the next period's prior year). |
+| `auditor_ai.cli` | `auditor-ai ingest`, `run` and `review`: from a file to a reviewer report, a review with recorded sign-off, saved mappings and an export. |
 | `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |
 | `auditor_ai.observability` | Structured, redacted logging; timings; LLM cost metrics. |
 

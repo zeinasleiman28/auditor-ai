@@ -1,26 +1,30 @@
 """Command line: run a trial balance file through the pipeline and print a reviewer report.
 
-Two commands:
+Three commands:
 
 * ``auditor-ai ingest FILE ...`` reads the file and prints what was read: row
   and currency totals, every note, or every error. Nothing else runs.
 * ``auditor-ai run FILE --client ID ...`` goes on to mappings and release:
   the client's saved mappings first (``prior_year``), then a hand-written
   mappings file if given (human decisions), then the LLM agent if asked for,
-  then triage and the gates. It prints every mapping with its status and
-  flags, every gate, and the headline figures; it exports an Excel workbook
-  when the gates pass and ``--export`` is given; and it saves the final
-  mappings for next period when ``--save`` is given and the gates pass.
+  then triage and the gates against the client's last signed period. It
+  prints every mapping with its status and flags, every gate, and the
+  headline figures, and exports a DRAFT workbook when the gates pass and
+  ``--export`` is given. It never signs off.
+* ``auditor-ai review FILE --client ID --reviewer NAME ...`` is the same
+  pipeline followed by the review screen: every mapping that needs a human is
+  decided one by one, large year-over-year moves are acknowledged, and the
+  session ends with an explicit sign-off that saves the final mappings, the
+  statements and the sign-off record for next period, and exports the signed
+  workbook when ``--export`` is given.
 
-The report goes to standard output for the accountant; it is the review
-surface until the review UI (roadmap step 9) exists. Nothing is logged.
-Exit codes: 0 ready for sign-off, 1 blocked by the gates, 2 the file could
-not be read, 3 a usage or configuration problem.
+Nothing is logged. Exit codes: 0 ready or signed, 1 blocked by the gates or
+not signed, 2 the file could not be read, 3 a usage or configuration problem.
 """
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -60,7 +64,8 @@ from auditor_ai.mapping import (
     save_final_mappings,
     unproposed_codes,
 )
-from auditor_ai.statements import ReleaseResult, triage_all, try_release
+from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview
+from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 
 EXIT_READY = 0
@@ -108,22 +113,29 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = commands.add_parser("ingest", help="read the file and report what was read")
     file_options(ingest)
 
-    run = commands.add_parser("run", help="ingest, map, triage, gate, and report")
+    def pipeline_options(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument(
+            "--client", required=True, help="client id: lowercase letters, digits, _ and -"
+        )
+        sub.add_argument(
+            "--mappings", type=Path, help="YAML of quoted code: line id pairs, approved by you"
+        )
+        sub.add_argument(
+            "--agent", action="store_true", help="ask the LLM agent about unmapped accounts"
+        )
+        sub.add_argument(
+            "--export", type=Path, metavar="OUT.xlsx", help="write the statements when ready"
+        )
+
+    run = commands.add_parser("run", help="ingest, map, triage, gate, and report (no sign-off)")
     file_options(run)
-    run.add_argument(
-        "--client", required=True, help="client id: lowercase letters, digits, _ and -"
-    )
-    run.add_argument(
-        "--mappings", type=Path, help="YAML of quoted code: line id pairs, approved by you"
-    )
-    run.add_argument("--approved-by", help="your name, recorded with --mappings and --save")
-    run.add_argument(
-        "--agent", action="store_true", help="ask the LLM agent about unmapped accounts"
-    )
-    run.add_argument(
-        "--export", type=Path, metavar="OUT.xlsx", help="write the statements when ready"
-    )
-    run.add_argument("--save", action="store_true", help="save the final mappings for next period")
+    pipeline_options(run)
+    run.add_argument("--approved-by", help="your name, recorded with --mappings")
+
+    review = commands.add_parser("review", help="the pipeline, then review and sign off")
+    file_options(review)
+    pipeline_options(review)
+    review.add_argument("--reviewer", required=True, help="your name, recorded on every decision")
     return parser
 
 
@@ -201,6 +213,7 @@ class RunContext:
     taxonomy: Taxonomy
     rules: ChartRules
     store: MappingStore
+    releases: ReleaseStore
 
 
 def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[MappingDecision]:
@@ -255,12 +268,10 @@ def _agent_decisions(
     return list(result.decisions)
 
 
-def _run(args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: TextIO) -> int:
-    tb = result.trial_balance
-    if args.save and args.approved_by is None:
-        raise UsageError("--save needs --approved-by")
-    if args.mappings is not None and args.approved_by is None:
-        raise UsageError("--mappings needs --approved-by: these mappings are your decisions")
+def _propose(
+    args: argparse.Namespace, tb: TrialBalance, approver: str | None, ctx: RunContext, out: TextIO
+) -> list[MappingDecision]:
+    """Saved mappings, then the hand-written file, then the agent; triaged."""
     decisions: list[MappingDecision] = []
     saved = ctx.store.load_latest(args.client)
     if saved is None:
@@ -275,40 +286,117 @@ def _run(args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: T
             file=out,
         )
     if args.mappings is not None:
-        hand = _load_hand_mappings(args.mappings, tb, args.approved_by)
+        if approver is None:
+            raise UsageError("--mappings needs --approved-by: these mappings are your decisions")
+        hand = _load_hand_mappings(args.mappings, tb, approver)
         covered = {d.account.code for d in hand}
         decisions = [d for d in decisions if d.account.code not in covered] + hand
     remaining = unproposed_codes(tb, decisions)
     if args.agent and remaining:
         decisions += _agent_decisions(tb, remaining, ctx, out)
-    decisions = triage_all(tb, decisions, ctx.rules)
+    return triage_all(tb, decisions, ctx.rules)
+
+
+def _prior_year(
+    args: argparse.Namespace, tb: TrialBalance, ctx: RunContext, out: TextIO
+) -> PriorYear | None:
+    release = ctx.releases.latest_before(args.client, tb.period_end)
+    if release is None:
+        print(
+            "No signed prior period for this client: the year-over-year gate is skipped.", file=out
+        )
+        return None
+    print(
+        f"Prior period: {release.statements.period_end}, signed by {release.signoff.signed_by} "
+        f"on {release.signoff.signed_at.date().isoformat()}.",
+        file=out,
+    )
+    return PriorYear(release.statements)
+
+
+def _run(args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: TextIO) -> int:
+    tb = result.trial_balance
+    decisions = _propose(args, tb, args.approved_by, ctx, out)
     _report_mappings(decisions, tb, out)
-    released = try_release(tb, decisions, ctx.taxonomy)
+    released = try_release(tb, decisions, ctx.taxonomy, _prior_year(args, tb, ctx, out))
     _report_release(released, out)
     if released.statements is None:
         return EXIT_BLOCKED
     if args.export is not None:
         notes = [(n.row, n.message) for n in result.notes]
-        export_excel(released.statements, ctx.taxonomy, decisions, args.export, notes)
+        export_excel(released.statements, ctx.taxonomy, decisions, args.export, notes=notes)
+        print(f"Exported DRAFT {args.export}", file=out)
+    print("Not signed off: run `auditor-ai review` to review, sign and save.", file=out)
+    return EXIT_READY
+
+
+def _review(
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+    read: Callable[[str], str],
+) -> int:
+    tb = result.trial_balance
+    decisions = _propose(args, tb, args.reviewer, ctx, out)
+    session = ReviewSession(
+        tb=tb,
+        decisions=decisions,
+        taxonomy=ctx.taxonomy,
+        reviewer=args.reviewer,
+        client_id=args.client,
+        prior=_prior_year(args, tb, ctx, out),
+    )
+    screen = TerminalReview(session, read, out)
+    if not screen.review_mappings():
+        print("Review stopped; nothing was saved.", file=out)
+        return EXIT_BLOCKED
+    released = screen.acknowledge_moves(session.release())
+    screen.report_gates(released)
+    if released.statements is None:
+        print("Blocked: the statements cannot be signed off.", file=out)
+        return EXIT_BLOCKED
+    if not screen.confirm_sign_off():
+        print("Not signed off; nothing was saved.", file=out)
+        return EXIT_BLOCKED
+    now = datetime.now(UTC)
+    approval = Approval.model_validate({"by": args.reviewer, "at": now.isoformat()})
+    mappings = save_final_mappings(session.decisions, tb, args.client, ctx.taxonomy, approval)
+    signoff = session.sign_off(released, mappings, now)
+    mappings_path = ctx.store.save(mappings)
+    statements_path, signoff_path = ctx.releases.save(released.statements, signoff)
+    print(f"Signed off by {args.reviewer}; mapping version {mappings.version}.", file=out)
+    for path in (mappings_path, statements_path, signoff_path):
+        print(f"Saved {path}", file=out)
+    if args.export is not None:
+        notes = [(n.row, n.message) for n in result.notes]
+        export_excel(
+            released.statements,
+            ctx.taxonomy,
+            session.decisions,
+            args.export,
+            notes=notes,
+            signoff=signoff,
+        )
         print(f"Exported {args.export}", file=out)
-    if args.save:
-        approval = Approval.model_validate(
-            {"by": args.approved_by, "at": datetime.now(UTC).isoformat()}
-        )
-        path = ctx.store.save(
-            save_final_mappings(decisions, tb, args.client, ctx.taxonomy, approval)
-        )
-        print(f"Saved final mappings to {path}", file=out)
     return EXIT_READY
 
 
 def _context() -> RunContext:
     taxonomy = load_framework("ifrs_full")
-    return RunContext(taxonomy, ChartRules.load(taxonomy), MappingStore.from_settings())
+    return RunContext(
+        taxonomy,
+        ChartRules.load(taxonomy),
+        MappingStore.from_settings(),
+        ReleaseStore.from_settings(),
+    )
 
 
 def main(
-    argv: Sequence[str] | None = None, out: TextIO = sys.stdout, err: TextIO = sys.stderr
+    argv: Sequence[str] | None = None,
+    out: TextIO = sys.stdout,
+    err: TextIO = sys.stderr,
+    read: Callable[[str], str] = input,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -327,6 +415,8 @@ def main(
     if args.command == "ingest":
         return EXIT_READY
     try:
+        if args.command == "review":
+            return _review(args, result, _context(), out, read)
         return _run(args, result, _context(), out)
     except (UsageError, SavedMappingsError, TaxonomyError) as exc:
         print(f"error: {exc}", file=err)
