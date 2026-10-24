@@ -247,7 +247,8 @@ def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[
 
 def _agent_decisions(
     tb: TrialBalance, codes: Sequence[str], ctx: RunContext, out: TextIO
-) -> list[MappingDecision]:
+) -> tuple[list[MappingDecision], dict[str, str]]:
+    """The agent's proposals, and its reason for each account it abstained on."""
     from auditor_ai.mapping.anthropic_client import AnthropicClient  # noqa: PLC0415 (loads the SDK)
 
     try:
@@ -256,7 +257,8 @@ def _agent_decisions(
         raise UsageError(f"the agent cannot run: {exc}") from exc
     result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(tb, codes)
     print(
-        f"Agent: {len(result.decisions)} proposal(s) in {result.requests} request(s), "
+        f"Agent: {len(result.decisions)} proposal(s), {len(result.abstained)} abstention(s), "
+        f"in {result.requests} request(s), "
         f"{result.usage.input_tokens} input and {result.usage.output_tokens} output tokens.",
         file=out,
     )
@@ -265,13 +267,17 @@ def _agent_decisions(
             f"  failed batch: {failure.kind.value} ({failure.accounts} account(s) left unmapped)",
             file=out,
         )
-    return list(result.decisions)
+    return list(result.decisions), {a.code: a.reason for a in result.abstained}
 
 
 def _propose(
     args: argparse.Namespace, tb: TrialBalance, approver: str | None, ctx: RunContext, out: TextIO
-) -> list[MappingDecision]:
-    """Saved mappings, then the hand-written file, then the agent; triaged."""
+) -> tuple[list[MappingDecision], dict[str, str]]:
+    """Saved mappings, then the hand-written file, then the agent; triaged.
+
+    Also returns the agent's reason for each account it abstained on, so the review
+    screen can show it. An abstained account has no decision and stays unmapped.
+    """
     decisions: list[MappingDecision] = []
     saved = ctx.store.load_latest(args.client)
     if saved is None:
@@ -292,9 +298,11 @@ def _propose(
         covered = {d.account.code for d in hand}
         decisions = [d for d in decisions if d.account.code not in covered] + hand
     remaining = unproposed_codes(tb, decisions)
+    abstained: dict[str, str] = {}
     if args.agent and remaining:
-        decisions += _agent_decisions(tb, remaining, ctx, out)
-    return triage_all(tb, decisions, ctx.rules)
+        proposed, abstained = _agent_decisions(tb, remaining, ctx, out)
+        decisions += proposed
+    return triage_all(tb, decisions, ctx.rules), abstained
 
 
 def _prior_year(
@@ -316,7 +324,7 @@ def _prior_year(
 
 def _run(args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: TextIO) -> int:
     tb = result.trial_balance
-    decisions = _propose(args, tb, args.approved_by, ctx, out)
+    decisions, _ = _propose(args, tb, args.approved_by, ctx, out)
     _report_mappings(decisions, tb, out)
     released = try_release(tb, decisions, ctx.taxonomy, _prior_year(args, tb, ctx, out))
     _report_release(released, out)
@@ -338,7 +346,7 @@ def _review(
     read: Callable[[str], str],
 ) -> int:
     tb = result.trial_balance
-    decisions = _propose(args, tb, args.reviewer, ctx, out)
+    decisions, abstained = _propose(args, tb, args.reviewer, ctx, out)
     session = ReviewSession(
         tb=tb,
         decisions=decisions,
@@ -346,6 +354,7 @@ def _review(
         reviewer=args.reviewer,
         client_id=args.client,
         prior=_prior_year(args, tb, ctx, out),
+        abstained=abstained,
     )
     screen = TerminalReview(session, read, out)
     if not screen.review_mappings():

@@ -95,6 +95,7 @@ class OracleClient:
         mappings = [
             {
                 "code": a["code"],
+                "abstain": False,
                 "line_id": self.truth[a["code"]],
                 "confidence": 1.0,
                 "rationale": "ground truth",

@@ -33,6 +33,7 @@ from auditor_ai.evals.clients import OpenAICompatibleClient, OracleClient, Timed
 from auditor_ai.evals.metrics import FixtureScore, Totals, rare_lines, score_fixture, totals
 from auditor_ai.ingest import load_trial_balance
 from auditor_ai.mapping import (
+    PROMPT_VERSION,
     AgentProposer,
     ChartRules,
     LLMClient,
@@ -79,6 +80,8 @@ class EvalReport:
     git_commit: str | None
     taxonomy: str
     prompt_sha256: str
+    prompt_version: str
+    """``PROMPT_VERSION`` of the agent that produced the run; the hash identifies the text."""
     dataset_sha256: str
     fixtures: tuple[FixtureRun, ...]
     totals: Totals
@@ -206,6 +209,7 @@ def run_evals(
         git_commit=git_commit(),
         taxonomy=f"{taxonomy.framework} {taxonomy.version}",
         prompt_sha256=hashlib.sha256(system_prompt(taxonomy, rules).encode("utf-8")).hexdigest(),
+        prompt_version=PROMPT_VERSION,
         dataset_sha256=dataset_hash(paths),
         fixtures=tuple(runs),
         totals=totals([r.score for r in runs]),

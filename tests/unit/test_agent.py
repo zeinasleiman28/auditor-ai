@@ -14,6 +14,7 @@ from auditor_ai.config import Settings
 from auditor_ai.domain import MappingSource, MappingStatus, TrialBalance, TrialBalanceRow
 from auditor_ai.mapping import (
     FIRST_SIGHT_FLAG,
+    AgentAbstention,
     AgentFailure,
     AgentProposer,
     AgentResult,
@@ -29,7 +30,8 @@ from auditor_ai.mapping import (
     triage,
     user_message,
 )
-from auditor_ai.statements import triage_all
+from auditor_ai.mapping.prompts import default_prompt
+from auditor_ai.statements import gate_mapping_coverage, gate_mappings_final, triage_all
 from auditor_ai.taxonomy import Taxonomy, load_framework
 
 D = Decimal
@@ -62,7 +64,7 @@ class FakeClient:
 def answer(mappings: dict[str, tuple[str, float, str]]) -> dict[str, Any]:
     return {
         "mappings": [
-            {"code": code, "line_id": line, "confidence": conf, "rationale": why}
+            {"code": code, "abstain": False, "line_id": line, "confidence": conf, "rationale": why}
             for code, (line, conf, why) in mappings.items()
         ]
     }
@@ -195,10 +197,105 @@ def test_schema_restricts_codes_and_lines_to_the_batch_and_the_taxonomy() -> Non
     schema = response_schema(["512", "701"], LEAVES)
     item = schema["properties"]["mappings"]["items"]
     assert item["properties"]["code"]["enum"] == ["512", "701"]
-    assert item["properties"]["line_id"]["enum"] == LEAVES
+    assert item["properties"]["line_id"]["enum"] == [*LEAVES, None]
+    assert item["properties"]["line_id"]["type"] == ["string", "null"]
     assert item["additionalProperties"] is False
     assert schema["additionalProperties"] is False
-    assert set(item["required"]) == {"code", "line_id", "confidence", "rationale"}
+    assert set(item["required"]) == {"code", "rationale", "abstain", "line_id", "confidence"}
+
+
+def test_the_model_writes_its_rationale_before_abstaining_choosing_and_scoring() -> None:
+    item = response_schema(["512"], LEAVES)["properties"]["mappings"]["items"]
+    assert list(item["properties"]) == ["code", "rationale", "abstain", "line_id", "confidence"]
+
+
+def mixed(entries: dict[str, tuple[str | None, float, str]]) -> str:
+    """An answer where a line of None is an abstention."""
+    return json.dumps(
+        {
+            "mappings": [
+                {
+                    "code": code,
+                    "rationale": why,
+                    "abstain": line is None,
+                    "line_id": line,
+                    "confidence": conf,
+                }
+                for code, (line, conf, why) in entries.items()
+            ]
+        }
+    )
+
+
+def test_an_abstention_gets_no_decision_and_is_reported_with_its_reason() -> None:
+    client = FakeClient(
+        [
+            mixed(
+                {
+                    "512": ("sofp.cash_and_cash_equivalents", 0.93, "A bank account."),
+                    "701": (None, 0.3, "The name  gives no\n information."),
+                }
+            )
+        ]
+    )
+    trial_balance = tb(row("512", debit="100"), row("701", credit="50"))
+    result = proposer(client).propose_accounts(trial_balance, ["512", "701"])
+    assert [d.account.code for d in result.decisions] == ["512"]
+    assert result.abstained == (
+        AgentAbstention(code="701", reason="The name gives no information."),
+    )
+    assert result.failures == ()
+
+
+def test_an_abstained_account_never_reaches_the_gates_as_final() -> None:
+    client = FakeClient(
+        [
+            mixed(
+                {
+                    "512": ("sofp.cash_and_cash_equivalents", 0.99, "Bank."),
+                    "701": (None, 0.3, "No information."),
+                }
+            )
+        ]
+    )
+    trial_balance = tb(row("512", debit="100"), row("701", credit="100"))
+    result = proposer(client).propose_accounts(trial_balance, ["512", "701"])
+    triaged = triage_all(trial_balance, result.decisions, RULES, POLICY)
+    assert gate_mapping_coverage(trial_balance, triaged).details == ("unmapped account: 701",)
+    assert all("701" not in detail for detail in gate_mappings_final(triaged).details)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"abstain": True, "line_id": "sofp.inventories"},
+        {"abstain": False, "line_id": None},
+    ],
+    ids=["abstain-with-a-line", "null-line-without-abstain"],
+)
+def test_abstain_and_a_null_line_must_agree(answer: dict[str, Any]) -> None:
+    item = {"code": "512", "rationale": "x", "confidence": 0.5, **answer}
+    client = FakeClient([json.dumps({"mappings": [item]})])
+    result = proposer(client).propose_accounts(ONE, ["512"])
+    assert result.decisions == ()
+    assert result.abstained == ()
+    assert result.failures == (AgentFailure(kind=LLMErrorKind.SCHEMA, accounts=1),)
+
+
+def test_an_empty_abstention_reason_gets_a_placeholder() -> None:
+    client = FakeClient([mixed({"512": (None, 0.3, "   ")})])
+    result = proposer(client).propose_accounts(ONE, ["512"])
+    assert result.abstained == (AgentAbstention(code="512", reason="(no rationale given)"),)
+
+
+def test_system_prompt_carries_the_anchors_examples_and_the_abstention_rule() -> None:
+    text = system_prompt(IFRS, RULES)
+    spec = default_prompt(IFRS)
+    for anchor in spec.anchors:
+        assert anchor.meaning in text
+    for example in spec.examples:
+        assert example.account.name in text
+    assert "abstain true and line_id null" in text
 
 
 def test_request_schema_matches_the_batch() -> None:
@@ -297,12 +394,14 @@ def test_a_client_failure_leaves_its_batch_unproposed(kind: LLMErrorKind) -> Non
                     "mappings": [
                         {
                             "code": "512",
+                            "abstain": False,
                             "line_id": "sofp.cash_and_cash_equivalents",
                             "confidence": 0.9,
                             "rationale": "a",
                         },
                         {
                             "code": "512",
+                            "abstain": False,
                             "line_id": "sofp.inventories",
                             "confidence": 0.9,
                             "rationale": "b",

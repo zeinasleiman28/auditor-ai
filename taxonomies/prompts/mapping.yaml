@@ -1,0 +1,82 @@
+# =============================================================================
+# Prompt content for the mapping agent: confidence anchors and worked examples.
+# STATUS: DRAFT. Written by the developer, not reviewed by an accountant.
+#
+# This file is data (design principle 5). Every account name here is invented.
+# No name from data/synthetic/ or from any client may appear: a test checks it,
+# because an example copied from the evaluation set would measure memorisation.
+#
+# The version of this content is PROMPT_VERSION in auditor_ai/mapping/agent.py.
+# Any change to this file changes the prompt: bump PROMPT_VERSION in the same
+# commit. The loader checks every line id here against the taxonomy.
+# =============================================================================
+anchors:
+  - confidence: 0.9
+    meaning: >-
+      The name says what the line is, in French, Arabic or English, and the
+      balance side fits. A reviewer would agree without looking further.
+  - confidence: 0.6
+    meaning: >-
+      The class and the side fit and one line is clearly the most likely, but
+      the name is generic or another line is also plausible.
+  - confidence: 0.3
+    meaning: >-
+      A guess: two or more lines fit equally, or the name gives no information
+      about the transaction. Abstain instead of guessing at this level.
+
+examples:
+  - account:
+      code: "5121"
+      name: "Caisse succursale Nord"
+      balance_side: debit
+      currency: LBP
+    answer:
+      code: "5121"
+      rationale: >-
+        Caisse is petty cash held at a branch, so it is a cash balance on a
+        class 5 account.
+      abstain: false
+      line_id: sofp.cash_and_cash_equivalents
+      confidence: 0.9
+
+  - account:
+      code: "4110"
+      name: "سلف للموظفين"
+      balance_side: debit
+      currency: USD
+    answer:
+      code: "4110"
+      rationale: >-
+        Advances to staff (the name says salary advances) are usually other
+        current assets; a reviewer should confirm the line.
+      abstain: false
+      line_id: sofp.other_current_nonfinancial_assets
+      confidence: 0.6
+
+  - account:
+      code: "6125"
+      name: "Loyer entrepot Sin El Fil"
+      balance_side: debit
+      currency: LBP
+    answer:
+      code: "6125"
+      rationale: >-
+        Rent of a storage unit is a class 6 expense, but it is administrative
+        or cost of sales depending on the use; the reviewer should confirm.
+      abstain: false
+      line_id: pl.administrative_expense
+      confidence: 0.6
+
+  - account:
+      code: "4907"
+      name: "Operation a regulariser 7731"
+      balance_side: debit
+      currency: USD
+    answer:
+      code: "4907"
+      rationale: >-
+        The name gives no information about the transaction, so any line
+        would be a guess.
+      abstain: true
+      line_id: null
+      confidence: 0.3

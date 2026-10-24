@@ -35,6 +35,7 @@ from auditor_ai.evals.runner import (
 )
 from auditor_ai.mapping import (
     FIRST_SIGHT_FLAG,
+    PROMPT_VERSION,
     LLMError,
     LLMErrorKind,
     LLMReply,
@@ -177,6 +178,7 @@ def test_oracle_answers_from_truth() -> None:
         "mappings": [
             {
                 "code": "512",
+                "abstain": False,
                 "line_id": "sofp.cash_and_cash_equivalents",
                 "confidence": 1.0,
                 "rationale": "ground truth",
@@ -308,6 +310,10 @@ def test_oracle_scores_perfectly_on_the_synthetic_set() -> None:
     assert report.total_cost_usd == 0.0
     assert report.taxonomy.startswith("ifrs_full ")
     assert len(report.prompt_sha256) == 64
+    assert report.prompt_version == PROMPT_VERSION == "2"
+    written = report.to_dict()
+    assert written["prompt_version"] == "2"
+    assert written["prompt_sha256"] == report.prompt_sha256
     assert len(report.dataset_sha256) == 64
     names = {f.score.name for f in report.fixtures}
     assert "tb_small_usd" in names
@@ -329,6 +335,7 @@ def test_a_wrong_model_is_scored_and_detected() -> None:
             mappings = [
                 {
                     "code": a["code"],
+                    "abstain": False,
                     "line_id": "sofp.cash_and_cash_equivalents",
                     "confidence": 0.99,
                     "rationale": "cash",
@@ -422,6 +429,7 @@ def test_undetected_errors_set_the_exit_code(
             mappings = [
                 {
                     "code": a["code"],
+                    "abstain": False,
                     "line_id": "sofp.cash_and_cash_equivalents",
                     "confidence": 0.99,
                     "rationale": "c",
@@ -487,7 +495,13 @@ def test_command_runs_the_cloud_adapter_when_enabled(
         def complete(self, request: LLMRequest) -> LLMReply:
             accounts = json.loads(request.user)["accounts"]
             mappings = [
-                {"code": a["code"], "line_id": "pl.revenue", "confidence": 0.8, "rationale": "r"}
+                {
+                    "code": a["code"],
+                    "abstain": False,
+                    "line_id": "pl.revenue",
+                    "confidence": 0.8,
+                    "rationale": "r",
+                }
                 for a in accounts
             ]
             return LLMReply(json.dumps({"mappings": mappings}), self.model, LLMUsage(100, 10, 0, 0))

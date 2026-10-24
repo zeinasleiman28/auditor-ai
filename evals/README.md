@@ -15,7 +15,7 @@ uv run auditor-ai-eval --client local --base-url http://localhost:11434/v1 --mod
 Each run prints a summary and writes a JSON report to `evals/results/`
 (gitignored). The report holds metrics, counts, tokens, cost and latency per
 fixture and in total, and what reproduces it: the git commit, the taxonomy
-version, the model, a SHA-256 of the system prompt and a SHA-256 of the truth
+version, the model, the prompt version (`PROMPT_VERSION`), a SHA-256 of the system prompt and a SHA-256 of the truth
 files. It never holds account names or amounts, so a report on private data
 is safe to keep. The exit code is 1 when any error went undetected.
 
