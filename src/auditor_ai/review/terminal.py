@@ -50,6 +50,8 @@ class TerminalReview:
         )
         d = item.decision
         if d is None:
+            if item.reason is not None:
+                self.say(f"  the model abstained: {item.reason}")
             self.say("  no proposal: this account must be mapped by hand")
             return
         self.say(

@@ -49,6 +49,7 @@ class TruthModel:
         mappings = [
             {
                 "code": a["code"],
+                "abstain": False,
                 "line_id": self.truth[a["code"]],
                 "confidence": 0.9,
                 "rationale": f"name says: {a['name']}",

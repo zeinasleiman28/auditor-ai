@@ -28,6 +28,8 @@ Implemented:
 
 from auditor_ai.mapping.agent import (
     FIRST_SIGHT_FLAG,
+    PROMPT_VERSION,
+    AgentAbstention,
     AgentFailure,
     AgentProposer,
     AgentResult,
@@ -59,7 +61,9 @@ from auditor_ai.mapping.triage import RULE_PREFIX, TriagePolicy, review_flags, t
 
 __all__ = [
     "FIRST_SIGHT_FLAG",
+    "PROMPT_VERSION",
     "RULE_PREFIX",
+    "AgentAbstention",
     "AgentFailure",
     "AgentProposer",
     "AgentResult",

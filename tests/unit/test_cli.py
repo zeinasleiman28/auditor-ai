@@ -376,6 +376,7 @@ def test_agent_runs_when_enabled(private_dir: Path, monkeypatch: pytest.MonkeyPa
             mappings = [
                 {
                     "code": a["code"],
+                    "abstain": False,
                     "line_id": "pl.revenue",
                     "confidence": 0.5,
                     "rationale": "guess",
@@ -393,7 +394,10 @@ def test_agent_runs_when_enabled(private_dir: Path, monkeypatch: pytest.MonkeyPa
         "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
     )
     assert code == EXIT_BLOCKED, err
-    assert "Agent: 19 proposal(s) in 1 request(s), 7 input and 3 output tokens." in out
+    assert (
+        "Agent: 19 proposal(s), 0 abstention(s), in 1 request(s), 7 input and 3 output tokens."
+        in out
+    )
     assert "needs_review  agent" in out
     assert "first sight" in out
 
@@ -440,6 +444,6 @@ def test_agent_failures_are_reported_per_batch(
         "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
     )
     assert code == EXIT_BLOCKED
-    assert "Agent: 0 proposal(s) in 1 request(s)" in out
+    assert "Agent: 0 proposal(s), 0 abstention(s), in 1 request(s)" in out
     assert "failed batch: timeout (19 account(s) left unmapped)" in out
     assert "FAIL  mapping_coverage" in out

@@ -24,3 +24,32 @@ decision before the step that depends on them is built. The domain questions
   export layout is known. The fixture `tb_xlsx_numeric_codes` exercises the
   float path; the integer path is covered by
   `tests/unit/test_ingest_loader.py::test_excel_numeric_codes_and_float_amounts`.
+
+## The live API must accept a null line_id (increment 3 check)
+
+- **Issue.** The mapping schema now lets `line_id` be null, to express an
+  abstention: the type is `["string", "null"]` and the enum includes null. The
+  test stubs accept any shape, so no test shows that the Anthropic API accepts
+  this schema.
+- **Why it matters.** If the API rejects it, every batch fails at the first live
+  call, and the eval would measure nothing.
+- **Decision.** The first live run in increment 3 sends a synthetic batch and
+  checks the answer before any eval runs. If the API rejects the schema, the
+  schema changes first, and no eval runs until it passes.
+
+## Abstentions must count as review load (increment 3)
+
+- **Issue.** The eval counts an abstained account as unproposed. The review rate
+  counts only decisions, so abstentions are missing from review load and it is
+  understated.
+- **Why it matters.** Blanket abstention would look like a cheap win, and the
+  poster would overstate how little the accountant must review.
+- **Decision.** Increment 3 reports abstentions separately and counts them in
+  review load for every method, including the baselines.
+
+## Suite runtime against the 5 second target
+
+- **Issue.** The local suite takes 25 to 50 seconds. CLAUDE.md sets a target of
+  about 5 seconds, measured without coverage.
+- **Decision.** Deferred until after the poster. The fix is to lower the `dev`
+  Hypothesis counts or speed up the slow tests, not to skip them.

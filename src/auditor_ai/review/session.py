@@ -40,6 +40,8 @@ class ReviewItem:
     currencies: str
     decision: MappingDecision | None
     """The proposal under review, or None when nothing proposed this account."""
+    reason: str | None = None
+    """Why the model declined to map this account, when it abstained (data, from the model)."""
 
 
 @dataclass
@@ -51,6 +53,8 @@ class ReviewSession:
     client_id: str
     prior: PriorYear | None = None
     acknowledged: set[str] = field(default_factory=set)
+    abstained: dict[str, str] = field(default_factory=dict)
+    """The model's reason for each account it abstained on, by code. Shown with the item."""
 
     def __post_init__(self) -> None:
         self._leaves = {
@@ -86,6 +90,7 @@ class ReviewSession:
                     balance_side=balance_side(sides).value,
                     currencies="/".join(sorted(currencies[code])),
                     decision=decision,
+                    reason=self.abstained.get(code),
                 )
             )
         return items
