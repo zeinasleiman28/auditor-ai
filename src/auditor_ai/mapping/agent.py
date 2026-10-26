@@ -57,16 +57,37 @@ from auditor_ai.taxonomy import Taxonomy
 
 FIRST_SIGHT_FLAG = "first sight: no saved mapping for this account"
 RATIONALE_MAX = 300
-PROMPT_VERSION = "2"
+PROMPT_VERSION = "3"
 """Version of the prompt: the schema, the rules in ``system_prompt`` and the content of
 ``taxonomies/prompts/mapping.yaml``. Bump it in any commit that changes one of them;
-every eval report records it next to the prompt's hash."""
+every eval report records it next to the prompt's hash.
+
+History: 1 forced a line for every account; 2 added abstention, rationale first, anchors
+and worked examples; 3 restricted the schema to the keywords the structured-outputs API
+documents (``anyOf`` for the nullable line, no ``maxLength``/``minimum``/``maximum``)."""
 _WHITESPACE = re.compile(r"\s+")
 
 
 def _one_line(text: str) -> str:
     """A rationale or reason as one line of text; an empty one gets a placeholder."""
     return _WHITESPACE.sub(" ", text).strip() or "(no rationale given)"
+
+
+def _field_errors(exc: ValidationError) -> str:
+    """Which fields failed and how, as ``field (kind)``; never the values the model sent.
+
+    An error the model raised on the whole mapping (the abstention and the line must
+    agree) has no field in its location and is named ``mapping`` with its own message.
+    """
+    found: set[str] = set()
+    for error in exc.errors():
+        loc = error["loc"]
+        field = loc[-1] if loc and isinstance(loc[-1], str) else "mapping"
+        kind = error["type"]
+        if kind == "value_error":
+            kind = f"value_error: {(error.get('ctx') or {}).get('error', '')}"
+        found.add(f"{field} ({kind})")
+    return ", ".join(sorted(found))
 
 
 # --- What the model may answer ---------------------------------------------------------
@@ -104,6 +125,12 @@ def response_schema(codes: Sequence[str], leaf_ids: Sequence[str]) -> dict[str, 
     The property order is the order the model writes in: the rationale comes before
     the abstention, the line and the confidence, so the number is chosen last.
     ``line_id`` is null exactly when the model abstains.
+
+    Only keywords the structured-outputs API documents as supported appear here
+    (types, ``enum``, ``anyOf``, ``required``, ``additionalProperties: false``). The
+    rationale length and the confidence range are not expressible in that subset; they
+    are enforced by ``AgentMapping`` when the answer is read, and a violation fails the
+    batch as a ``SCHEMA`` error.
     """
     return {
         "type": "object",
@@ -114,10 +141,12 @@ def response_schema(codes: Sequence[str], leaf_ids: Sequence[str]) -> dict[str, 
                     "type": "object",
                     "properties": {
                         "code": {"type": "string", "enum": list(codes)},
-                        "rationale": {"type": "string", "maxLength": RATIONALE_MAX},
+                        "rationale": {"type": "string"},
                         "abstain": {"type": "boolean"},
-                        "line_id": {"type": ["string", "null"], "enum": [*leaf_ids, None]},
-                        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                        "line_id": {
+                            "anyOf": [{"type": "string", "enum": list(leaf_ids)}, {"type": "null"}]
+                        },
+                        "confidence": {"type": "number"},
                     },
                     "required": ["code", "rationale", "abstain", "line_id", "confidence"],
                     "additionalProperties": False,
@@ -204,10 +233,12 @@ def user_message(accounts: Sequence[Mapping[str, str]]) -> str:
 
 @dataclass(frozen=True)
 class AgentFailure:
-    """One batch that produced no proposals. Kind and count only; safe to log."""
+    """One batch that produced no proposals. Kind, count and a detail that names at most
+    fields and error kinds, never the model's text or an account; safe to log."""
 
     kind: LLMErrorKind
     accounts: int
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -290,7 +321,7 @@ class AgentProposer:
                 decisions += proposed
                 abstained += declined
             except LLMError as exc:
-                failures.append(AgentFailure(kind=exc.kind, accounts=len(batch)))
+                failures.append(AgentFailure(kind=exc.kind, accounts=len(batch), detail=exc.detail))
         return AgentResult(tuple(decisions), tuple(failures), usage, requests, tuple(abstained))
 
     def _leaf_ids(self) -> set[str]:
@@ -330,7 +361,7 @@ class AgentProposer:
         try:
             reply = AgentReply.model_validate(data)
         except ValidationError as exc:
-            raise LLMError(LLMErrorKind.SCHEMA, f"{exc.error_count()} field error(s)") from exc
+            raise LLMError(LLMErrorKind.SCHEMA, f"field error(s): {_field_errors(exc)}") from exc
         expected = [a["code"] for a in batch]
         answered = [m.code for m in reply.mappings]
         if sorted(answered) != sorted(expected):

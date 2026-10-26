@@ -197,8 +197,7 @@ def test_schema_restricts_codes_and_lines_to_the_batch_and_the_taxonomy() -> Non
     schema = response_schema(["512", "701"], LEAVES)
     item = schema["properties"]["mappings"]["items"]
     assert item["properties"]["code"]["enum"] == ["512", "701"]
-    assert item["properties"]["line_id"]["enum"] == [*LEAVES, None]
-    assert item["properties"]["line_id"]["type"] == ["string", "null"]
+    assert item["properties"]["line_id"]["anyOf"][0]["enum"] == LEAVES
     assert item["additionalProperties"] is False
     assert schema["additionalProperties"] is False
     assert set(item["required"]) == {"code", "rationale", "abstain", "line_id", "confidence"}
@@ -207,6 +206,15 @@ def test_schema_restricts_codes_and_lines_to_the_batch_and_the_taxonomy() -> Non
 def test_the_model_writes_its_rationale_before_abstaining_choosing_and_scoring() -> None:
     item = response_schema(["512"], LEAVES)["properties"]["mappings"]["items"]
     assert list(item["properties"]) == ["code", "rationale", "abstain", "line_id", "confidence"]
+
+
+# The keyword allowlist itself is checked on the schema as the adapter and the local
+# client post it: tests/unit/test_anthropic_client.py and tests/unit/test_evals.py.
+def test_line_id_admits_a_leaf_or_null_through_anyof() -> None:
+    line_id = response_schema(["512"], LEAVES)["properties"]["mappings"]["items"]["properties"][
+        "line_id"
+    ]
+    assert line_id == {"anyOf": [{"type": "string", "enum": LEAVES}, {"type": "null"}]}
 
 
 def mixed(entries: dict[str, tuple[str | None, float, str]]) -> str:
@@ -279,7 +287,14 @@ def test_abstain_and_a_null_line_must_agree(answer: dict[str, Any]) -> None:
     result = proposer(client).propose_accounts(ONE, ["512"])
     assert result.decisions == ()
     assert result.abstained == ()
-    assert result.failures == (AgentFailure(kind=LLMErrorKind.SCHEMA, accounts=1),)
+    assert result.failures == (
+        AgentFailure(
+            kind=LLMErrorKind.SCHEMA,
+            accounts=1,
+            detail="field error(s): mapping (value_error: abstain must be true exactly when "
+            "line_id is null)",
+        ),
+    )
 
 
 def test_an_empty_abstention_reason_gets_a_placeholder() -> None:
@@ -380,8 +395,15 @@ def test_a_client_failure_leaves_its_batch_unproposed(kind: LLMErrorKind) -> Non
     ("text", "kind", "detail"),
     [
         ("not json {", LLMErrorKind.INVALID_JSON, "answer is not JSON"),
-        ('{"mappings": [{"code": "512"}]}', LLMErrorKind.SCHEMA, "field error"),
-        ('{"mappings": [], "extra": 1}', LLMErrorKind.SCHEMA, "field error"),
+        (
+            '{"mappings": [{"code": "512"}]}',
+            LLMErrorKind.SCHEMA,
+            (
+                "field error(s): abstain (missing), confidence (missing), line_id (missing), "
+                "rationale (missing)"
+            ),
+        ),
+        ('{"mappings": [], "extra": 1}', LLMErrorKind.SCHEMA, "extra (extra_forbidden)"),
         ('{"mappings": []}', LLMErrorKind.SCHEMA, "covers 0 of 1 accounts (0 mappings)"),
         (
             json.dumps(answer({"999": ("sofp.cash_and_cash_equivalents", 0.9, "x")})),
@@ -425,12 +447,12 @@ def test_a_client_failure_leaves_its_batch_unproposed(kind: LLMErrorKind) -> Non
         (
             json.dumps(answer({"512": ("sofp.cash_and_cash_equivalents", 1.5, "too sure")})),
             LLMErrorKind.SCHEMA,
-            "field error",
+            "field error(s): confidence (less_than_equal)",
         ),
         (
             json.dumps(answer({"512": ("sofp.cash_and_cash_equivalents", 0.9, "x" * 301)})),
             LLMErrorKind.SCHEMA,
-            "field error",
+            "field error(s): rationale (string_too_long)",
         ),
         (
             json.dumps(answer({"512": ("sofp.cash_and_cash_equivalents", 0.9, "bad \x07 bell")})),
@@ -445,7 +467,9 @@ def test_a_bad_answer_fails_its_batch_with_a_reason(
     client = FakeClient([text])
     result = proposer(client).propose_accounts(ONE, ["512"])
     assert result.decisions == ()
-    assert result.failures == (AgentFailure(kind=kind, accounts=1),)
+    (failure,) = result.failures
+    assert (failure.kind, failure.accounts) == (kind, 1)
+    assert detail in failure.detail  # the detail names fields and kinds, never values
     assert client.requests  # the failure happened after the request, in parsing
 
 

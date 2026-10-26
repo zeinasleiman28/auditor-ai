@@ -25,17 +25,25 @@ decision before the step that depends on them is built. The domain questions
   float path; the integer path is covered by
   `tests/unit/test_ingest_loader.py::test_excel_numeric_codes_and_float_amounts`.
 
-## The live API must accept a null line_id (increment 3 check)
+## The live API must accept the mapping schema (increment 3 check)
 
-- **Issue.** The mapping schema now lets `line_id` be null, to express an
-  abstention: the type is `["string", "null"]` and the enum includes null. The
-  test stubs accept any shape, so no test shows that the Anthropic API accepts
-  this schema.
+- **Issue.** The mapping schema lets `line_id` be null, to express an
+  abstention. The test stubs accept any shape, so no test shows that the
+  Anthropic API accepts the schema; the SDK posts it verbatim on the
+  `messages.create` path the adapter uses.
 - **Why it matters.** If the API rejects it, every batch fails at the first live
   call, and the eval would measure nothing.
-- **Decision.** The first live run in increment 3 sends a synthetic batch and
-  checks the answer before any eval runs. If the API rejects the schema, the
-  schema changes first, and no eval runs until it passes.
+- **Done so far (prompt version 3).** The schema uses only the keywords the
+  structured-outputs API documents as supported: the nullable line is
+  `anyOf: [{type: string, enum: <leaves>}, {type: null}]`, and the rationale
+  length and confidence range, which that subset cannot express, moved to the
+  reader (`AgentMapping`). A test walks the schema exactly as the adapter and
+  the local client post it and fails on any other keyword, on a list-valued
+  `type`, on an object without `additionalProperties: false`, or on a
+  `required` list that does not name every property.
+- **Decision.** The first live run in increment 3 still sends a synthetic batch
+  and checks the answer before any eval runs. If the API rejects the schema,
+  the schema changes first, and no eval runs until it passes.
 
 ## Abstentions must count as review load (increment 3)
 

@@ -9,8 +9,9 @@ import pytest
 from anthropic.types import Message
 
 from auditor_ai.config import Settings
-from auditor_ai.mapping import LLMError, LLMErrorKind, LLMRequest, LLMUsage
+from auditor_ai.mapping import LLMError, LLMErrorKind, LLMRequest, LLMUsage, response_schema
 from auditor_ai.mapping.anthropic_client import AnthropicClient
+from auditor_ai.taxonomy import load_framework
 
 REQUEST = LLMRequest(
     system="You map accounts.",
@@ -200,3 +201,17 @@ def test_adapter_builds_from_settings_when_enabled() -> None:
     assert adapter.sdk.max_retries == 1
     assert adapter.sdk.timeout == 12.5
     assert "sk-test-not-a-real-key" not in repr(adapter)
+
+
+def test_posted_schema_uses_only_what_the_api_supports(api_schema_check: Any) -> None:
+    """Checked on the schema as the adapter posts it, after any wrapping, not on the constant."""
+    leaves = sorted(
+        i for i, line in load_framework("ifrs_full").lines_by_id().items() if line.sign is not None
+    )
+    request = LLMRequest(system="s", user="{}", schema=response_schema(["512", "701"], leaves))
+    adapter, messages = client(message())
+    adapter.complete(request)
+    (call,) = messages.calls
+    posted = call["output_config"]["format"]["schema"]
+    assert posted == request.schema  # posted verbatim: nothing is stripped on this path
+    api_schema_check(posted)

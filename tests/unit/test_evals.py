@@ -41,8 +41,10 @@ from auditor_ai.mapping import (
     LLMReply,
     LLMRequest,
     LLMUsage,
+    response_schema,
 )
 from auditor_ai.mapping import anthropic_client as adapter_module
+from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
 REQUEST = LLMRequest(
@@ -310,9 +312,9 @@ def test_oracle_scores_perfectly_on_the_synthetic_set() -> None:
     assert report.total_cost_usd == 0.0
     assert report.taxonomy.startswith("ifrs_full ")
     assert len(report.prompt_sha256) == 64
-    assert report.prompt_version == PROMPT_VERSION == "2"
+    assert report.prompt_version == PROMPT_VERSION
     written = report.to_dict()
-    assert written["prompt_version"] == "2"
+    assert written["prompt_version"] == PROMPT_VERSION
     assert written["prompt_sha256"] == report.prompt_sha256
     assert len(report.dataset_sha256) == 64
     names = {f.score.name for f in report.fixtures}
@@ -522,3 +524,21 @@ def test_command_runs_the_cloud_adapter_when_enabled(
 def test_the_real_opener_cannot_open_file_urls() -> None:
     with pytest.raises(urllib.error.URLError, match="unknown url type"):
         clients_module._HTTP_ONLY.open("file:///etc/hosts", timeout=1)
+
+
+def test_local_client_posts_a_schema_the_api_supports(
+    monkeypatch: pytest.MonkeyPatch, api_schema_check: Any
+) -> None:
+    """Checked on the body as posted, inside the OpenAI strict-mode wrapper."""
+    leaves = sorted(
+        i for i, line in load_framework("ifrs_full").lines_by_id().items() if line.sign is not None
+    )
+    request = LLMRequest("s", "{}", response_schema(["512", "701"], leaves))
+    body = {"choices": [{"message": {"content": '{"mappings": []}'}, "finish_reason": "stop"}]}
+    client, calls = local_client(monkeypatch, body)
+    client.complete(request)
+    ((http, _),) = calls
+    wrapper = json.loads(http.data.decode("utf-8"))["response_format"]["json_schema"]
+    assert wrapper["strict"] is True
+    assert wrapper["schema"] == request.schema  # posted verbatim
+    api_schema_check(wrapper["schema"])

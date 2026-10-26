@@ -263,8 +263,10 @@ def _agent_decisions(
         file=out,
     )
     for failure in result.failures:
+        detail = f": {failure.detail}" if failure.detail else ""
         print(
-            f"  failed batch: {failure.kind.value} ({failure.accounts} account(s) left unmapped)",
+            f"  failed batch: {failure.kind.value} ({failure.accounts} account(s) left unmapped)"
+            f"{detail}",
             file=out,
         )
     return list(result.decisions), {a.code: a.reason for a in result.abstained}

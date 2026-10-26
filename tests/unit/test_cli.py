@@ -447,3 +447,30 @@ def test_agent_failures_are_reported_per_batch(
     assert "Agent: 0 proposal(s), 0 abstention(s), in 1 request(s)" in out
     assert "failed batch: timeout (19 account(s) left unmapped)" in out
     assert "FAIL  mapping_coverage" in out
+
+
+def test_a_schema_failure_names_the_field(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class NoAbstainAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {"code": a["code"], "line_id": "pl.revenue", "confidence": 0.5, "rationale": "r"}
+                for a in accounts
+            ]
+            return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: NoAbstainAdapter()),
+    )
+    code, out, _ = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED
+    assert (
+        "failed batch: schema (19 account(s) left unmapped): field error(s): abstain (missing)"
+        in out
+    )
