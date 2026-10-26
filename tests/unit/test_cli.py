@@ -474,3 +474,22 @@ def test_a_schema_failure_names_the_field(
         "failed batch: schema (19 account(s) left unmapped): field error(s): abstain (missing)"
         in out
     )
+
+
+def test_a_failed_batch_is_charged_at_the_worst_case_in_the_agent_line(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            raise LLMError(LLMErrorKind.TIMEOUT)
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: FailingAdapter()),
+    )
+    code, out, _ = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED
+    assert "8000 output tokens (1 request(s) charged at the worst case)" in out

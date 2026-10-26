@@ -146,12 +146,15 @@ class Harness:
     rules: ChartRules
     rare: frozenset[str]
     batch_size: int
+    max_output_tokens: int
 
 
 def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Harness) -> FixtureRun:
     tb = _ingest(truth, harness.directory)
     timed = Timed(client)
-    proposer = AgentProposer(timed, harness.taxonomy, harness.rules, harness.batch_size)
+    proposer = AgentProposer(
+        timed, harness.taxonomy, harness.rules, harness.batch_size, harness.max_output_tokens
+    )
     result = proposer.propose_accounts(tb, list(truth.mappings))
     triaged = triage_all(tb, result.decisions, harness.rules)
     score = score_fixture(truth.name, truth.mappings, truth.acceptable, triaged, harness.rare)
@@ -197,7 +200,12 @@ def run_evals(
         check_against_taxonomy(truth, taxonomy)
     chosen = evaluable(truths)
     harness = Harness(
-        folder, taxonomy, rules, rare_lines(t.mappings for t in chosen), s.llm_batch_size
+        folder,
+        taxonomy,
+        rules,
+        rare_lines(t.mappings for t in chosen),
+        s.llm_batch_size,
+        s.llm_max_output_tokens,
     )
     runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
     usage = sum((r.usage for r in runs), LLMUsage())
@@ -218,6 +226,7 @@ def run_evals(
         total_seconds=sum(r.seconds for r in runs),
         settings={
             "llm_batch_size": s.llm_batch_size,
+            "llm_max_output_tokens": s.llm_max_output_tokens,
             "auto_pass_confidence": s.auto_pass_confidence,
             "material_share": str(s.material_share),
         },
@@ -263,9 +272,16 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
     cost = "n/a" if report.total_cost_usd is None else f"${report.total_cost_usd:.4f}"
     print(
         f"  tokens {u.input_tokens} in / {u.output_tokens} out "
-        f"(cache read {u.cache_read_tokens}), cost {cost}, {report.total_seconds:.2f}s",
+        f"(thinking {u.thinking_tokens}, cache read {u.cache_read_tokens}), "
+        f"cost {cost}, {report.total_seconds:.2f}s",
         file=out,
     )
+    if u.estimated_requests:
+        print(
+            f"  {u.estimated_requests} request(s) returned nothing and are charged at the "
+            f"worst case (output limit plus an input estimate)",
+            file=out,
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:

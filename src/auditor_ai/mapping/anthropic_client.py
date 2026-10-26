@@ -92,22 +92,27 @@ class AnthropicClient:
 
 
 def _reply(message: anthropic.types.Message) -> LLMReply:
+    # Usage first: a refused, truncated or unreadable answer was still billed, and the
+    # error carries its usage so the agent records it before anything else is judged.
+    usage = _usage(message.usage)
     if message.stop_reason == "refusal":
         category = message.stop_details.category if message.stop_details else None
-        raise LLMError(LLMErrorKind.REFUSAL, f"category {category or 'unknown'}")
+        raise LLMError(LLMErrorKind.REFUSAL, f"category {category or 'unknown'}", usage)
     if message.stop_reason == "max_tokens":
-        raise LLMError(LLMErrorKind.TRUNCATED, "answer hit the output token limit")
+        raise LLMError(LLMErrorKind.TRUNCATED, "answer hit the output token limit", usage)
     text = next((block.text for block in message.content if block.type == "text"), None)
     if text is None:
-        raise LLMError(LLMErrorKind.INVALID_JSON, "answer has no text block")
-    usage = message.usage
-    return LLMReply(
-        text=text,
-        model=message.model,
-        usage=LLMUsage(
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_input_tokens or 0,
-            cache_write_tokens=usage.cache_creation_input_tokens or 0,
-        ),
+        raise LLMError(LLMErrorKind.INVALID_JSON, "answer has no text block", usage)
+    return LLMReply(text=text, model=message.model, usage=usage)
+
+
+def _usage(usage: anthropic.types.Usage) -> LLMUsage:
+    """Counts only. ``output_tokens`` is the billed total; the thinking share is a breakdown."""
+    details = usage.output_tokens_details
+    return LLMUsage(
+        input_tokens=usage.input_tokens,
+        output_tokens=usage.output_tokens,
+        cache_read_tokens=usage.cache_read_input_tokens or 0,
+        cache_write_tokens=usage.cache_creation_input_tokens or 0,
+        thinking_tokens=details.thinking_tokens if details is not None else 0,
     )

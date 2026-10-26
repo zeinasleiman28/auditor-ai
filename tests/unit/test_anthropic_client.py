@@ -215,3 +215,57 @@ def test_posted_schema_uses_only_what_the_api_supports(api_schema_check: Any) ->
     posted = call["output_config"]["format"]["schema"]
     assert posted == request.schema  # posted verbatim: nothing is stripped on this path
     api_schema_check(posted)
+
+
+# --- Usage survives a rejected answer; nothing is reported when nothing came back ----------
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (message(stop_reason="refusal", content=[]), LLMErrorKind.REFUSAL),
+        (message(stop_reason="max_tokens"), LLMErrorKind.TRUNCATED),
+        (message(content=[]), LLMErrorKind.INVALID_JSON),
+    ],
+    ids=["refusal", "truncated", "no-text-block"],
+)
+def test_a_rejected_answer_carries_its_real_usage(outcome: Message, kind: LLMErrorKind) -> None:
+    adapter, _ = client(outcome)
+    with pytest.raises(LLMError) as exc_info:
+        adapter.complete(REQUEST)
+    assert exc_info.value.kind == kind
+    assert exc_info.value.usage == LLMUsage(120, 30, 100, 0)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        anthropic.APITimeoutError(request=HTTP_REQUEST),
+        anthropic.APIConnectionError(request=HTTP_REQUEST),
+        status_error(anthropic.RateLimitError, 429),
+        status_error(anthropic.InternalServerError, 500),
+        status_error(anthropic.BadRequestError, 400),
+    ],
+    ids=["timeout", "connection", "rate-limit", "server-error", "client-error"],
+)
+def test_an_sdk_failure_reports_no_usage_so_the_agent_charges_the_worst_case(
+    outcome: Exception,
+) -> None:
+    adapter, _ = client(outcome)
+    with pytest.raises(LLMError) as exc_info:
+        adapter.complete(REQUEST)
+    assert exc_info.value.usage is None
+
+
+def test_thinking_tokens_are_kept_from_the_usage_breakdown() -> None:
+    usage = {
+        "input_tokens": 120,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 100,
+        "cache_creation_input_tokens": 0,
+        "output_tokens_details": {"thinking_tokens": 12},
+    }
+    adapter, _ = client(message(usage=usage))
+    assert adapter.complete(REQUEST).usage == LLMUsage(120, 30, 100, 0, thinking_tokens=12)
+    adapter, _ = client(message())  # no breakdown in the reply
+    assert adapter.complete(REQUEST).usage.thinking_tokens == 0

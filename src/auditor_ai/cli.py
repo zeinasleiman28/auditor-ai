@@ -256,10 +256,13 @@ def _agent_decisions(
     except LLMError as exc:
         raise UsageError(f"the agent cannot run: {exc}") from exc
     result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(tb, codes)
+    estimated = result.usage.estimated_requests
+    charged = f" ({estimated} request(s) charged at the worst case)" if estimated else ""
     print(
         f"Agent: {len(result.decisions)} proposal(s), {len(result.abstained)} abstention(s), "
         f"in {result.requests} request(s), "
-        f"{result.usage.input_tokens} input and {result.usage.output_tokens} output tokens.",
+        f"{result.usage.input_tokens} input and {result.usage.output_tokens} output tokens"
+        f"{charged}.",
         file=out,
     )
     for failure in result.failures:

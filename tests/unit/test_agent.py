@@ -114,7 +114,7 @@ def tb(*rows: TrialBalanceRow) -> TrialBalance:
 
 
 def proposer(client: FakeClient, batch_size: int = 40) -> AgentProposer:
-    return AgentProposer(client, IFRS, RULES, batch_size)
+    return AgentProposer(client, IFRS, RULES, batch_size, max_output_tokens=8000)
 
 
 ONE = tb(row("512", debit="100", name="Bank"))

@@ -12,6 +12,8 @@ affected accounts to the accountant and report what happened without ever
 carrying the request or the response text.
 """
 
+import json
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -39,11 +41,20 @@ class LLMErrorKind(StrEnum):
 
 
 class LLMError(Exception):
-    """A request that produced no usable answer. The message never holds prompt text."""
+    """A request that produced no usable answer. The message never holds prompt text.
 
-    def __init__(self, kind: LLMErrorKind, detail: str = "") -> None:
+    ``usage`` is what the provider reported for the request when an answer came back
+    and was then rejected (refused, truncated, unreadable); it is None when nothing came
+    back, and the agent then charges the worst case. ``DISABLED`` never leaves the
+    process and is charged nothing.
+    """
+
+    def __init__(
+        self, kind: LLMErrorKind, detail: str = "", usage: "LLMUsage | None" = None
+    ) -> None:
         self.kind = kind
         self.detail = detail
+        self.usage = usage
         super().__init__(f"{kind.value}: {detail}" if detail else kind.value)
 
 
@@ -58,12 +69,20 @@ class LLMRequest:
 
 @dataclass(frozen=True)
 class LLMUsage:
-    """Token counts of one or several calls. Counts only; safe to log."""
+    """Token counts of one or several calls. Counts only; safe to log.
+
+    ``output_tokens`` is the provider's billed total and already includes
+    ``thinking_tokens``, which is a breakdown, not an addition. ``estimated_requests``
+    is how many requests are counted at the worst case (``estimate_input_tokens`` in,
+    the output limit out) because nothing came back from them.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    thinking_tokens: int = 0
+    estimated_requests: int = 0
 
     def __add__(self, other: "LLMUsage") -> "LLMUsage":
         return LLMUsage(
@@ -71,7 +90,23 @@ class LLMUsage:
             self.output_tokens + other.output_tokens,
             self.cache_read_tokens + other.cache_read_tokens,
             self.cache_write_tokens + other.cache_write_tokens,
+            self.thinking_tokens + other.thinking_tokens,
+            self.estimated_requests + other.estimated_requests,
         )
+
+
+BYTES_PER_TOKEN_ESTIMATE = 3
+"""Deliberately generous: English runs about four characters a token, JSON about three,
+and Arabic more bytes a token, so bytes divided by three overstates every script."""
+
+
+def estimate_input_tokens(request: LLMRequest) -> int:
+    """A generous upper estimate of the input tokens ``request`` costs, for a request that
+    left the process and returned no usage. Counts everything sent (system prompt, user
+    message and schema) as fresh input: cache reads are ignored, so the estimate stays an
+    upper bound. A real count needs the provider."""
+    sent = request.system + request.user + json.dumps(request.schema, sort_keys=True)
+    return math.ceil(len(sent.encode("utf-8")) / BYTES_PER_TOKEN_ESTIMATE)
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,11 @@ or malformed answer) costs only its batch: those accounts get no proposal, so
 gate ``mapping_coverage`` blocks release until the accountant maps them, and
 the other batches still run. Failures are reported as kinds and counts, never
 as names or text (failure matrix row 5).
+
+Every request that left the process is charged to ``AgentResult.usage``: the
+usage the provider reported, recorded before the answer is parsed or judged, or
+the worst case (the output limit plus a generous input estimate) when nothing
+came back. Only ``DISABLED``, which never leaves the process, is charged nothing.
 """
 
 import json
@@ -49,7 +54,14 @@ from auditor_ai.domain import (
     TrialBalance,
 )
 from auditor_ai.domain.mapping import Confidence
-from auditor_ai.mapping.llm import LLMClient, LLMError, LLMErrorKind, LLMRequest, LLMUsage
+from auditor_ai.mapping.llm import (
+    LLMClient,
+    LLMError,
+    LLMErrorKind,
+    LLMRequest,
+    LLMUsage,
+    estimate_input_tokens,
+)
 from auditor_ai.mapping.prompts import PromptSpec, default_prompt
 from auditor_ai.mapping.rules import ChartRules
 from auditor_ai.mapping.saved import balance_side
@@ -278,6 +290,8 @@ class AgentProposer:
     taxonomy: Taxonomy
     rules: ChartRules
     batch_size: int
+    max_output_tokens: int
+    """The output limit the client sends; what a request that returned nothing is charged."""
 
     @classmethod
     def create(
@@ -287,7 +301,8 @@ class AgentProposer:
         rules: ChartRules,
         settings: Settings | None = None,
     ) -> "AgentProposer":
-        return cls(client, taxonomy, rules, (settings or get_settings()).llm_batch_size)
+        s = settings or get_settings()
+        return cls(client, taxonomy, rules, s.llm_batch_size, s.llm_max_output_tokens)
 
     def propose(self, tb: TrialBalance) -> Sequence[MappingDecision]:
         """Proposals for every account of the TB (the ``MappingProposer`` contract)."""
@@ -316,13 +331,31 @@ class AgentProposer:
             requests += 1
             try:
                 reply = self.client.complete(request)
-                usage += reply.usage
-                proposed, declined = self._parse(reply.text, batch)
-                decisions += proposed
-                abstained += declined
             except LLMError as exc:
                 failures.append(AgentFailure(kind=exc.kind, accounts=len(batch), detail=exc.detail))
+                usage += self._charge(exc, request)
+                continue
+            usage += reply.usage  # recorded before the answer is read, once per reply
+            try:
+                proposed, declined = self._parse(reply.text, batch)
+            except LLMError as exc:
+                failures.append(AgentFailure(kind=exc.kind, accounts=len(batch), detail=exc.detail))
+                continue
+            decisions += proposed
+            abstained += declined
         return AgentResult(tuple(decisions), tuple(failures), usage, requests, tuple(abstained))
+
+    def _charge(self, exc: LLMError, request: LLMRequest) -> LLMUsage:
+        """What a failed request cost: as reported, else the worst case, else nothing."""
+        if exc.usage is not None:
+            return exc.usage
+        if exc.kind is LLMErrorKind.DISABLED:
+            return LLMUsage()  # never left the process
+        return LLMUsage(
+            input_tokens=estimate_input_tokens(request),
+            output_tokens=self.max_output_tokens,
+            estimated_requests=1,
+        )
 
     def _leaf_ids(self) -> set[str]:
         return {i for i, line in self.taxonomy.lines_by_id().items() if line.sign is not None}

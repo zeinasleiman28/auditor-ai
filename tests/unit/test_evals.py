@@ -542,3 +542,15 @@ def test_local_client_posts_a_schema_the_api_supports(
     assert wrapper["strict"] is True
     assert wrapper["schema"] == request.schema  # posted verbatim
     api_schema_check(wrapper["schema"])
+
+
+def test_a_truncated_local_answer_carries_its_real_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "choices": [{"message": {"content": "{}"}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 8000},
+    }
+    client, _ = local_client(monkeypatch, body)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind == LLMErrorKind.TRUNCATED
+    assert exc_info.value.usage == LLMUsage(50, 8000, 0, 0)

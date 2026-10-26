@@ -44,6 +44,7 @@ from auditor_ai.mapping.llm import (
     LLMReply,
     LLMRequest,
     LLMUsage,
+    estimate_input_tokens,
 )
 from auditor_ai.mapping.prior_year import PriorYearProposer, ReuseReport
 from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes
@@ -87,6 +88,7 @@ __all__ = [
     "SavedMapping",
     "SavedMappingsError",
     "TriagePolicy",
+    "estimate_input_tokens",
     "response_schema",
     "review_flags",
     "save_final_mappings",

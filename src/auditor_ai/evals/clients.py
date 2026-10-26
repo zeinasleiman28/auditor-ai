@@ -153,25 +153,32 @@ class OpenAICompatibleClient:
 
 
 def _reply(data: Any, model: str) -> LLMReply:
+    # Usage first, so a rejected answer still carries what it cost.
+    usage = _usage(data)
     try:
         choice = data["choices"][0]
         text = choice["message"]["content"]
         finish = choice.get("finish_reason")
     except (KeyError, IndexError, TypeError) as exc:
-        raise LLMError(LLMErrorKind.SCHEMA, "response lacks choices[0].message.content") from exc
+        raise LLMError(
+            LLMErrorKind.SCHEMA, "response lacks choices[0].message.content", usage
+        ) from exc
     if finish == "length":
-        raise LLMError(LLMErrorKind.TRUNCATED, "answer hit the output token limit")
+        raise LLMError(LLMErrorKind.TRUNCATED, "answer hit the output token limit", usage)
     if not isinstance(text, str):
-        raise LLMError(LLMErrorKind.INVALID_JSON, "answer has no text")
-    usage = data.get("usage") or {}
+        raise LLMError(LLMErrorKind.INVALID_JSON, "answer has no text", usage)
     served: str = str(data.get("model", model))
-    return LLMReply(
-        text=text,
-        model=served,
-        usage=LLMUsage(
-            input_tokens=int(usage.get("prompt_tokens", 0)),
-            output_tokens=int(usage.get("completion_tokens", 0)),
-        ),
+    return LLMReply(text=text, model=served, usage=usage)
+
+
+def _usage(data: Any) -> LLMUsage:
+    """The OpenAI-style usage block as counts; zero when the body carries none."""
+    raw = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return LLMUsage()
+    return LLMUsage(
+        input_tokens=int(raw.get("prompt_tokens", 0)),
+        output_tokens=int(raw.get("completion_tokens", 0)),
     )
 
 

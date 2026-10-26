@@ -39,7 +39,7 @@ the release gates.
 | Unproposed | Accounts the proposer gave nothing for (a failed batch). |
 | Calibration | Accuracy per confidence bucket (0-0.5, 0.5-0.7, 0.7-0.9, 0.9-1.0). |
 | Truth through gates | How many fixtures release from their own truth; the two-currency fixture is blocked by design (ADR 0004). |
-| Tokens, cost, latency | Per fixture and in total. Cost uses `PRICES_PER_MILLION` in `evals/clients.py`; an unknown model gets no cost, never a guess. |
+| Tokens, cost, latency | Per fixture and in total. Every request that left the process is charged: the usage the provider reported (recorded before the answer is judged, so a refused, truncated or malformed answer still counts), or, when nothing came back, the worst case of the output limit plus a generous input estimate; `estimated_requests` says how many were charged that way. `thinking_tokens` is the reasoning share of the billed output. Cost uses `PRICES_PER_MILLION` in `evals/clients.py`; an unknown model gets no cost, never a guess. |
 
 ## Clients
 
