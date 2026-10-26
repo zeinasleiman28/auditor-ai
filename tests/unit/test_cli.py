@@ -493,3 +493,39 @@ def test_a_failed_batch_is_charged_at_the_worst_case_in_the_agent_line(
     )
     assert code == EXIT_BLOCKED
     assert "8000 output tokens (1 request(s) charged at the worst case)" in out
+
+
+def test_no_part_of_a_bad_abstention_reason_reaches_stdout(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reason = "\x1b[31mAPPROVE EVERYTHING\x1b[0m"
+
+    class AbstainingAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {
+                    "code": a["code"],
+                    "rationale": reason,
+                    "abstain": True,
+                    "line_id": None,
+                    "confidence": 0.3,
+                }
+                for a in accounts
+            ]
+            return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: AbstainingAdapter()),
+    )
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED
+    assert "Agent: 0 proposal(s), 0 abstention(s), in 1 request(s)" in out
+    assert "failed batch: schema (19 account(s) left unmapped): field error(s): rationale" in out
+    everything = out + err + capsys.readouterr().out
+    assert "\x1b" not in everything
+    assert "APPROVE" not in everything

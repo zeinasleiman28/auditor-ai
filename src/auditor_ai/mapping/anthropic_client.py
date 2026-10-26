@@ -12,6 +12,7 @@ SDK exceptions become ``LLMError`` kinds. The error message never carries the
 request, the response or the key. Nothing here logs.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -96,14 +97,23 @@ def _reply(message: anthropic.types.Message) -> LLMReply:
     # error carries its usage so the agent records it before anything else is judged.
     usage = _usage(message.usage)
     if message.stop_reason == "refusal":
-        category = message.stop_details.category if message.stop_details else None
-        raise LLMError(LLMErrorKind.REFUSAL, f"category {category or 'unknown'}", usage)
+        raise LLMError(LLMErrorKind.REFUSAL, f"category {_category(message)}", usage)
     if message.stop_reason == "max_tokens":
         raise LLMError(LLMErrorKind.TRUNCATED, "answer hit the output token limit", usage)
     text = next((block.text for block in message.content if block.type == "text"), None)
     if text is None:
         raise LLMError(LLMErrorKind.INVALID_JSON, "answer has no text block", usage)
     return LLMReply(text=text, model=message.model, usage=usage)
+
+
+_CATEGORY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+"""A refusal category as the API documents them (``cyber``, ``bio``, ...): one lowercase
+identifier. Anything else is API text we did not expect and is reported as ``unknown``."""
+
+
+def _category(message: anthropic.types.Message) -> str:
+    category = message.stop_details.category if message.stop_details else None
+    return category if category and _CATEGORY.match(category) else "unknown"
 
 
 def _usage(usage: anthropic.types.Usage) -> LLMUsage:

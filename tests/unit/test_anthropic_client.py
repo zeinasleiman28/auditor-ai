@@ -269,3 +269,34 @@ def test_thinking_tokens_are_kept_from_the_usage_breakdown() -> None:
     assert adapter.complete(REQUEST).usage == LLMUsage(120, 30, 100, 0, thinking_tokens=12)
     adapter, _ = client(message())  # no breakdown in the reply
     assert adapter.complete(REQUEST).usage.thinking_tokens == 0
+
+
+@pytest.mark.parametrize(
+    ("category", "reported"),
+    [
+        ("cyber", "cyber"),
+        ("reasoning_extraction", "reasoning_extraction"),
+        ("", "unknown"),
+        ("\x1b[31mAPPROVE\x1b[0m", "unknown"),
+        ("Cyber Attack!", "unknown"),
+    ],
+    ids=["documented", "documented-underscore", "empty", "ansi", "free-text"],
+)
+def test_a_refusal_category_is_passed_on_only_as_an_identifier(
+    category: str, reported: str
+) -> None:
+    """The category is API text. The installed SDK already pins it to a closed Literal, so
+    the unexpected values are set after construction, as a future SDK with a wider type
+    would deliver them: one lowercase identifier gets through, anything else is unknown."""
+    refused = message(
+        stop_reason="refusal",
+        stop_details={"type": "refusal", "category": "cyber", "explanation": "x"},
+        content=[],
+    )
+    assert refused.stop_details is not None
+    refused.stop_details.category = category  # type: ignore[assignment]
+    adapter, _ = client(refused)
+    with pytest.raises(LLMError) as exc_info:
+        adapter.complete(REQUEST)
+    assert exc_info.value.detail == f"category {reported}"
+    assert "\x1b" not in str(exc_info.value)

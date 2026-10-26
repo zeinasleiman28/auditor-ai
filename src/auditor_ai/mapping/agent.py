@@ -54,6 +54,7 @@ from auditor_ai.domain import (
     TrialBalance,
 )
 from auditor_ai.domain.mapping import Confidence
+from auditor_ai.domain.text import Rationale
 from auditor_ai.mapping.llm import (
     LLMClient,
     LLMError,
@@ -81,24 +82,38 @@ _WHITESPACE = re.compile(r"\s+")
 
 
 def _one_line(text: str) -> str:
-    """A rationale or reason as one line of text; an empty one gets a placeholder."""
+    """A rationale or reason as one line of text; an empty one gets a placeholder.
+
+    Layout only, not a filter: ``\\s`` matches whatever ``str.isspace()`` accepts, which
+    includes the control characters U+001C to U+001F (and tab, newline, carriage return),
+    so those become spaces here. Every other control character and every bidirectional
+    override survives this call and is rejected by ``Rationale``, which is the filter.
+    """
     return _WHITESPACE.sub(" ", text).strip() or "(no rationale given)"
+
+
+def _error_kind(error: Mapping[str, Any]) -> str:
+    """A pydantic error as its kind; a ``value_error`` adds our own validator's message."""
+    kind = str(error["type"])
+    if kind == "value_error":
+        kind = f"value_error: {(error.get('ctx') or {}).get('error', '')}"
+    return kind
 
 
 def _field_errors(exc: ValidationError) -> str:
     """Which fields failed and how, as ``field (kind)``; never the values the model sent.
 
-    An error the model raised on the whole mapping (the abstention and the line must
-    agree) has no field in its location and is named ``mapping`` with its own message.
+    An error on the whole mapping (the abstention and the line must agree) has no field in
+    its location and is named ``mapping``. An unexpected key is named ``mapping`` too: the
+    key is text the model wrote and must not be echoed.
     """
     found: set[str] = set()
     for error in exc.errors():
         loc = error["loc"]
         field = loc[-1] if loc and isinstance(loc[-1], str) else "mapping"
-        kind = error["type"]
-        if kind == "value_error":
-            kind = f"value_error: {(error.get('ctx') or {}).get('error', '')}"
-        found.add(f"{field} ({kind})")
+        if error["type"] == "extra_forbidden":
+            field = "mapping"
+        found.add(f"{field} ({_error_kind(error)})")
     return ", ".join(sorted(found))
 
 
@@ -253,12 +268,19 @@ class AgentFailure:
     detail: str = ""
 
 
-@dataclass(frozen=True)
-class AgentAbstention:
-    """An account the model declined to map, and its reason. The reason is data."""
+class AgentAbstention(BaseModel):
+    """An account the model declined to map, and its reason.
+
+    The reason is a ``Rationale``, the same type as every mapping rationale: control
+    characters and bidirectional overrides are rejected there, so a bad reason fails the
+    batch before any of its text can reach the reviewer's screen. There is no separate
+    sanitiser for it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     code: str
-    reason: str
+    reason: Rationale
 
 
 @dataclass(frozen=True)
@@ -417,7 +439,10 @@ class AgentProposer:
                 else:
                     decisions.append(self._decision(m, names[m.code]))
         except ValidationError as exc:
-            raise LLMError(LLMErrorKind.SCHEMA, "a rationale is not valid text") from exc
+            # A mapping rationale or an abstention reason failed ``Rationale``: both come
+            # from the answer's ``rationale`` field, and the detail names only that.
+            kinds = ", ".join(sorted({_error_kind(e) for e in exc.errors()}))
+            raise LLMError(LLMErrorKind.SCHEMA, f"field error(s): rationale ({kinds})") from exc
         return decisions, abstentions
 
     @staticmethod

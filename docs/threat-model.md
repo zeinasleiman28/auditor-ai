@@ -34,9 +34,13 @@ Status: **stub.** To be completed before the first real client TB is processed.
   constrained by a JSON schema of taxonomy leaf ids and re-checked. The model
   has no tools and no way to approve: every proposal is `PROPOSED` with a
   first-sight flag, and a human decides.
-- **Leakage through errors and logs:** `LLMError` carries a kind and a count,
-  never the request or the response; the API key is a `SecretStr`; the
-  adapter and the agent log nothing.
+- **Leakage through errors and logs:** `LLMError` carries a kind, a count and
+  a detail that names fields and error kinds in our own wording, never the
+  request, the response, or a key the model wrote; a refusal category is
+  passed on only when it is a plain identifier; the API key is a `SecretStr`;
+  the adapter and the agent log nothing. Everything the model writes that a
+  human will read (a rationale, an abstention reason) is a `Rationale`,
+  which rejects control characters and bidirectional overrides.
 - **Open:** whether the firm accepts any cloud model for client data, or only
   a local one (step 7 measures both); provider data retention; the heuristic
   flag for instruction-like names (failure matrix row 4).
