@@ -1,0 +1,219 @@
+"""Unit tests for the local model client, the production path of the agent.
+
+The request tests are the former ``OpenAICompatibleClient`` tests from ``test_evals.py``,
+copied here against ``LocalClient``; the alias and its tests go away next release.
+"""
+
+import ast
+import json
+import urllib.error
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor_ai.config import Settings
+from auditor_ai.mapping import (
+    LLMError,
+    LLMErrorKind,
+    LLMReply,
+    LLMRequest,
+    LLMUsage,
+    LocalClient,
+    response_schema,
+)
+from auditor_ai.mapping import local_client as local_client_module
+from auditor_ai.taxonomy import load_framework
+
+SRC = Path(__file__).parents[2] / "src" / "auditor_ai"
+REQUEST = LLMRequest(
+    "system", json.dumps({"accounts": [{"code": "512", "name": "Bank"}]}), {"type": "object"}
+)
+
+
+class FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def read(self) -> bytes:
+        return self.body
+
+    def __enter__(self) -> "FakeResponse":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+
+def fake_opener(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> list[Any]:
+    """Replace the module's opener; returns the list every call is appended to."""
+    calls: list[Any] = []
+
+    class FakeOpener:
+        def open(self, http: Any, timeout: float) -> FakeResponse:
+            calls.append((http, timeout))
+            if isinstance(outcome, Exception):
+                raise outcome
+            if isinstance(outcome, bytes):
+                return FakeResponse(outcome)
+            return FakeResponse(json.dumps(outcome).encode("utf-8"))
+
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", FakeOpener())
+    return calls
+
+
+def local_client(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> tuple[LocalClient, list[Any]]:
+    calls = fake_opener(monkeypatch, outcome)
+    return LocalClient("http://localhost:11434/v1/", "qwen3", timeout_seconds=7.5), calls
+
+
+# --- Construction -----------------------------------------------------------------------
+
+
+def test_defaults_follow_the_decision() -> None:
+    client = LocalClient("http://127.0.0.1:11434/v1", "m")
+    assert client.timeout_seconds == 300.0
+    assert client.max_output_tokens == 8000
+    assert client.api == "openai"
+
+
+def test_from_settings_without_a_model_names_the_variable() -> None:
+    with pytest.raises(LLMError) as exc_info:
+        LocalClient.from_settings(Settings(_env_file=None))
+    assert exc_info.value.kind is LLMErrorKind.CLIENT_ERROR
+    assert "AUDITOR_AI_LOCAL_LLM_MODEL" in str(exc_info.value)
+
+
+def test_from_settings_reads_every_local_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_BASE_URL", "http://10.0.0.5:8000/v1")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS", "42")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_API", "ollama")
+    monkeypatch.setenv("AUDITOR_AI_LLM_MAX_OUTPUT_TOKENS", "512")
+    client = LocalClient.from_settings(Settings(_env_file=None))
+    assert client == LocalClient(
+        "http://10.0.0.5:8000/v1", "qwen2.5:7b-instruct", 42.0, 512, "ollama"
+    )
+
+
+def test_other_url_schemes_are_refused_at_construction() -> None:
+    with pytest.raises(LLMError) as exc_info:
+        LocalClient("ftp://localhost/v1", "m")
+    assert exc_info.value.kind is LLMErrorKind.CLIENT_ERROR
+    assert "http or https" in str(exc_info.value)
+
+
+# --- Requests and replies (OpenAI shape) -----------------------------------------------------
+
+
+def test_request_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "model": "qwen3:8b",
+        "choices": [{"message": {"content": '{"mappings": []}'}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 9},
+    }
+    client, calls = local_client(monkeypatch, body)
+    reply = client.complete(REQUEST)
+    ((http, timeout),) = calls
+    assert http.full_url == "http://localhost:11434/v1/chat/completions"
+    assert http.get_method() == "POST"
+    assert timeout == 7.5
+    assert json.loads(http.data.decode("utf-8")) == {
+        "model": "qwen3",
+        "messages": [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": REQUEST.user},
+        ],
+        "max_tokens": 8000,
+        "temperature": 0,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "mappings", "strict": True, "schema": {"type": "object"}},
+        },
+    }
+    assert reply == LLMReply('{"mappings": []}', "qwen3:8b", LLMUsage(50, 9, 0, 0))
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (urllib.error.HTTPError("u", 500, "boom", {}, None), LLMErrorKind.SERVER_ERROR),  # type: ignore[arg-type]
+        (urllib.error.HTTPError("u", 404, "nope", {}, None), LLMErrorKind.CLIENT_ERROR),  # type: ignore[arg-type]
+        (TimeoutError(), LLMErrorKind.TIMEOUT),
+        (urllib.error.URLError("refused"), LLMErrorKind.CONNECTION),
+        (ConnectionResetError(), LLMErrorKind.CONNECTION),
+        (b"<html>", LLMErrorKind.INVALID_JSON),
+        ({"choices": []}, LLMErrorKind.SCHEMA),
+        ({"choices": [{"message": {"content": None}}]}, LLMErrorKind.INVALID_JSON),
+        (
+            {"choices": [{"message": {"content": "{}"}, "finish_reason": "length"}]},
+            LLMErrorKind.TRUNCATED,
+        ),
+    ],
+)
+def test_failures_become_kinds(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, kind: LLMErrorKind
+) -> None:
+    client, _ = local_client(monkeypatch, outcome)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind is kind
+
+
+def test_a_truncated_answer_carries_its_real_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "choices": [{"message": {"content": "{}"}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 8000},
+    }
+    client, _ = local_client(monkeypatch, body)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind == LLMErrorKind.TRUNCATED
+    assert exc_info.value.usage == LLMUsage(50, 8000, 0, 0)
+
+
+def test_posts_a_schema_the_api_supports(
+    monkeypatch: pytest.MonkeyPatch, api_schema_check: Any
+) -> None:
+    """Checked on the body as posted, inside the OpenAI strict-mode wrapper."""
+    leaves = sorted(
+        i for i, line in load_framework("ifrs_full").lines_by_id().items() if line.sign is not None
+    )
+    request = LLMRequest("s", "{}", response_schema(["512", "701"], leaves))
+    body = {"choices": [{"message": {"content": '{"mappings": []}'}, "finish_reason": "stop"}]}
+    client, calls = local_client(monkeypatch, body)
+    client.complete(request)
+    ((http, _),) = calls
+    wrapper = json.loads(http.data.decode("utf-8"))["response_format"]["json_schema"]
+    assert wrapper["strict"] is True
+    assert wrapper["schema"] == request.schema  # posted verbatim
+    api_schema_check(wrapper["schema"])
+
+
+def test_the_real_opener_cannot_open_file_urls() -> None:
+    with pytest.raises(urllib.error.URLError, match="unknown url type"):
+        local_client_module._HTTP_ONLY.open("file:///etc/hosts", timeout=1)
+
+
+# --- Import direction ---------------------------------------------------------------------
+
+
+def imported_modules(path: Path) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module)
+    return names
+
+
+def test_the_mapping_package_never_imports_evals() -> None:
+    """The client moved from evals to mapping; nothing may point back the other way."""
+    offenders = {
+        path.name: sorted(n for n in imported_modules(path) if n.startswith("auditor_ai.evals"))
+        for path in (SRC / "mapping").glob("*.py")
+    }
+    assert {k: v for k, v in offenders.items() if v} == {}
+    assert "auditor_ai.mapping.local_client" in imported_modules(SRC / "evals" / "clients.py")

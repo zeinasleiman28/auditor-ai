@@ -252,6 +252,19 @@ Matches the prompt's description. Nothing differs.
 - Red: `1 error in 1.68s` (module missing). Green: `26 passed in 0.07s`
   (`tests/unit/test_netguard.py`, 25 URLs plus a test that `socket.getaddrinfo` is never called).
 
+### STEP 6 (3 Nov 2026): inc4(step 6): the local client moves to mapping
+- `src/auditor_ai/mapping/local_client.py::LocalClient` is the former `OpenAICompatibleClient`
+  with `from_settings`, `api`, the 300 s default and the http(s) check at construction (the
+  existing ftp test still passes, since it constructs inside `pytest.raises`). The opener,
+  `_reply` and `_usage` moved with it; `evals/clients.py` keeps `OpenAICompatibleClient =
+  LocalClient` with the one-release comment. `mapping/__init__.py` exports `LocalClient`.
+- The one edit to `tests/unit/test_evals.py` (ASSUMPTION-2): `clients_module` now names
+  `auditor_ai.mapping.local_client`, so the four opener patches reach the client.
+- Red: `1 error in 0.29s` (`LocalClient` not exported). Green: `73 passed in 8.53s`
+  (`test_local_client.py`, `test_evals.py`, `test_synthetic_isolation.py`).
+  `grep -rn "evals" src/auditor_ai/mapping` → nothing. Audit test 4 exists:
+  `test_local_client.py::test_the_mapping_package_never_imports_evals`.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama

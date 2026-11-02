@@ -21,9 +21,13 @@ Implemented:
   resolved, never numbers; account names travel as data inside a JSON payload;
   the answer is constrained by a JSON schema of taxonomy leaf ids and re-checked;
   every proposal is flagged for first-sight review; a failed request costs only
-  its batch. ``auditor_ai.mapping.anthropic_client`` is the cloud adapter, off
+  its batch. ``LocalClient`` (``local_client``) is the production client: a model
+  on this machine or the firm's network, standard library only, one request per
+  batch. ``auditor_ai.mapping.anthropic_client`` is the cloud adapter, off
   unless ``Settings.cloud_llm_enabled`` is true. It is not imported here: loading
   the SDK costs about three seconds, so only code that uses the adapter pays it.
+  ``auditor_ai.mapping.factory`` picks the client from ``Settings.llm_backend``
+  and is not re-exported here for the same reason.
 """
 
 from auditor_ai.mapping.agent import (
@@ -46,6 +50,7 @@ from auditor_ai.mapping.llm import (
     LLMUsage,
     estimate_input_tokens,
 )
+from auditor_ai.mapping.local_client import LocalClient
 from auditor_ai.mapping.prior_year import PriorYearProposer, ReuseReport
 from auditor_ai.mapping.prompts import PromptError, PromptSpec, default_prompt
 from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes
@@ -82,6 +87,7 @@ __all__ = [
     "LLMReply",
     "LLMRequest",
     "LLMUsage",
+    "LocalClient",
     "MappingProposer",
     "MappingStore",
     "PriorYearProposer",

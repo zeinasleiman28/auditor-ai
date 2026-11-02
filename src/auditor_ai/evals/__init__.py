@@ -3,8 +3,8 @@
 * ``metrics``: accuracy (overall and on rare lines), review rate (and the
   share reviewed for a cause other than first sight), undetected errors,
   calibration per confidence bucket.
-* ``clients``: the oracle (ground truth, zero cost), a local OpenAI-compatible
-  model, prices per model, and a timing wrapper.
+* ``clients``: the oracle (ground truth, zero cost), prices per model, a timing
+  wrapper, and a one-release alias of the production ``LocalClient``.
 * ``runner``: one command, ``auditor-ai-eval``, that runs every fixture and
   writes a JSON report with everything needed to reproduce it.
 

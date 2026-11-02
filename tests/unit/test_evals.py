@@ -20,7 +20,6 @@ from auditor_ai.evals import (
     score_fixture,
     totals,
 )
-from auditor_ai.evals import clients as clients_module
 from auditor_ai.evals import runner as runner_module
 from auditor_ai.evals.clients import Timed
 from auditor_ai.evals.metrics import Calibration, bucket
@@ -46,6 +45,7 @@ from auditor_ai.mapping import (
     response_schema,
 )
 from auditor_ai.mapping import anthropic_client as adapter_module
+from auditor_ai.mapping import local_client as clients_module  # the opener lives here now
 from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
