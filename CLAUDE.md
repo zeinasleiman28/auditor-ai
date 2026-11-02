@@ -129,15 +129,39 @@ Run `uv run poe check` before declaring any change done.
 - Tests use synthetic data only.
 - Commits: Conventional Commits, atomic. No AI attribution in commits or PRs.
 
+## Working rules
+
+- The LLM never sees amounts either: the payload per account is exactly
+  `{code, name, balance_side, currency}`.
+- Approved dependencies so far: `fastapi`, `uvicorn` (runtime), `httpx` (dev).
+  Anything else still needs Zeina's decision.
+- Nothing under `data/private/`, `evals/results/` or `.env` is ever committed,
+  read into a prompt, or logged.
+- No paid API call during a build. The Anthropic adapter is for synthetic data
+  and evals only; real client TBs go through a local model (Ollama) only, and
+  the host guard refuses non-loopback, non-RFC-1918 URLs.
+- Paste the pytest summary line; never write "tests pass". Red → green: paste
+  the failing line, then the passing line.
+- Smallest diff that works; no "while I was here" refactors.
+- Unknowns become numbered `ASSUMPTION-n` lines with a fail-closed default;
+  continue with the steps that don't depend on them.
+- If a step fails three times, write what was tried, revert that step's
+  files and move on.
+- Keep docs short; the professor reads them.
+- The week plan is `docs/week-plan.md`. Sessions start with "Read CLAUDE.md and
+  docs/week-plan.md. Do Step X."; update the step's status when it is done.
+
 ## Git workflow
 
 - **Never push to `main`.** Every change goes through a branch, a PR into
   `main`, and green CI before merging. Branch protection is not enforced yet
   (it needs GitHub Pro on a private repo), so this is a convention to follow
   without exception until it is.
-- **Merging.** Claude may merge a PR only when Zeina says "merge" and every CI
-  check on it is green, using a merge commit (`gh pr merge <n> --merge`).
-  Otherwise Zeina merges. Claude still never pushes to `main` directly.
+- **Pushing, PRs and merging.** Claude may push a branch, open a PR and merge
+  it, but must ask Zeina first every time and wait for her yes; if she says
+  no, it stops. Merge only when every CI check is green, using a merge commit
+  (`gh pr merge <n> --merge`). Claude still never pushes to `main` directly,
+  and never adds an attribution line (no Co-Authored-By, no "Generated with").
 - **Dependabot PRs are never merged.** Zeina must be the only commit author.
   For each Dependabot PR:
   1. redo the same version bump in Zeina's own commit, on a branch;
