@@ -78,3 +78,54 @@ def test_out_of_range_thresholds_are_rejected(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_local_model_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.llm_backend == "none"
+    assert settings.local_llm_base_url == "http://127.0.0.1:11434/v1"
+    assert settings.local_llm_model is None  # no default: fail closed
+    assert settings.local_llm_timeout_seconds == 300.0
+    assert settings.local_llm_api == "openai"
+    assert settings.eval_machine == "unspecified"
+
+
+def test_local_fields_load_from_a_dotenv_file(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text(
+        "AUDITOR_AI_LLM_BACKEND=local\n"
+        "AUDITOR_AI_LOCAL_LLM_BASE_URL=http://192.168.1.20:11434/v1\n"
+        "AUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct\n"
+        "AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS=45\n"
+        "AUDITOR_AI_LOCAL_LLM_API=ollama\n"
+        "AUDITOR_AI_EVAL_MACHINE=laptop, 32 GB, CPU\n",
+        encoding="utf-8",
+    )
+    settings = Settings(_env_file=env)
+    assert settings.llm_backend == "local"
+    assert settings.local_llm_base_url == "http://192.168.1.20:11434/v1"
+    assert settings.local_llm_model == "qwen2.5:7b-instruct"
+    assert settings.local_llm_timeout_seconds == 45.0
+    assert settings.local_llm_api == "ollama"
+    assert settings.eval_machine == "laptop, 32 GB, CPU"
+
+
+def test_local_timeout_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS", "12")
+    assert Settings(_env_file=None).local_llm_timeout_seconds == 12.0
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("AUDITOR_AI_LLM_BACKEND", "openai"),
+        ("AUDITOR_AI_LOCAL_LLM_API", "vllm"),
+        ("AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS", "0"),
+    ],
+)
+def test_unknown_backend_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

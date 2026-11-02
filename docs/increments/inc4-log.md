@@ -239,6 +239,11 @@ Matches the prompt's description. Nothing differs.
   sort_keys=True))`, the same formula the test uses. The test was shown to fail when the schema
   gains one key in memory. 1,027 passed.
 
+### STEP 4 (3 Nov 2026): inc4(step 4): local model settings
+- Six fields in `config.py` as decided, with docstrings; the same six in `.env.example`.
+- Red: `6 failed, 13 passed in 0.53s` (`tests/unit/test_config.py`). Green: `19 passed in 0.21s`.
+  `test_unknown_backend_is_rejected` also covers an unknown `local_llm_api` and a zero timeout.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama

@@ -53,6 +53,25 @@ class Settings(BaseSettings):
     llm_batch_size: int = Field(default=40, ge=1, le=200)
     """Accounts per request. A failed request costs its batch, nothing more."""
 
+    # Which model backend the agent uses (ADR 0006). The local model is the
+    # production path: the firm cannot send client data to a cloud API. These
+    # settings are not secrets and may come from .env; the API key stays as above.
+    llm_backend: Literal["none", "local", "anthropic"] = "none"
+    """``none`` (default) refuses to run the agent; ``local`` is an OpenAI-compatible
+    or Ollama server on this machine or the firm's LAN; ``anthropic`` is the cloud
+    adapter, for synthetic data and evals only, and still needs the cloud switch."""
+    local_llm_base_url: str = "http://127.0.0.1:11434/v1"
+    """The local server. Only loopback and RFC 1918 hosts are accepted (``netguard``)."""
+    local_llm_model: str | None = None
+    """The model tag to ask for (``ollama list``). No default: fail closed."""
+    local_llm_timeout_seconds: float = Field(default=300.0, gt=0)
+    """Per request. One request per batch, no retry: a slow model is not billed in time twice."""
+    local_llm_api: Literal["openai", "ollama"] = "openai"
+    """Wire shape: OpenAI ``/chat/completions`` with ``response_format``, or Ollama's
+    native ``/api/chat`` with ``format``. Which one a model honours is a finding per model."""
+    eval_machine: str = "unspecified"
+    """Free text recorded in eval reports (CPU, RAM, GPU), so latency figures are comparable."""
+
     # Triage and release thresholds. All three are assumptions until the firm
     # confirms them (docs/roadmap.md, open domain questions).
     auto_pass_confidence: float = Field(default=0.90, ge=0.0, le=1.0)
