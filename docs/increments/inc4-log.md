@@ -282,6 +282,22 @@ Matches the prompt's description. Nothing differs.
 - Red: `8 failed, 55 passed in 0.37s`. Green: `63 passed in 0.24s`. Audit test 3 exists:
   `test_local_client.py::test_exactly_one_request_per_complete` (7 outcomes × 2 shapes).
 
+### STEP 9 (3 Nov 2026): inc4(step 9): backend selector in the CLI
+- `src/auditor_ai/mapping/factory.py::make_llm_client`; `cli._agent_decisions` calls it (an
+  `LLMError` is still a `UsageError`, exit 3). The adapter import sits inside the `anthropic`
+  branch; `mapping/__init__.py` does not re-export the factory, so the isolation tests hold.
+- ADR 0006 started (`docs/adr/0006-local-model-is-the-production-path.md`), with the behaviour
+  change: `--agent` on the cloud now needs `AUDITOR_AI_LLM_BACKEND=anthropic` as well.
+- The eight existing adapter tests in `tests/unit/test_cli.py` gained exactly
+  `monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")` (one gained the `monkeypatch`
+  parameter to hold it); `test_agent_off_by_default_is_a_clear_usage_error` still asserts the
+  cloud-switch text. Their fake `from_settings` still works because the factory imports the
+  same class object the tests patch.
+- Red: `4 failed, 31 passed in 6.47s` (`test_cli.py`), `1 error in 3.96s` (`test_factory.py`).
+  Green: `49 passed in 7.25s` (`test_cli.py`, `test_factory.py`, `test_synthetic_isolation.py`).
+  Audit test 2 exists: `test_cli.py::test_backend_none_names_the_variable`. The fresh-subprocess
+  SDK check is `test_factory.py::test_importing_the_factory_does_not_load_the_sdk`.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama

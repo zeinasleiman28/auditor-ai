@@ -14,6 +14,7 @@ from auditor_ai.cli import EXIT_BLOCKED, EXIT_INGEST, EXIT_READY, EXIT_USAGE, bu
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.mapping import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage, MappingStore
 from auditor_ai.mapping import anthropic_client as adapter_module
+from auditor_ai.mapping import local_client as local_client_module
 from auditor_ai.review import ReleaseStore, read_from
 from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
 
@@ -362,7 +363,10 @@ def test_bad_client_id_is_a_usage_error(private_dir: Path) -> None:
     assert "invalid client id" in err
 
 
-def test_agent_off_by_default_is_a_clear_usage_error(private_dir: Path) -> None:
+def test_agent_off_by_default_is_a_clear_usage_error(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     code, _, err = run(
         "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
     )
@@ -386,6 +390,7 @@ def test_agent_runs_when_enabled(private_dir: Path, monkeypatch: pytest.MonkeyPa
             ]
             return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
 
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     monkeypatch.setattr(
         adapter_module.AnthropicClient,
         "from_settings",
@@ -426,6 +431,7 @@ class AbstainsOnFirst:
 
 @pytest.fixture
 def abstaining_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     monkeypatch.setattr(
         adapter_module.AnthropicClient,
         "from_settings",
@@ -462,6 +468,7 @@ def test_a_broken_prompt_file_is_a_usage_error(
     shutil.copytree(FIXTURES.parents[1] / "taxonomies", taxonomies)
     (taxonomies / "prompts" / "mapping.yaml").write_text("anchors: [\n", encoding="utf-8")
     monkeypatch.setenv("AUDITOR_AI_TAXONOMY_DIR", str(taxonomies))
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     get_settings.cache_clear()
 
     class UnusedAdapter:
@@ -515,6 +522,7 @@ def test_agent_failures_are_reported_per_batch(
         def complete(self, request: LLMRequest) -> LLMReply:
             raise LLMError(LLMErrorKind.TIMEOUT)
 
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     monkeypatch.setattr(
         adapter_module.AnthropicClient,
         "from_settings",
@@ -541,6 +549,7 @@ def test_a_schema_failure_names_the_field(
             ]
             return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
 
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     monkeypatch.setattr(
         adapter_module.AnthropicClient,
         "from_settings",
@@ -563,6 +572,7 @@ def test_a_failed_batch_is_charged_at_the_worst_case_in_the_agent_line(
         def complete(self, request: LLMRequest) -> LLMReply:
             raise LLMError(LLMErrorKind.TIMEOUT)
 
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     monkeypatch.setattr(
         adapter_module.AnthropicClient,
         "from_settings",
@@ -595,6 +605,7 @@ def test_no_part_of_a_bad_abstention_reason_reaches_stdout(
             ]
             return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
 
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
     monkeypatch.setattr(
         adapter_module.AnthropicClient,
         "from_settings",
@@ -609,3 +620,101 @@ def test_no_part_of_a_bad_abstention_reason_reaches_stdout(
     everything = out + err + capsys.readouterr().out
     assert "\x1b" not in everything
     assert "APPROVE" not in everything
+
+
+# --- The backend selector (increment 4) ---------------------------------------------------
+
+
+def test_backend_none_names_the_variable(private_dir: Path) -> None:
+    """``--agent`` with the default backend is a usage error that says what to set."""
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_USAGE
+    assert "the agent cannot run: disabled: no model backend selected" in err
+    assert "AUDITOR_AI_LLM_BACKEND=local" in err
+    assert "Traceback" not in out + err
+
+
+def test_backend_local_without_a_model_names_the_variable(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+    code, _, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_USAGE
+    assert "AUDITOR_AI_LOCAL_LLM_MODEL" in err
+
+
+class FakeBody:
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def read(self) -> bytes:
+        return self.body
+
+    def __enter__(self) -> "FakeBody":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        pass
+
+
+class FakeLocalServer:
+    """Answers the OpenAI shape with ``pl.revenue`` for every account it was asked about."""
+
+    def __init__(self) -> None:
+        self.requests = 0
+
+    def open(self, http: object, timeout: float) -> FakeBody:
+        self.requests += 1
+        sent = json.loads(getattr(http, "data").decode("utf-8"))  # noqa: B009 (http is Any)
+        accounts = json.loads(sent["messages"][1]["content"])["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "abstain": False,
+                "line_id": "pl.revenue",
+                "confidence": 0.5,
+                "rationale": "guess",
+            }
+            for a in accounts
+        ]
+        answer = {"message": {"content": json.dumps({"mappings": mappings})}}
+        body = {
+            "model": "qwen2.5:7b-instruct",
+            "choices": [answer | {"finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }
+        return FakeBody(json.dumps(body).encode("utf-8"))
+
+
+@pytest.fixture
+def fake_local_server(monkeypatch: pytest.MonkeyPatch) -> FakeLocalServer:
+    server = FakeLocalServer()
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    return server
+
+
+def test_backend_local_proposes_through_a_fake_server(
+    private_dir: Path, fake_local_server: FakeLocalServer
+) -> None:
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED, err
+    assert fake_local_server.requests == 1
+    assert "Agent: 19 proposal(s), 0 abstention(s), in 1 request(s), 7 input and 3 output" in out
+    assert "needs_review  agent" in out
+
+
+def test_backend_local_proposals_reach_the_review_screen(
+    private_dir: Path, fake_local_server: FakeLocalServer
+) -> None:
+    code, out, err = review(["s"] * 19, *REVIEW_ARGS, "--reviewer", "Zeina", "--agent")
+    assert code == EXIT_BLOCKED, err
+    assert fake_local_server.requests == 1
+    assert out.count("proposed: pl.revenue") == 19
