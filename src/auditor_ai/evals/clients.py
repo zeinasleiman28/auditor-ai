@@ -9,14 +9,17 @@
 * The cloud client is ``auditor_ai.mapping.anthropic_client.AnthropicClient``,
   behind the cloud switch.
 
-``PRICES_PER_MILLION`` turns token counts into cost. Prices are data to update,
-not facts the code knows; an unknown model gets no cost, never a guess.
+``PRICES_PER_MILLION`` turns token counts into cost, in ``Decimal`` (principle 6:
+money is never a float). Prices are data to update, not facts the code knows; an
+unknown model gets no cost, never a guess. A local model is priced under the key
+``local``: zero, whatever its tag.
 """
 
 import json
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from auditor_ai.mapping import LLMClient, LLMReply, LLMRequest, LLMUsage
 from auditor_ai.mapping.local_client import LocalClient
@@ -25,27 +28,32 @@ OpenAICompatibleClient = LocalClient
 """Alias kept for one release; it moved to ``auditor_ai.mapping.local_client`` in
 increment 4 (its default timeout is now 300 s, as decided there). Use ``LocalClient``."""
 
+LOCAL_PRICE_KEY = "local"
+_ZERO = Decimal("0")
+_MILLION = Decimal("1000000")
+
 
 @dataclass(frozen=True)
 class Price:
     """US dollars per million tokens."""
 
-    input: float
-    output: float
-    cache_read: float = 0.0
-    cache_write: float = 0.0
+    input: Decimal
+    output: Decimal
+    cache_read: Decimal = _ZERO
+    cache_write: Decimal = _ZERO
 
 
 PRICES_PER_MILLION: Mapping[str, Price] = {
     # Anthropic list prices as cached on 2026-10-06; update when they change.
-    "claude-opus-5-5": Price(input=4.0, output=20.0, cache_read=0.20, cache_write=5.0),
-    "claude-sonnet-5-5": Price(input=2.0, output=10.0, cache_read=0.20, cache_write=2.5),
-    "claude-haiku-5-5": Price(input=0.10, output=0.50, cache_read=0.01, cache_write=0.125),
-    "oracle": Price(input=0.0, output=0.0),
+    "claude-opus-5-5": Price(Decimal("4"), Decimal("20"), Decimal("0.20"), Decimal("5")),
+    "claude-sonnet-5-5": Price(Decimal("2"), Decimal("10"), Decimal("0.20"), Decimal("2.5")),
+    "claude-haiku-5-5": Price(Decimal("0.10"), Decimal("0.50"), Decimal("0.01"), Decimal("0.125")),
+    "oracle": Price(_ZERO, _ZERO),
+    LOCAL_PRICE_KEY: Price(_ZERO, _ZERO),
 }
 
 
-def cost_usd(model: str, usage: LLMUsage) -> float | None:
+def cost_usd(model: str, usage: LLMUsage) -> Decimal | None:
     """Cost of ``usage`` on ``model``, or None when the model's price is not known."""
     price = PRICES_PER_MILLION.get(model)
     if price is None:
@@ -55,7 +63,7 @@ def cost_usd(model: str, usage: LLMUsage) -> float | None:
         + usage.output_tokens * price.output
         + usage.cache_read_tokens * price.cache_read
         + usage.cache_write_tokens * price.cache_write
-    ) / 1_000_000
+    ) / _MILLION
 
 
 @dataclass

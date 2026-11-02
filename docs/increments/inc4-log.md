@@ -298,6 +298,26 @@ Matches the prompt's description. Nothing differs.
   Audit test 2 exists: `test_cli.py::test_backend_none_names_the_variable`. The fresh-subprocess
   SDK check is `test_factory.py::test_importing_the_factory_does_not_load_the_sdk`.
 
+### STEP 10 (3 Nov 2026): inc4(step 10): eval runner on the local settings
+- `--client local` builds its client through the factory from a copy of the settings with
+  `--model` / `--base-url` applied when given; with neither a model flag nor
+  `AUDITOR_AI_LOCAL_LLM_MODEL` it exits 3 naming both. `--smoke` sends two invented USD accounts
+  (`512` bank, `701` sales; ASSUMPTION-5) and prints served model, `PROMPT_VERSION`,
+  `local_llm_api`, `schema accepted yes/no (<kinds>)`, latency; exit 1 on no, and no report.
+  `--client prior-year` (ASSUMPTION-3) saves the 2024 truth, proposes 2025 with
+  `PriorYearProposer`, triages and scores: 1 unproposed (the new loan), 0 undetected.
+- `EvalReport` gains `local_llm_api` and `machine`; `Harness` gains `priced_as`.
+- Cost is `Decimal` end to end (Q4): `Price`, `cost_usd`, `FixtureRun.cost_usd`,
+  `EvalReport.total_cost_usd`; the JSON writes cost as text; `PRICES_PER_MILLION["local"]` is
+  zero, so every local row costs `0`, whatever the tag.
+- Tests edited on purpose: `test_cost_from_prices` (`pytest.approx` → exact `Decimal`),
+  `test_oracle_scores_perfectly…` (`0.0` → `Decimal("0")`), `test_command_runs_a_local_model`
+  (local cost is now `"0"`, not `None`), and `test_local_needs_a_model` renamed to the planned
+  `test_local_without_any_model_exits_3` with the new message. None was weakened; each asserts
+  the decided behaviour.
+- Red: `10 failed, 47 passed in 10.23s`. Green: `57 passed in 17.83s`. Audit test 5 exists:
+  `test_evals.py::test_cost_is_decimal_never_float`.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama

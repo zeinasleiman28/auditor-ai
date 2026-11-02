@@ -4,6 +4,7 @@ import io
 import json
 import shutil
 import urllib.error
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,8 @@ import pytest
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import AccountRef, MappingDecision, MappingSource, MappingStatus
 from auditor_ai.evals import (
+    EvalReport,
+    FixtureRun,
     OpenAICompatibleClient,
     OracleClient,
     cost_usd,
@@ -21,7 +24,7 @@ from auditor_ai.evals import (
     totals,
 )
 from auditor_ai.evals import runner as runner_module
-from auditor_ai.evals.clients import Timed
+from auditor_ai.evals.clients import PRICES_PER_MILLION, Timed
 from auditor_ai.evals.metrics import Calibration, bucket
 from auditor_ai.evals.runner import (
     EXIT_OK,
@@ -170,8 +173,8 @@ def test_cost_from_prices() -> None:
         cache_read_tokens=500_000,
         cache_write_tokens=0,
     )
-    assert cost_usd("claude-opus-5-5", usage) == pytest.approx(4.0 + 2.0 + 0.10)
-    assert cost_usd("oracle", usage) == 0.0
+    assert cost_usd("claude-opus-5-5", usage) == Decimal("6.10")
+    assert cost_usd("oracle", usage) == Decimal("0")
     assert cost_usd("unknown-model", usage) is None
 
 
@@ -311,7 +314,7 @@ def test_oracle_scores_perfectly_on_the_synthetic_set() -> None:
     assert t.review_rate_for_cause is not None
     assert t.review_rate_for_cause < 1.0
     assert report.total_usage == LLMUsage()
-    assert report.total_cost_usd == 0.0
+    assert report.total_cost_usd == Decimal("0")
     assert report.taxonomy.startswith("ifrs_full ")
     assert len(report.prompt_sha256) == 64
     assert report.prompt_version == PROMPT_VERSION
@@ -412,10 +415,15 @@ def test_command_default_report_path(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(written) == 1
 
 
-def test_local_needs_a_model() -> None:
-    code, _, err = run("--client", "local")
+def test_local_without_any_model_exits_3(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AUDITOR_AI_LOCAL_LLM_MODEL", raising=False)
+    get_settings.cache_clear()
+    try:
+        code, _, err = run("--client", "local")
+    finally:
+        get_settings.cache_clear()
     assert code == EXIT_USAGE
-    assert "--client local needs --model" in err
+    assert "--client local needs --model or AUDITOR_AI_LOCAL_LLM_MODEL" in err
 
 
 def test_anthropic_is_refused_while_the_cloud_switch_is_off() -> None:
@@ -526,7 +534,9 @@ def test_command_runs_a_local_model(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert data["model"] == "qwen3"
     assert data["totals"]["unproposed"] == data["totals"]["accounts"]
     assert {kind for f in data["fixtures"] for kind in f["failures"]} == {"connection"}
-    assert data["total_cost_usd"] is None  # unknown model, no price
+    assert data["total_cost_usd"] == "0"  # a local model costs nothing, whatever its tag
+    assert data["local_llm_api"] == "openai"
+    assert data["machine"] == "unspecified"
 
 
 @pytest.mark.parametrize("override", [None, "claude-haiku-5-5"])
@@ -692,3 +702,180 @@ def test_summary_prints_abstained_review_load_and_unproposed_alone() -> None:
     assert "  abstained           100.0% (109/109)" in text
     assert "  review load         100.0%" in text
     assert "  unproposed          0" in text
+
+
+# --- Increment 4: Decimal cost, local settings, smoke, the prior-year row ------------------
+
+
+def test_cost_is_decimal_never_float() -> None:
+    usage = LLMUsage(1_000_000, 100_000, 500_000, 200_000)
+    cost = cost_usd("claude-opus-5-5", usage)
+    assert isinstance(cost, Decimal)
+    assert cost == Decimal("4") + Decimal("2") + Decimal("0.10") + Decimal("1.0")
+    assert cost_usd("local", LLMUsage(5, 5)) == Decimal("0")
+    for price in PRICES_PER_MILLION.values():
+        assert all(
+            isinstance(getattr(price, f), Decimal)
+            for f in ("input", "output", "cache_read", "cache_write")
+        )
+    for cls, name in ((FixtureRun, "cost_usd"), (EvalReport, "total_cost_usd")):
+        assert "float" not in str(cls.__dataclass_fields__[name].type)
+    report = run_evals(oracle_per_fixture, "oracle", "oracle", Settings(_env_file=None))
+    data = report.to_dict()
+    assert data["total_cost_usd"] == "0"  # a string in the JSON, never a number
+    assert data["fixtures"][0]["cost_usd"] == "0"
+    json.dumps(data)
+
+
+def test_report_records_local_api_and_machine() -> None:
+    report = run_evals(
+        oracle_per_fixture, "oracle", "oracle", Settings(_env_file=None, eval_machine="test box")
+    )
+    assert report.local_llm_api is None
+    assert report.machine == "test box"
+    data = report.to_dict()
+    assert data["local_llm_api"] is None
+    assert data["machine"] == "test box"
+
+
+class RefusingServer:
+    """Records every URL and timeout it is asked for, then refuses the connection."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, float]] = []
+
+    def open(self, http: Any, timeout: float) -> FakeResponse:
+        self.calls.append((http.full_url, timeout))
+        raise urllib.error.URLError("connection refused")
+
+
+def test_local_reads_the_model_and_url_from_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = RefusingServer()
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", server)
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_BASE_URL", "http://10.0.0.5:8000/v1")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS", "9")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_API", "ollama")
+    monkeypatch.setenv("AUDITOR_AI_EVAL_MACHINE", "test box")
+    get_settings.cache_clear()
+    target = tmp_path / "local.json"
+    try:
+        code, _, err = run("--client", "local", "--out", str(target))
+    finally:
+        get_settings.cache_clear()
+    assert code == EXIT_OK, err
+    assert server.calls
+    assert all(call == ("http://10.0.0.5:8000/api/chat", 9.0) for call in server.calls)
+    data = json.loads(target.read_text(encoding="utf-8"))
+    assert data["model"] == "qwen2.5:7b-instruct"
+    assert data["local_llm_api"] == "ollama"
+    assert data["machine"] == "test box"
+    assert data["total_cost_usd"] == "0"
+
+
+def test_local_flags_override_the_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RefusingServer()
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", server)
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "from-settings")
+    get_settings.cache_clear()
+    target = tmp_path / "local.json"
+    try:
+        code, _, _ = run(
+            "--client",
+            "local",
+            "--model",
+            "flag",
+            "--base-url",
+            "http://127.0.0.1:1/v1",
+            "--out",
+            str(target),
+        )
+    finally:
+        get_settings.cache_clear()
+    assert code == EXIT_OK
+    assert server.calls[0][0] == "http://127.0.0.1:1/v1/chat/completions"
+    assert json.loads(target.read_text(encoding="utf-8"))["model"] == "flag"
+
+
+class SmokeServer:
+    """Answers the OpenAI shape for whatever accounts it is asked about, one request counted."""
+
+    def __init__(self, valid: bool) -> None:
+        self.valid = valid
+        self.requests = 0
+
+    def open(self, http: Any, timeout: float) -> FakeResponse:
+        self.requests += 1
+        sent = json.loads(http.data.decode("utf-8"))
+        accounts = json.loads(sent["messages"][1]["content"])["accounts"]
+        mappings: list[dict[str, Any]] = [
+            {"code": a["code"], "line_id": "pl.revenue", "confidence": 0.7, "rationale": "r"}
+            for a in accounts
+        ]
+        if self.valid:
+            for m in mappings:
+                m["abstain"] = False
+        answer = {"message": {"content": json.dumps({"mappings": mappings})}}
+        body = {
+            "model": "qwen3:served",
+            "choices": [answer | {"finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+        }
+        return FakeResponse(json.dumps(body).encode("utf-8"))
+
+
+def test_smoke_reports_the_served_model_and_runs_no_eval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = SmokeServer(valid=True)
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", server)
+    target = tmp_path / "never.json"
+    code, out, err = run("--client", "local", "--model", "qwen3", "--smoke", "--out", str(target))
+    assert code == EXIT_OK, err
+    assert server.requests == 1  # two accounts, one batch; the eval loop never ran
+    assert "  served model        qwen3:served" in out
+    assert f"  PROMPT_VERSION      {PROMPT_VERSION}" in out
+    assert "  local_llm_api       openai" in out
+    assert "  schema accepted     yes" in out
+    assert "  latency             " in out
+    assert not target.exists()
+
+
+def test_smoke_stops_on_a_schema_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = SmokeServer(valid=False)
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", server)
+    target = tmp_path / "never.json"
+    code, out, _ = run("--client", "local", "--model", "qwen3", "--smoke", "--out", str(target))
+    assert code == EXIT_UNDETECTED
+    assert server.requests == 1
+    assert "  schema accepted     no (schema: field error(s): abstain (missing))" in out
+    assert not target.exists()
+
+
+def test_smoke_needs_the_local_client() -> None:
+    code, _, err = run("--client", "oracle", "--smoke")
+    assert code == EXIT_USAGE
+    assert "--smoke needs --client local" in err
+
+
+def test_prior_year_row_is_reproducible(tmp_path: Path) -> None:
+    first, second = tmp_path / "a.json", tmp_path / "b.json"
+    code, out, err = run("--client", "prior-year", "--out", str(first))
+    assert code == EXIT_OK, err
+    assert run("--client", "prior-year", "--out", str(second))[0] == EXIT_OK
+    a = json.loads(first.read_text(encoding="utf-8"))
+    b = json.loads(second.read_text(encoding="utf-8"))
+    assert a["totals"] == b["totals"]
+    assert a["client"] == a["model"] == "prior-year"
+    t = a["totals"]
+    assert t["fixtures"] == 1
+    assert t["accounts"] > 1
+    assert t["unproposed"] == 1  # the new bank loan has no prior-year mapping
+    assert t["undetected_errors"] == 0
+    assert a["total_usage"]["input_tokens"] == 0
+    assert a["total_cost_usd"] == "0"
+    assert a["fixtures"][0]["requests"] == 0
+    assert a["prompt_version"] == "none"
+    assert "Eval: prior-year (prior-year)" in out
