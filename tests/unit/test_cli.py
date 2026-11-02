@@ -3,6 +3,7 @@
 import io
 import json
 import shutil
+import urllib.error
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -709,6 +710,25 @@ def test_backend_local_proposes_through_a_fake_server(
     assert fake_local_server.requests == 1
     assert "Agent: 19 proposal(s), 0 abstention(s), in 1 request(s), 7 input and 3 output" in out
     assert "needs_review  agent" in out
+
+
+def test_local_server_down_leaves_every_account_unproposed(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Down:
+        def open(self, http: object, timeout: float) -> FakeBody:
+            raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", Down())
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED, err
+    assert "failed batch: connection (19 account(s) left unmapped)" in out
+    assert "FAIL  mapping_coverage" in out
+    assert "Traceback" not in out + err
 
 
 def test_backend_local_proposals_reach_the_review_screen(

@@ -318,6 +318,12 @@ Matches the prompt's description. Nothing differs.
 - Red: `10 failed, 47 passed in 10.23s`. Green: `57 passed in 17.83s`. Audit test 5 exists:
   `test_evals.py::test_cost_is_decimal_never_float`.
 
+### STEP 11 (3 Nov 2026): inc4(step 11): failure-matrix rows 26 to 30
+- Rows: local server down, model not pulled, schema ignored or rejected, non-local URL
+  refused, slow model. Every row names tests from steps 5 to 10.
+- One named test did not exist and was written: `tests/unit/test_cli.py::test_local_server_down_leaves_every_account_unproposed`
+  (`1 passed` on first run: the behaviour existed, the row needed a name).
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama
