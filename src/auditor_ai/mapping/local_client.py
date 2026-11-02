@@ -10,15 +10,19 @@ never billed in time twice. The host is checked before any socket is opened
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.mapping.llm import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage
+from auditor_ai.netguard import host_kind
 
 _SERVER_ERROR = 500
 """First HTTP status that is the server's fault, not the request's."""
+
+_ALLOWED_HOSTS = "localhost, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16"
 
 
 def _http_only_opener() -> urllib.request.OpenerDirector:
@@ -53,8 +57,14 @@ class LocalClient:
     api: Literal["openai", "ollama"] = "openai"
 
     def __post_init__(self) -> None:
+        """Refuse any host outside the local network before a socket exists. No override."""
         if not self.base_url.startswith(("http://", "https://")):
             raise LLMError(LLMErrorKind.CLIENT_ERROR, "base URL must be http or https")
+        if host_kind(self.base_url) not in ("loopback", "private"):
+            host = urllib.parse.urlsplit(self.base_url).hostname or self.base_url
+            raise LLMError(
+                LLMErrorKind.CLIENT_ERROR, f"{host} is not local; allowed: {_ALLOWED_HOSTS}"
+            )
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> "LocalClient":

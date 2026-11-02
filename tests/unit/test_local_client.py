@@ -103,6 +103,59 @@ def test_other_url_schemes_are_refused_at_construction() -> None:
     assert "http or https" in str(exc_info.value)
 
 
+# --- Host guard: client data never leaves the local network --------------------------------
+
+LOCAL_URLS = [
+    "http://localhost:11434/v1",
+    "http://127.0.0.1:11434/v1",
+    "http://127.4.5.6/v1",
+    "http://[::1]:11434/v1",
+    "http://192.168.1.20:11434/v1",
+    "http://10.0.0.5:8000/v1",
+    "http://172.16.0.1/v1",
+    "http://172.31.255.254/v1",
+]
+NON_LOCAL_URLS = [
+    "http://8.8.8.8/v1",
+    "http://172.32.0.1/v1",
+    "http://169.254.1.1/v1",
+    "https://api.openai.com/v1",
+    "http://ollama.example.com/v1",
+    "http://",
+]
+
+
+@pytest.mark.parametrize("url", LOCAL_URLS)
+def test_local_hosts_construct(url: str) -> None:
+    assert LocalClient(url, "m").base_url == url
+
+
+@pytest.mark.parametrize("url", NON_LOCAL_URLS)
+def test_non_local_hosts_are_refused_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    calls = fake_opener(monkeypatch, {"choices": []})
+    with pytest.raises(LLMError) as exc_info:
+        LocalClient(url, "m")
+    assert exc_info.value.kind is LLMErrorKind.CLIENT_ERROR
+    assert "is not local; allowed: localhost, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16" in str(
+        exc_info.value
+    )
+    assert calls == []
+
+
+def test_the_refusal_names_the_host_and_nothing_else() -> None:
+    with pytest.raises(LLMError, match=r"^client_error: api\.openai\.com is not local"):
+        LocalClient("https://api.openai.com/v1/secret-path", "m")
+
+
+def test_from_settings_applies_the_host_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_BASE_URL", "https://api.openai.com/v1")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "m")
+    with pytest.raises(LLMError, match="not local"):
+        LocalClient.from_settings(Settings(_env_file=None))
+
+
 # --- Requests and replies (OpenAI shape) -----------------------------------------------------
 
 

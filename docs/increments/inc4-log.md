@@ -265,6 +265,14 @@ Matches the prompt's description. Nothing differs.
   `grep -rn "evals" src/auditor_ai/mapping` → nothing. Audit test 4 exists:
   `test_local_client.py::test_the_mapping_package_never_imports_evals`.
 
+### STEP 7 (3 Nov 2026): inc4(step 7): host guard in the client
+- `LocalClient.__post_init__` calls `host_kind` and raises `CLIENT_ERROR` "<host> is not local;
+  allowed: …" unless loopback or private. The message carries the hostname only, never the path.
+  `from_settings` inherits it. No override setting.
+- Red: `8 failed, 26 passed in 0.59s`. Green: `34 passed in 0.13s`. Audit test 1 exists:
+  `test_local_client.py::test_non_local_hosts_are_refused_before_any_request` (six URLs; the fake
+  opener records zero calls).
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama
