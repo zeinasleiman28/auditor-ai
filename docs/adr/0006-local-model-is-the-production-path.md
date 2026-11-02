@@ -17,8 +17,11 @@ machine or LAN (Ollama, llama.cpp, vLLM) keeps every byte local.
 - **A backend selector**, `AUDITOR_AI_LLM_BACKEND`: `none` (default) refuses to
   run the agent; `local` is the production path; `anthropic` stays for synthetic
   data and evals only and still needs `AUDITOR_AI_CLOUD_LLM_ENABLED=true`. One
-  factory (`mapping/factory.py::make_llm_client`) reads it; the CLI and the eval
-  runner ask the factory, never an adapter directly.
+  factory (`mapping/factory.py::make_llm_client`) reads it; the CLI asks the
+  factory, never an adapter directly. `auditor-ai-eval --client local|anthropic`
+  is the explicit choice for that evals-only command and does not read the
+  setting (its local path still goes through the factory and the host guard;
+  its cloud path still needs the cloud switch).
 - **A host guard with no override** (`netguard.host_kind`): the local client
   refuses, at construction and before any socket is opened, every base URL whose
   host is not `localhost`, 127.0.0.0/8, ::1, 10/8, 172.16/12 or 192.168/16. A

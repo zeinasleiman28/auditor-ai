@@ -341,6 +341,26 @@ Matches the prompt's description. Nothing differs.
   Windows machine); CLAUDE.md Layout lines for `netguard.py`, `mapping/local_client.py`,
   `mapping/factory.py` and the backend settings.
 
+### REVIEW (2 Nov 2026): inc4(review): fresh-context findings
+A read-only subagent answered the five questions over `git diff main...inc4-local-model`:
+1. Client data to a non-local host with `llm_backend=local`: **none**. Both paths (CLI and eval)
+   reach `LocalClient.__post_init__` before a socket; the opener has no redirect handler and no
+   proxy handler (verified against a local 302 and `HTTP_PROXY`); IPv4-mapped and link-local
+   IPv6, `127.1`, `0x7f000001`, userinfo tricks are all refused or fail to resolve.
+2. Model call with `llm_backend=none`: **none in the CLI**. `auditor-ai-eval --client local|
+   anthropic` picks the backend from its flag and does not read the setting; by design for an
+   evals-only command, now stated in ADR 0006.
+3. Float near money or cost: **none** (hits are seconds, rates and docstrings; grep pasted in
+   the review).
+4. Hollow tests: **none**. Two gaps closed here: the opener's redirect/proxy refusal is now
+   asserted (`test_the_real_opener_follows_no_redirect_and_uses_no_proxy`) and the runner
+   refuses a non-local `--base-url` with exit 3 and zero requests
+   (`test_local_refuses_a_non_local_base_url`). Failure-matrix row 29 names both.
+5. Production imports of evals/synthetic: **none** outside those two packages.
+Noted, not changed: `EXIT_SMOKE_FAILED` and `EXIT_UNDETECTED` are both 1 (the spec says exit 1);
+the scheme check is case-sensitive (fail-closed); a 3xx reply reads `HTTP 302` (safe, terse).
+Green: `1145 passed`, 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 2 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama
@@ -443,4 +463,42 @@ Paste the summary block it prints (nothing in it is client data) and I fill the 
 
 ## PR TEXT
 
-(written at STOP 2)
+Title: `Increment 4: the local model is the production path`
+
+Body (plain text, no attribution line):
+
+```
+AUDITOR_AI_LLM_BACKEND selects the agent's model: none (default, refuses), local
+(production: Ollama or any OpenAI-compatible server on this machine or the LAN),
+anthropic (synthetic data and evals only; still needs the cloud switch). ADR 0006.
+
+- netguard.host_kind: loopback / private / public / name / invalid from the URL
+  text alone; never resolves a name.
+- mapping/local_client.LocalClient: the former eval-only client, now production;
+  standard library; refuses non-local hosts at construction, before any socket;
+  one request per batch, no retry; OpenAI and native Ollama wire shapes; 404
+  names the tag and the pull command.
+- mapping/factory.make_llm_client: the one place a client is chosen; the CLI
+  uses it; the SDK is imported only inside the anthropic branch.
+- Eval runner: --client local reads the settings (flags still win), --smoke
+  checks a model honours the schema before any eval, --client prior-year is the
+  no-model baseline; reports record wire shape and machine; cost is Decimal.
+- Docs: ADR 0006, README "Run with a local model", docs/eval-results.md
+  (oracle and prior-year rows filled, local row pending), docs/firm-deployment.md,
+  failure-matrix rows 26-30, roadmap "Increments after step 9".
+
+Behaviour change: --agent on the cloud now needs AUDITOR_AI_LLM_BACKEND=anthropic
+as well as the cloud switch (default none exits 3 naming the variable).
+
+Tests: 1027 passed on main -> 1145 passed, coverage 100%, poe check green on
+every commit. No new dependency. git ls-files data/private evals/results .env
+prints only the two tracked placeholders.
+
+Pending (not in this PR): the local eval row needs a pulled model; commands are
+in docs/increments/inc4-log.md under COMMANDS FOR ZEINA.
+```
+
+Things Zeina does herself: pull the model and run the three commands (then paste the summary
+so the local row is filled as `inc4(review): fill eval rows`); push `inc4-local-model`, open
+PR B against `main`, read the one diff the week plan names, merge when CI is green; read
+`docs/firm-deployment.md` once as the firm would.

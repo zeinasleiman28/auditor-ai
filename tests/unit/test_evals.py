@@ -854,6 +854,17 @@ def test_smoke_stops_on_a_schema_failure(tmp_path: Path, monkeypatch: pytest.Mon
     assert not target.exists()
 
 
+def test_local_refuses_a_non_local_base_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = RefusingServer()
+    monkeypatch.setattr(clients_module, "_HTTP_ONLY", server)
+    code, _, err = run(
+        "--client", "local", "--model", "m", "--base-url", "https://api.openai.com/v1"
+    )
+    assert code == EXIT_USAGE
+    assert "api.openai.com is not local" in err
+    assert server.calls == []
+
+
 def test_smoke_needs_the_local_client() -> None:
     code, _, err = run("--client", "oracle", "--smoke")
     assert code == EXIT_USAGE

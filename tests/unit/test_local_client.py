@@ -8,6 +8,7 @@ import ast
 import contextlib
 import json
 import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -383,6 +384,14 @@ def test_exactly_one_request_per_complete(
     with contextlib.suppress(LLMError):
         client.complete(REQUEST)
     assert len(calls) == 1
+
+
+def test_the_real_opener_follows_no_redirect_and_uses_no_proxy() -> None:
+    """A 3xx to another host, or an HTTP_PROXY variable, must not move the request."""
+    handlers = {type(h) for h in local_client_module._HTTP_ONLY.handlers}
+    assert urllib.request.HTTPRedirectHandler not in handlers
+    assert urllib.request.ProxyHandler not in handlers
+    assert urllib.request.HTTPHandler in handlers
 
 
 def test_the_real_opener_cannot_open_file_urls() -> None:
