@@ -31,6 +31,7 @@ from auditor_ai.evals.runner import (
     git_commit,
     main,
     oracle_per_fixture,
+    print_summary,
     same_client,
 )
 from auditor_ai.mapping import (
@@ -554,3 +555,89 @@ def test_a_truncated_local_answer_carries_its_real_usage(monkeypatch: pytest.Mon
         client.complete(REQUEST)
     assert exc_info.value.kind == LLMErrorKind.TRUNCATED
     assert exc_info.value.usage == LLMUsage(50, 8000, 0, 0)
+
+
+# --- Abstentions are their own bucket -----------------------------------------------------------
+
+
+def test_abstained_is_its_own_bucket_and_the_buckets_add_up() -> None:
+    truth = {"1": "a", "2": "b", "3": "c", "4": "d"}
+    triaged = [decision("1", "a", 0.95, ()), decision("2", "x", 0.95)]  # auto-passed, needs review
+    score = score_fixture("demo", truth, {}, triaged, frozenset(), abstained={"3"})
+    assert (score.auto_passed, score.needs_review, score.abstained, score.unproposed) == (
+        1,
+        1,
+        1,
+        1,
+    )
+    assert score.auto_passed + score.needs_review + score.abstained + score.unproposed == 4
+    assert score.abstention_rate == 0.25
+    assert score.review_load == 0.75  # needs review + abstained + unproposed, over accounts
+    assert score.review_rate == 0.5  # unchanged: over proposals
+
+
+def test_an_account_both_decided_and_abstained_fails_the_builder() -> None:
+    with pytest.raises(ValueError, match="buckets"):
+        score_fixture("demo", {"1": "a"}, {}, [decision("1", "a")], frozenset(), abstained={"1"})
+
+
+def test_an_abstention_outside_the_truth_is_ignored() -> None:
+    score = score_fixture("demo", {"1": "a"}, {}, [], frozenset(), abstained={"zzz"})
+    assert (score.abstained, score.unproposed) == (0, 1)
+
+
+def test_totals_carry_abstention_rate_and_review_load() -> None:
+    a = score_fixture(
+        "a", {"1": "x", "2": "x"}, {}, [decision("1", "x")], frozenset(), abstained={"2"}
+    )
+    b = score_fixture("b", {"3": "y"}, {}, [], frozenset())
+    t = totals([a, b])
+    assert (t.auto_passed, t.needs_review, t.abstained, t.unproposed, t.accounts) == (0, 1, 1, 1, 3)
+    assert t.abstention_rate == pytest.approx(1 / 3)
+    assert t.review_load == 1.0
+    assert t.unproposed == 1  # still its own number
+    assert totals([]).abstention_rate is None
+    assert totals([]).review_load is None
+
+
+class AlwaysAbstains:
+    def complete(self, request: LLMRequest) -> LLMReply:
+        accounts = json.loads(request.user)["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "rationale": "The name gives no information.",
+                "abstain": True,
+                "line_id": None,
+                "confidence": 0.3,
+            }
+            for a in accounts
+        ]
+        return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(10, 5, 0, 0))
+
+
+def test_the_report_records_abstentions_as_their_own_field() -> None:
+    report = run_evals(same_client(AlwaysAbstains()), "fake", "abstainer", Settings(_env_file=None))
+    t = report.totals
+    assert t.accounts == 109
+    assert (t.auto_passed, t.needs_review, t.abstained, t.unproposed) == (0, 0, 109, 0)
+    assert t.accuracy == 0.0
+    assert t.abstention_rate == 1.0
+    assert t.review_load == 1.0
+    assert t.review_rate is None  # no proposals
+    assert t.undetected_errors == 0
+    written = report.to_dict()["totals"]
+    assert written["abstained"] == 109
+    assert written["abstention_rate"] == 1.0
+    assert written["review_load"] == 1.0
+    assert written["unproposed"] == 0
+
+
+def test_summary_prints_abstained_review_load_and_unproposed_alone() -> None:
+    report = run_evals(same_client(AlwaysAbstains()), "fake", "abstainer", Settings(_env_file=None))
+    out = io.StringIO()
+    print_summary(report, out)
+    text = out.getvalue()
+    assert "  abstained           100.0% (109/109)" in text
+    assert "  review load         100.0%" in text
+    assert "  unproposed          0" in text

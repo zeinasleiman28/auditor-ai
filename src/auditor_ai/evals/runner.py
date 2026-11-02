@@ -97,6 +97,8 @@ class EvalReport:
             "rare_accuracy": self.totals.rare_accuracy,
             "review_rate": self.totals.review_rate,
             "review_rate_for_cause": self.totals.review_rate_for_cause,
+            "abstention_rate": self.totals.abstention_rate,
+            "review_load": self.totals.review_load,
             "calibration_accuracy": self.totals.calibration.accuracy(),
         }
         for run, fixture in zip(data["fixtures"], self.fixtures, strict=True):
@@ -157,7 +159,14 @@ def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Har
     )
     result = proposer.propose_accounts(tb, list(truth.mappings))
     triaged = triage_all(tb, result.decisions, harness.rules)
-    score = score_fixture(truth.name, truth.mappings, truth.acceptable, triaged, harness.rare)
+    score = score_fixture(
+        truth.name,
+        truth.mappings,
+        truth.acceptable,
+        triaged,
+        harness.rare,
+        abstained={a.code for a in result.abstained},
+    )
     released = try_release(tb, mapping_decisions(truth, tb), harness.taxonomy)
     return FixtureRun(
         score=score,
@@ -257,6 +266,11 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
         file=out,
     )
     print(f"  undetected errors   {t.undetected_errors} (target 0)", file=out)
+    print(
+        f"  abstained           {_percent(t.abstention_rate)} ({t.abstained}/{t.accounts})",
+        file=out,
+    )
+    print(f"  review load         {_percent(t.review_load)}", file=out)
     print(f"  unproposed          {t.unproposed}", file=out)
     for name, accuracy in sorted(t.calibration.accuracy().items()):
         print(

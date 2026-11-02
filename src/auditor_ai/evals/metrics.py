@@ -14,6 +14,7 @@ that keeps the balance sheet balanced. The target is zero.
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 
 from auditor_ai.domain import MappingDecision, MappingStatus
@@ -79,23 +80,59 @@ class FixtureScore:
     undetected_errors: int
     """Wrong proposals nothing but the first-sight flag would stop."""
     unproposed: int
-    """Accounts the proposer gave nothing for (a failed batch)."""
+    """Accounts the proposer gave nothing for (a failed batch). Abstentions are not here."""
     calibration: Calibration
+    abstained: int = 0
+    """Accounts the model declined to map; they go to the accountant unmapped."""
 
     @property
     def accuracy(self) -> float | None:
         return self.correct / self.accounts if self.accounts else None
 
+    @property
+    def needs_review(self) -> int:
+        return self.reviewed
 
-def score_fixture(
+    @property
+    def auto_passed(self) -> int:
+        """Proposals no human must act on. With the three other buckets, adds up to accounts."""
+        return self.proposed - self.reviewed
+
+    @property
+    def review_rate(self) -> float | None:
+        return self.reviewed / self.proposed if self.proposed else None
+
+    @property
+    def abstention_rate(self) -> float | None:
+        return self.abstained / self.accounts if self.accounts else None
+
+    @property
+    def review_load(self) -> float | None:
+        """Share of accounts a human must handle: reviewed, abstained or unproposed."""
+        load = self.reviewed + self.abstained + self.unproposed
+        return load / self.accounts if self.accounts else None
+
+
+def score_fixture(  # noqa: PLR0913 (one optional extra, keyword-only)
     name: str,
     truth: Mapping[str, str],
     acceptable: Mapping[str, Sequence[str]],
     triaged: Sequence[MappingDecision],
     rare: frozenset[str],
+    *,
+    abstained: AbstractSet[str] = frozenset(),
 ) -> FixtureScore:
-    """Score triaged proposals against the fixture's truth."""
+    """Score triaged proposals against the fixture's truth.
+
+    ``abstained`` holds the codes the model declined to map. An abstained code
+    outside the truth is ignored; one that also has a decision is a bug in the
+    caller, since every account belongs to exactly one bucket.
+    """
     by_code = {d.account.code: d for d in triaged if d.account.code in truth}
+    abstained_here = {code for code in abstained if code in truth}
+    both = abstained_here & by_code.keys()
+    if both:
+        raise ValueError(f"{len(both)} account(s) are in two buckets: decided and abstained")
     counts: dict[str, int] = {}
     correct_by_bucket: dict[str, int] = {}
     correct = rare_correct = reviewed = reviewed_for_cause = undetected = 0
@@ -127,8 +164,9 @@ def score_fixture(
         reviewed=reviewed,
         reviewed_for_cause=reviewed_for_cause,
         undetected_errors=undetected,
-        unproposed=len(truth) - len(by_code),
+        unproposed=len(truth) - len(by_code) - len(abstained_here),
         calibration=Calibration(counts, correct_by_bucket),
+        abstained=len(abstained_here),
     )
 
 
@@ -147,10 +185,28 @@ class Totals:
     undetected_errors: int
     unproposed: int
     calibration: Calibration
+    abstained: int = 0
 
     @property
     def accuracy(self) -> float | None:
         return self.correct / self.accounts if self.accounts else None
+
+    @property
+    def needs_review(self) -> int:
+        return self.reviewed
+
+    @property
+    def auto_passed(self) -> int:
+        return self.proposed - self.reviewed
+
+    @property
+    def abstention_rate(self) -> float | None:
+        return self.abstained / self.accounts if self.accounts else None
+
+    @property
+    def review_load(self) -> float | None:
+        load = self.reviewed + self.abstained + self.unproposed
+        return load / self.accounts if self.accounts else None
 
     @property
     def rare_accuracy(self) -> float | None:
@@ -185,4 +241,5 @@ def totals(scores: Sequence[FixtureScore]) -> Totals:
         undetected_errors=sum(s.undetected_errors for s in scores),
         unproposed=sum(s.unproposed for s in scores),
         calibration=Calibration(counts, correct),
+        abstained=sum(s.abstained for s in scores),
     )
