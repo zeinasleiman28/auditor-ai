@@ -8,9 +8,13 @@ imports it (a static test enforces this).
 
 ```sh
 uv run poe eval                                   # oracle: harness check, no model, zero cost
-uv run auditor-ai-eval --client anthropic         # cloud model (needs AUDITOR_AI_CLOUD_LLM_ENABLED=true)
-uv run auditor-ai-eval --client local --base-url http://localhost:11434/v1 --model <name>
+uv run auditor-ai-eval --client prior-year        # saved mappings reused on the two-year fixture, no model
+uv run auditor-ai-eval --client local --smoke     # two invented accounts: does the model honour the schema?
+uv run auditor-ai-eval --client local             # the local model from .env (or --model TAG --base-url URL)
+uv run auditor-ai-eval --client anthropic         # cloud model (needs the cloud switch and AUDITOR_AI_LLM_BACKEND=anthropic)
 ```
+
+Aggregate results per model are kept in [docs/eval-results.md](../docs/eval-results.md).
 
 Each run prints a summary and writes a JSON report to `evals/results/`
 (gitignored). The report holds metrics, counts, tokens, cost and latency per
@@ -39,17 +43,22 @@ the release gates.
 | Unproposed | Accounts the proposer gave nothing for (a failed batch). |
 | Calibration | Accuracy per confidence bucket (0-0.5, 0.5-0.7, 0.7-0.9, 0.9-1.0). |
 | Truth through gates | How many fixtures release from their own truth; the two-currency fixture is blocked by design (ADR 0004). |
-| Tokens, cost, latency | Per fixture and in total. Every request that left the process is charged: the usage the provider reported (recorded before the answer is judged, so a refused, truncated or malformed answer still counts), or, when nothing came back, the worst case of the output limit plus a generous input estimate; `estimated_requests` says how many were charged that way. `thinking_tokens` is the reasoning share of the billed output. Cost uses `PRICES_PER_MILLION` in `evals/clients.py`; an unknown model gets no cost, never a guess. |
+| Tokens, cost, latency | Per fixture and in total. Every request that left the process is charged: the usage the provider reported (recorded before the answer is judged, so a refused, truncated or malformed answer still counts), or, when nothing came back, the worst case of the output limit plus a generous input estimate; `estimated_requests` says how many were charged that way. `thinking_tokens` is the reasoning share of the billed output. Cost is `Decimal` from `PRICES_PER_MILLION` in `evals/clients.py` and is written to the JSON as text; an unknown model gets no cost, never a guess; a local model costs 0. The report also records the wire shape (`local_llm_api`) and the machine (`AUDITOR_AI_EVAL_MACHINE`), so latency is comparable. |
 
 ## Clients
 
 - **oracle**: answers from the truth. Validates the harness (100%, zero
   undetected errors) and gives the cost floor.
-- **anthropic**: the cloud adapter behind the cloud switch.
-- **local**: any OpenAI-compatible endpoint (Ollama, llama.cpp, vLLM) through
-  the standard library; nothing leaves the machine when the URL is local.
-  This is the privacy comparison: the same metrics, plus cost, tokens and
-  latency, for a local and a cloud model.
+- **prior-year**: no model. The 2024 truth of the two-year fixture is saved as a
+  client's mappings and `PriorYearProposer` proposes 2025; the deterministic
+  baseline a model must beat on a second period.
+- **local**: the production client (`auditor_ai.mapping.local_client.LocalClient`),
+  an OpenAI-compatible or native Ollama endpoint through the standard library. The
+  host guard refuses any address outside loopback and RFC 1918 before a request
+  is made. `--smoke` sends two invented accounts first and exits 1 if the schema
+  is not honoured. This is the privacy comparison: the same metrics, plus cost,
+  tokens and latency, for a local and a cloud model.
+- **anthropic**: the cloud adapter, synthetic data only, behind the cloud switch.
 
 ## Dataset
 

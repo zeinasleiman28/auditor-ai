@@ -87,12 +87,20 @@ Run `uv run poe check` before declaring any change done.
 
 - `src/auditor_ai/domain/`: Pydantic contracts (implemented).
 - `src/auditor_ai/config.py`: all configuration (implemented). Read settings via `get_settings()` only.
+  `AUDITOR_AI_LLM_BACKEND` (`none` default, `local`, `anthropic`) selects the model backend;
+  the `AUDITOR_AI_LOCAL_LLM_*` settings describe the local server (ADR 0006).
+- `src/auditor_ai/netguard.py`: `host_kind(url)`, the host guard (loopback, private, public,
+  name, invalid) from the URL text alone; never resolves a name.
 - `src/auditor_ai/taxonomy/`: taxonomy models and YAML loader (implemented).
 - `src/auditor_ai/mapping/`: chart rules (loaded from `taxonomies/charts/`), triage,
   `MappingProposer`, saved per-client mappings and their `prior_year` reuse,
-  the LLM agent (`agent.py` over the `LLMClient` seam in `llm.py`; the
-  Anthropic adapter in `anthropic_client.py` is off unless
-  `AUDITOR_AI_CLOUD_LLM_ENABLED=true`) (implemented).
+  the LLM agent (`agent.py` over the `LLMClient` seam in `llm.py`), the local
+  model client `local_client.py` (`LocalClient`: the production path, standard
+  library, one request per batch, refuses non-local hosts), the backend factory
+  `factory.py` (`make_llm_client`, the only place that picks a client; imports the
+  adapter lazily), and the Anthropic adapter `anthropic_client.py` (synthetic data
+  and evals only; off unless `AUDITOR_AI_CLOUD_LLM_ENABLED=true` and
+  `AUDITOR_AI_LLM_BACKEND=anthropic`) (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.

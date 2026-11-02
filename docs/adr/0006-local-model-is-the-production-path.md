@@ -45,6 +45,16 @@ therefore two explicit switches away from a real client file.
 - Quality is measured per local model on the synthetic set
   (`docs/eval-results.md`): accuracy, review load, latency per batch on a
   named machine, cost 0. The firm chooses a model from that table.
+- The trade-off, measured rather than assumed:
+
+  | | Local model (production) | Cloud model (synthetic data, evals) |
+  |---|---|---|
+  | Client data leaves the machine | Never (host guard, no override) | Yes; forbidden for client files |
+  | Cost per TB | 0 | Priced per token (`evals/clients.py`) |
+  | Latency per batch | Minutes on a CPU-only machine | Seconds |
+  | Mapping quality | Per model, `docs/eval-results.md` | Per model, same table |
+  | Dependencies | None beyond the standard library | The `anthropic` SDK |
+  | Operations | Ollama installed and running on the firm's machine | An API key and a network |
 - Latency on a CPU-only machine is minutes per batch, so the timeout is 300 s
   by default and a run can lower `AUDITOR_AI_LLM_BATCH_SIZE`.
 - The eval's cost figures are `Decimal` (principle 6); the local rows are

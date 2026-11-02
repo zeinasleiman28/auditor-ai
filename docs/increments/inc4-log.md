@@ -334,6 +334,13 @@ Matches the prompt's description. Nothing differs.
 - Dates: the step entries above said 3 Nov; the session ran on the evening of 2 Nov (the
   reports and commits are stamped 2 Nov UTC). Corrected in this commit.
 
+### STEP 13 (2 Nov 2026): inc4(step 13): docs
+- ADR 0006 completed with the trade-off table; README "Run with a local model";
+  `docs/roadmap.md` "Increments after step 9" (1–3 done, 4 done, 5 next, 5b and 6 planned) and
+  the step 7 result updated; `docs/firm-deployment.md` (ten numbered steps for the firm's
+  Windows machine); CLAUDE.md Layout lines for `netguard.py`, `mapping/local_client.py`,
+  `mapping/factory.py` and the backend settings.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 2 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama

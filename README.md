@@ -60,10 +60,38 @@ uv run auditor-ai review data/synthetic/tb_small_usd.csv \
 `my_mappings.yaml` lists quoted `"code": "line id"` pairs; its lines are
 recorded as your decisions. Next period the saved mappings propose
 themselves, the last signed statements are the prior year for the
-year-over-year gate, and `--agent` asks the LLM about what is left (it
-needs `AUDITOR_AI_CLOUD_LLM_ENABLED=true` and a key in `.env`; keep it off
-for client data until the privacy design allows it). Exit codes: 0 ready or
-signed, 1 blocked or not signed, 2 the file could not be read, 3 usage.
+year-over-year gate, and `--agent` asks the model about what is left (see
+"Run with a local model"). Exit codes: 0 ready or signed, 1 blocked or not
+signed, 2 the file could not be read, 3 usage.
+
+## Run with a local model
+
+The agent's production path is a model on this machine or the firm's LAN
+([ADR 0006](docs/adr/0006-local-model-is-the-production-path.md)); the cloud
+adapter is for synthetic data and evals only.
+
+```sh
+# Once: install Ollama (https://ollama.com), then pull a model and note its tag.
+ollama pull qwen2.5:7b-instruct
+
+# In .env (copy .env.example): select the backend and the tag. No default tag: the
+# agent refuses to run without one.
+AUDITOR_AI_LLM_BACKEND=local
+AUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct
+
+# Does this model honour the answer schema? Two invented accounts, one request.
+uv run auditor-ai-eval --client local --smoke
+
+# Then review with the agent as above:
+uv run auditor-ai review ... --agent
+```
+
+What never leaves the machine: the model address must be `localhost`,
+127.0.0.0/8, ::1, 10/8, 172.16/12 or 192.168/16, checked before any request is
+sent, with no override. Account names travel to the local model as data;
+amounts never do. The firm's step-by-step page is
+[docs/firm-deployment.md](docs/firm-deployment.md); measured quality per model is
+in [docs/eval-results.md](docs/eval-results.md).
 
 ## Status
 
@@ -72,9 +100,9 @@ centralised configuration, CSV/Excel ingest, the taxonomy loader, chart rules
 as data, triage, the statement builder, six release gates, the release
 pipeline, fabricated trial balances with validated ground truth in
 [data/synthetic/](data/synthetic/README.md), saved per-client mappings reused
-next period, the LLM mapping agent behind a provider seam (cloud switch off by
-default), Excel export, the `auditor-ai` command and the review screen with a
-recorded sign-off. Tested with 100%
+next period, the LLM mapping agent behind a provider seam with a local model as
+the production path (cloud switch off by default), Excel export, the
+`auditor-ai` command and the review screen with a recorded sign-off. Tested with 100%
 coverage, Hypothesis property tests and mutation testing. Not implemented
 yet: PDF export, a web review screen, observability. Run `uv run poe eval` for the
 evaluation harness on the synthetic set. See
