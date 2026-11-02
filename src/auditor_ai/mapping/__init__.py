@@ -44,8 +44,10 @@ from auditor_ai.mapping.llm import (
     LLMReply,
     LLMRequest,
     LLMUsage,
+    estimate_input_tokens,
 )
 from auditor_ai.mapping.prior_year import PriorYearProposer, ReuseReport
+from auditor_ai.mapping.prompts import PromptError, PromptSpec, default_prompt
 from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes
 from auditor_ai.mapping.rules import ChartRules, ChartRulesError, ChartSpec, ClassRule
 from auditor_ai.mapping.saved import (
@@ -83,10 +85,14 @@ __all__ = [
     "MappingProposer",
     "MappingStore",
     "PriorYearProposer",
+    "PromptError",
+    "PromptSpec",
     "ReuseReport",
     "SavedMapping",
     "SavedMappingsError",
     "TriagePolicy",
+    "default_prompt",
+    "estimate_input_tokens",
     "response_schema",
     "review_flags",
     "save_final_mappings",

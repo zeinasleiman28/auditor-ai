@@ -39,6 +39,9 @@ from auditor_ai.mapping import (
     LLMClient,
     LLMError,
     LLMUsage,
+    PromptError,
+    PromptSpec,
+    default_prompt,
     system_prompt,
 )
 from auditor_ai.statements import triage_all, try_release
@@ -97,6 +100,8 @@ class EvalReport:
             "rare_accuracy": self.totals.rare_accuracy,
             "review_rate": self.totals.review_rate,
             "review_rate_for_cause": self.totals.review_rate_for_cause,
+            "abstention_rate": self.totals.abstention_rate,
+            "review_load": self.totals.review_load,
             "calibration_accuracy": self.totals.calibration.accuracy(),
         }
         for run, fixture in zip(data["fixtures"], self.fixtures, strict=True):
@@ -146,15 +151,32 @@ class Harness:
     rules: ChartRules
     rare: frozenset[str]
     batch_size: int
+    max_output_tokens: int
+    prompt: PromptSpec
+    """Read once from the run's settings, so every fixture and the report's hash use it."""
 
 
 def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Harness) -> FixtureRun:
     tb = _ingest(truth, harness.directory)
     timed = Timed(client)
-    proposer = AgentProposer(timed, harness.taxonomy, harness.rules, harness.batch_size)
+    proposer = AgentProposer(
+        timed,
+        harness.taxonomy,
+        harness.rules,
+        harness.batch_size,
+        harness.max_output_tokens,
+        harness.prompt,
+    )
     result = proposer.propose_accounts(tb, list(truth.mappings))
     triaged = triage_all(tb, result.decisions, harness.rules)
-    score = score_fixture(truth.name, truth.mappings, truth.acceptable, triaged, harness.rare)
+    score = score_fixture(
+        truth.name,
+        truth.mappings,
+        truth.acceptable,
+        triaged,
+        harness.rare,
+        abstained={a.code for a in result.abstained},
+    )
     released = try_release(tb, mapping_decisions(truth, tb), harness.taxonomy)
     return FixtureRun(
         score=score,
@@ -197,8 +219,15 @@ def run_evals(
         check_against_taxonomy(truth, taxonomy)
     chosen = evaluable(truths)
     harness = Harness(
-        folder, taxonomy, rules, rare_lines(t.mappings for t in chosen), s.llm_batch_size
+        folder,
+        taxonomy,
+        rules,
+        rare_lines(t.mappings for t in chosen),
+        s.llm_batch_size,
+        s.llm_max_output_tokens,
+        default_prompt(taxonomy, s),
     )
+    system = system_prompt(taxonomy, rules, harness.prompt)
     runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
     usage = sum((r.usage for r in runs), LLMUsage())
     costs = [r.cost_usd for r in runs]
@@ -208,7 +237,7 @@ def run_evals(
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
         git_commit=git_commit(),
         taxonomy=f"{taxonomy.framework} {taxonomy.version}",
-        prompt_sha256=hashlib.sha256(system_prompt(taxonomy, rules).encode("utf-8")).hexdigest(),
+        prompt_sha256=hashlib.sha256(system.encode("utf-8")).hexdigest(),
         prompt_version=PROMPT_VERSION,
         dataset_sha256=dataset_hash(paths),
         fixtures=tuple(runs),
@@ -218,6 +247,7 @@ def run_evals(
         total_seconds=sum(r.seconds for r in runs),
         settings={
             "llm_batch_size": s.llm_batch_size,
+            "llm_max_output_tokens": s.llm_max_output_tokens,
             "auto_pass_confidence": s.auto_pass_confidence,
             "material_share": str(s.material_share),
         },
@@ -248,6 +278,11 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
         file=out,
     )
     print(f"  undetected errors   {t.undetected_errors} (target 0)", file=out)
+    print(
+        f"  abstained           {_percent(t.abstention_rate)} ({t.abstained}/{t.accounts})",
+        file=out,
+    )
+    print(f"  review load         {_percent(t.review_load)}", file=out)
     print(f"  unproposed          {t.unproposed}", file=out)
     for name, accuracy in sorted(t.calibration.accuracy().items()):
         print(
@@ -263,9 +298,16 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
     cost = "n/a" if report.total_cost_usd is None else f"${report.total_cost_usd:.4f}"
     print(
         f"  tokens {u.input_tokens} in / {u.output_tokens} out "
-        f"(cache read {u.cache_read_tokens}), cost {cost}, {report.total_seconds:.2f}s",
+        f"(thinking {u.thinking_tokens}, cache read {u.cache_read_tokens}), "
+        f"cost {cost}, {report.total_seconds:.2f}s",
         file=out,
     )
+    if u.estimated_requests:
+        print(
+            f"  {u.estimated_requests} request(s) returned nothing and are charged at the "
+            f"worst case (output limit plus an input estimate)",
+            file=out,
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -313,7 +355,11 @@ def main(
                 adapter.sdk, args.model, adapter.effort, adapter.max_output_tokens
             )
         client_for, model = same_client(adapter), adapter.model
-    report = run_evals(client_for, args.client, model, settings)
+    try:
+        report = run_evals(client_for, args.client, model, settings)
+    except PromptError as exc:
+        print(f"error: {exc}", file=err)
+        return EXIT_USAGE
     print_summary(report, out)
     target = (
         args.out

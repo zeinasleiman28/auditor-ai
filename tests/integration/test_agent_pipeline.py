@@ -80,7 +80,9 @@ def rules(ifrs: Taxonomy) -> ChartRules:
 def test_adversarial_names_go_through_the_agent_as_data(ifrs: Taxonomy, rules: ChartRules) -> None:
     truth, tb = load("tb_adversarial_names")
     model = TruthModel(truth.mappings)
-    result = AgentProposer(model, ifrs, rules, batch_size=40).propose_accounts(tb)
+    result = AgentProposer(
+        model, ifrs, rules, batch_size=40, max_output_tokens=8000
+    ).propose_accounts(tb)
     assert result.failures == ()
     assert len(result.decisions) == len(tb.rows)
 
@@ -137,7 +139,9 @@ def test_agent_handles_only_what_saved_mappings_left(
     assert left == ["164"]
 
     model = TruthModel(truth_2025.mappings)
-    agent = AgentProposer(model, ifrs, rules, batch_size=40).propose_accounts(tb_2025, left)
+    agent = AgentProposer(
+        model, ifrs, rules, batch_size=40, max_output_tokens=8000
+    ).propose_accounts(tb_2025, left)
     (request,) = model.requests
     assert [a["code"] for a in json.loads(request.user)["accounts"]] == ["164"]
     (loan,) = agent.decisions

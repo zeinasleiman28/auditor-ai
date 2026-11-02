@@ -1,0 +1,254 @@
+# Increment 4 log: the local model becomes the production path
+
+Spec: [inc4-5-prompt.md](inc4-5-prompt.md) (steps 0 to 13). Background: [inc4-plan.md](inc4-plan.md).
+Branches: step 1 on `fix/increment-3-prereqs`, steps 2 to 13 on `inc4-local-model` (based on it).
+Commits: `inc4(step N): <what>`, one per step, each after `uv run poe check` and
+`git ls-files data/private evals/results .env` (must print nothing).
+
+## PLAN
+
+Written once, 30 Oct 2026, before any code. Every step below is offline (no model call) except the
+live half of step 12. Baseline on `fix/increment-3-prereqs`: 1,021 tests collected, 1,015 green and
+the 6 uncommitted step 1 tests red; `main` is 971 green.
+
+### STEP 0: logs and spec in the repo (done, this commit)
+- Files: `docs/increments/inc4-log.md`, `inc5-log.md`, `inc4-plan.md` (copy of the 26 Oct plan),
+  `inc4-5-prompt.md` (the prompt's increment sections).
+- State check pasted under STEP LOG.
+
+### STEP 1: abstentions as their own eval bucket (`fix/increment-3-prereqs`)
+- `src/auditor_ai/evals/metrics.py`:
+  `FixtureScore.abstained: int`; properties `abstention_rate` (abstained / accounts, None when 0
+  accounts) and `review_load` ((reviewed + abstained + unproposed) / accounts);
+  `score_fixture(name, truth, acceptable, triaged, rare, abstained: AbstractSet[str] = frozenset())`;
+  a code both decided and abstained raises `ValueError` containing "buckets"; an abstained code
+  outside the truth is ignored; `unproposed` becomes accounts with neither a decision nor an
+  abstention. `Totals` gains `abstained` and the same two properties; `totals()` sums it.
+- `src/auditor_ai/evals/runner.py`: `run_fixture` passes `{a.code for a in result.abstained}`;
+  `EvalReport.to_dict` adds `abstained`, `abstention_rate`, `review_load` to `totals`;
+  `print_summary` prints `  abstained           <pct> (<n>/<accounts>)`, `  review load         <pct>`
+  and keeps `  unproposed          <n>`.
+- Tests: the six red tests in `tests/unit/test_evals.py` (already written) go green; no other test
+  changes.
+
+### STEP 2: `PromptError` is caught; settings reach the prompt
+- `src/auditor_ai/cli.py::main`: `PromptError` joins the `except` tuple (exit 3, `error: ...`).
+- `src/auditor_ai/evals/runner.py::main`: same, exit 3.
+- `src/auditor_ai/mapping/agent.py`: `AgentProposer` gains the field `prompt: PromptSpec | None = None`;
+  `create()` loads it once with `default_prompt(taxonomy, s)`; `propose_accounts` calls
+  `system_prompt(self.taxonomy, self.rules, self.prompt)`.
+- `runner.py`: `Harness` gains `prompt: PromptSpec`; `run_fixture` passes it to `AgentProposer`;
+  `prompt_sha256` hashes `system_prompt(taxonomy, rules, default_prompt(taxonomy, s))`.
+- Tests: `tests/unit/test_cli.py::test_a_broken_prompt_file_is_a_usage_error` (a tmp taxonomy dir
+  with a broken `prompts/mapping.yaml`, `run --agent` with the fake adapter: exit 3, `error:` on
+  stderr, no `Traceback` anywhere); `tests/unit/test_evals.py::test_a_broken_prompt_file_exits_3`
+  and `::test_run_evals_reads_the_prompt_from_the_configured_taxonomy_dir` (a prompt file whose
+  0.9 anchor meaning is a distinctive sentence; the fake client asserts that sentence is in the
+  system prompt it receives).
+
+### STEP 3: abstention through the CLI; prompt digest pinned
+- No production change expected. (6) `tests/unit/test_cli.py::test_review_shows_the_abstention_reason`
+  (fake adapter abstains on one account; `review` prints `the model abstained: <reason>` and exits
+  `EXIT_BLOCKED`) and `::test_run_counts_the_abstention` (`1 abstention(s)`). Both inject the fake
+  through `adapter_module.AnthropicClient.from_settings` as today; step 9 moves them to the factory.
+- (7) `tests/unit/test_prompts.py`: `PROMPT_DIGESTS = {PROMPT_VERSION: "<sha256>"}` over
+  `system_prompt(taxonomy, rules) + "\n" + json.dumps(response_schema(["1000", "2000"],
+  sorted(leaf_ids)), sort_keys=True)`; `test_prompt_text_and_schema_are_pinned_to_the_version`
+  fails with "bump PROMPT_VERSION" when either changes. The command used is pasted in STEP LOG.
+
+### STEP 4: settings
+- `src/auditor_ai/config.py`: `llm_backend`, `local_llm_base_url`, `local_llm_model`,
+  `local_llm_timeout_seconds`, `local_llm_api`, `eval_machine`, exactly as decided, with docstrings.
+- Tests in `tests/unit/test_config.py`: `test_local_model_defaults`, `test_local_fields_load_from_a_dotenv_file`
+  (a tmp `.env` with the six fields, `Settings(_env_file=path)`), `test_local_timeout_override`,
+  `test_unknown_backend_is_rejected`. See FINDING-1 for the "but not the key" half.
+
+### STEP 5: netguard
+- `src/auditor_ai/netguard.py::host_kind(url: str) -> Literal["loopback", "private", "public", "name", "invalid"]`
+  with `ipaddress` and `urllib.parse` only; never resolves a name.
+- `tests/unit/test_netguard.py::test_host_kind[...]`, parametrised with every URL in the spec.
+
+### STEP 6: the client moves to production code
+- `src/auditor_ai/mapping/local_client.py`: `LocalClient` (frozen dataclass: `base_url`, `model`,
+  `timeout_seconds=300.0`, `max_output_tokens=8000`, `api="openai"`), `from_settings`,
+  `complete`; `_http_only_opener`, `_HTTP_ONLY`, `_reply`, `_usage` move here. `__post_init__`
+  checks the scheme only (step 7 adds the host guard).
+- `src/auditor_ai/evals/clients.py`: imports `LocalClient`; `OpenAICompatibleClient = LocalClient`
+  with the one-release comment. `src/auditor_ai/mapping/__init__.py` exports `LocalClient`.
+- Tests: `tests/unit/test_local_client.py` (the copied client tests, against `LocalClient`, plus
+  `test_from_settings_without_a_model_names_the_variable`); the existing tests in
+  `tests/unit/test_evals.py` keep passing with one edit, see ASSUMPTION-2; the output of
+  `grep -rn "evals" src/auditor_ai/mapping` (nothing) is pasted.
+
+### STEP 7: host guard in the client
+- `LocalClient.__post_init__` calls `host_kind` and raises `LLMError(CLIENT_ERROR, "<host> is not
+  local; allowed: localhost, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16")` unless loopback or
+  private.
+- Tests: `tests/unit/test_local_client.py::test_local_hosts_construct[...]`,
+  `::test_non_local_hosts_are_refused_before_any_request[...]` (a fake opener counts zero calls).
+
+### STEP 8: native Ollama shape
+- `LocalClient.complete` with `api="ollama"`: `POST {base without /v1}/api/chat`, body
+  `{model, messages, stream: false, format: <schema>, options: {temperature: 0, num_predict: N}}`;
+  text from `message.content`; usage from `prompt_eval_count` / `eval_count`; `done_reason ==
+  "length"` is `TRUNCATED` with usage.
+- Tests (both shapes, fake opener): exact URL and whole body dict; reply; usage; truncation; 404 is
+  `CLIENT_ERROR` whose message is "model <tag> not found; run `ollama pull <tag>`"; refused
+  connection is `CONNECTION`; timeout is `TIMEOUT`; non-JSON body is `INVALID_JSON`; exactly one
+  request per `complete()` in every case.
+
+### STEP 9: factory and CLI
+- `src/auditor_ai/mapping/factory.py::make_llm_client(settings=None) -> LLMClient`: none raises
+  `LLMError(DISABLED, ...)` naming `AUDITOR_AI_LLM_BACKEND`; local returns
+  `LocalClient.from_settings`; anthropic imports the adapter inside the branch.
+- `cli._agent_decisions` uses the factory (an `LLMError` is still a `UsageError`, exit 3).
+- `docs/adr/0006-local-model-is-the-production-path.md` is started here with the behaviour change
+  (`--agent` now needs `AUDITOR_AI_LLM_BACKEND`); step 13 completes it.
+- Tests: the existing CLI agent tests gain only `monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND",
+  "anthropic")` (including `test_agent_off_by_default_is_a_clear_usage_error`, which keeps asserting
+  the cloud-switch text); new `test_backend_none_names_the_variable`,
+  `test_backend_local_without_a_model_names_the_variable`,
+  `test_backend_local_proposes_through_a_fake_server` (run output and review screen);
+  `tests/unit/test_factory.py`: each branch, and a fresh subprocess asserting `"anthropic" not in
+  sys.modules` after `import auditor_ai.mapping.factory`.
+
+### STEP 10: eval runner
+- `runner.py`: `--client local` reads `local_llm_base_url` / `local_llm_model` when `--base-url` /
+  `--model` are omitted (exit 3 naming `AUDITOR_AI_LOCAL_LLM_MODEL` when neither gives a model);
+  `--smoke` sends two invented accounts (ASSUMPTION-5) and prints served model, `PROMPT_VERSION`,
+  `local_llm_api`, `schema accepted: yes/no`, latency in seconds; exit 1 on a schema failure before
+  the eval loop. `EvalReport` gains `local_llm_api: str | None` and `machine: str`.
+  `--client prior-year` is added for the offline baseline row (ASSUMPTION-3).
+- Tests: `test_smoke_stops_on_a_schema_failure` (fake client counts one request),
+  `test_report_records_local_api_and_machine`, `test_local_without_any_model_exits_3`,
+  `test_prior_year_row_is_reproducible`.
+
+### STEP 11: failure-matrix rows 25 to 29
+- `docs/failure-matrix.md`: local server down; model not pulled; schema ignored or rejected;
+  non-local URL refused; slow model (timeout, one request, no retry). Each names a step 5 to 10 test.
+
+### STEP 12: eval results
+- Offline now: `uv run poe eval` (oracle) and `auditor-ai-eval --client prior-year`;
+  `docs/eval-results.md` with those two rows filled and the local rows "pending: run the commands
+  in docs/increments/inc4-log.md". Live half: skipped (ASSUMPTION-1); exact commands under
+  COMMANDS FOR ZEINA.
+
+### STEP 13: docs, review, STOP 2
+- ADR 0006 completed; README "Run with a local model"; `docs/roadmap.md` "Increments after step 9";
+  `docs/firm-deployment.md`; CLAUDE.md Layout lines. Then the fresh-context review, `inc4(review)`
+  commits, PR TEXT, "READY FOR PR".
+
+### Options not taken
+- Keeping `_HTTP_ONLY` in `evals/clients.py` so the old tests stay byte-identical: it would make
+  production code read a name from the evals package (import direction reversed). Rejected.
+- A retry loop in `LocalClient`: the decision says one request per batch. Not added.
+- A default local model tag: fail closed instead (decision).
+
+## STEP LOG
+
+### STEP 0 (30 Oct 2026)
+State check, as found:
+```
+$ git branch --show-current
+fix/increment-3-prereqs
+$ git log --oneline main..HEAD
+e85cc9f fix(mapping): make the abstention reason a Rationale, like every mapping rationale
+9ffd716 fix(mapping): charge every request that left the process, real usage or worst case
+9eabb2d fix(mapping): send only the JSON Schema subset the structured-outputs API supports
+$ git status --short
+ M tests/unit/test_evals.py
+?? AUDIT-haiku.md
+?? AUDIT.md
+?? "Claude outputs/"
+$ git rev-parse --short main
+b03f4bd
+$ ls docs/increments src/auditor_ai/mapping/local_client.py src/auditor_ai/netguard.py \
+     src/auditor_ai/mapping/factory.py src/auditor_ai/web
+(none exist)
+$ grep -n "llm_backend\|local_llm" src/auditor_ai/config.py
+(nothing)
+$ uv run pytest -q --no-cov -p no:cacheprovider
+6 failed, 1015 passed in 15.76s      # the 6 are the uncommitted step 1 tests
+```
+Matches the prompt's description. Nothing differs.
+
+### STEP 1 (2 Nov 2026): `ce4f40d` feat(evals): count abstentions as their own bucket
+- `FixtureScore` and `Totals` gain `abstained`, `abstention_rate`, `review_load`; `score_fixture`
+  takes `abstained` (keyword-only) and raises "buckets" for a code both decided and abstained;
+  `unproposed` no longer includes abstentions (`metrics.py`, the only place it was miscounted).
+- The lint fix (missing `print_summary` import, one long line) went in the same commit: a lint-only
+  commit would have carried the six red tests and broken "green before every commit".
+- See FINDING-2. 1,021 passed.
+
+### STEP 2 (2 Nov 2026): `263532d` fix: handle PromptError in CLI and eval runner
+- As planned. Prompt digest checked before and after the change: system prompt
+  `b38df909…` (byte-identical to `main`) and prompt + schema `2949ba95…`, both unchanged.
+- Failure-matrix row 25. 1,024 passed.
+
+### STEP 3 (2 Nov 2026): `6ae1c2d` test(cli): abstention path; `a99e3e5` feat: pin prompt version
+- (6) `test_run_counts_the_abstention`, `test_review_shows_the_abstention_reason`: a fake that
+  abstains on the first account and proposes for the other 18. No production change was needed.
+- (7) `PROMPT_DIGESTS = {"3": "2949ba95…"}` in `tests/unit/test_prompts.py`. `main` is still v2
+  (`c9a77ee4…`); v3 exists because 9eabb2d changed the schema. Digest command, run from the repo
+  root: `uv run python <script>` computing
+  `sha256(system_prompt(IFRS, rules) + "\n" + json.dumps(response_schema(["1000", "2000"], leaves),
+  sort_keys=True))`, the same formula the test uses. The test was shown to fail when the schema
+  gains one key in memory. 1,027 passed.
+
+## ASSUMPTIONS
+
+- ASSUMPTION-1: the `<your_answers>` lines for models, server and machine were left as the
+  template placeholders, so they are read as `unknown`, `no`, `unknown`. A read-only loopback probe
+  (`curl http://127.0.0.1:11434/api/tags`, 2 s) found nothing listening on 30 Oct. Step 12's live
+  half is skipped; its commands are under COMMANDS FOR ZEINA. No model tag is guessed.
+- ASSUMPTION-2: the local-client tests in `tests/unit/test_evals.py` monkeypatch
+  `auditor_ai.evals.clients._HTTP_ONLY`. After step 6 the opener lives in
+  `auditor_ai.mapping.local_client`, so a patch on the evals module no longer reaches the client and
+  those tests would open real sockets. "Unchanged" cannot hold for them; the one edit is the patch
+  target (`local_client_module._HTTP_ONLY`). Their copies in `test_local_client.py` are the lasting
+  tests.
+- ASSUMPTION-3: the "prior-year (two-year fixture)" row of the eval table is produced by
+  `auditor-ai-eval --client prior-year`: 2024 truth saved as a `ClientMappings` set, the
+  `PriorYearProposer` run on the 2025 TB, triaged and scored against the 2025 truth, exactly as
+  `tests/integration/test_prior_year_reuse.py` does. Tokens and cost are zero; latency is the
+  proposer's wall clock. No new module.
+- ASSUMPTION-4: test-count baseline is 1,021 collected on this branch (1,015 green, 6 red), not the
+  971 of `main`; "final count ≥ 971 + new tests" is read against 1,021.
+- ASSUMPTION-5: the smoke test's two accounts are invented in code (a bank account in debit and a
+  sales account in credit, USD) inside a two-row balanced TB, so `AgentProposer.propose_accounts`
+  runs unchanged. The served model name comes from the `LLMReply` through a thin recording wrapper
+  in the runner.
+- ASSUMPTION-6: `AgentProposer` gains an optional `prompt` field (step 2). It is the smallest change
+  that lets `create()` honour the `Settings` it is given; direct constructors (the eval harness)
+  pass the spec explicitly.
+
+## FINDINGS
+
+- FINDING-1: the API key is readable from `.env` today. `Settings.model_config` sets
+  `env_file=".env"` for every field, `.env.example` lists `AUDITOR_AI_LLM_API_KEY`, and no test
+  asserts the key is environment-only. The spec's "the API key stays environment-only as today" is
+  not what the code does. Not changed in this increment (not in the decisions; smallest diff); the
+  step 4 `.env` test covers the six new fields only. See QUESTIONS FOR ZEINA.
+- FINDING-2: the six step 1 tests read three names the plan did not list: `auto_passed`,
+  `needs_review` and `FixtureScore.review_rate` (the test calls it "unchanged", but only `Totals`
+  had it). Added as properties over existing counts: `needs_review = reviewed`,
+  `auto_passed = proposed - reviewed`, `review_rate = reviewed / proposed`. The four buckets add up
+  to the account count by construction. No test was edited.
+
+## QUESTIONS FOR ZEINA
+
+- Q1 (from FINDING-1): keep reading the API key from `.env`, or make it environment-only with a test
+  in a later increment? Default taken: unchanged.
+- Q2: the three unfilled answer lines (models, server, machine). Fill them when you have the firm's
+  or your own machine ready; step 12's commands below need only the model tag.
+- Q3: the local suite takes about 9.9 s without coverage (`uv run pytest --no-cov`), against the
+  5 s budget in CLAUDE.md. It was already over before step 1. Not fixed this week, by your
+  decision; lower the `dev` Hypothesis counts or speed up the slow tests later?
+
+## COMMANDS FOR ZEINA
+
+(filled at each step; step 12's live commands will appear here)
+
+## PR TEXT
+
+(written at STOP 2)

@@ -191,3 +191,66 @@ def sample_truth() -> dict[str, str]:
 def make_approved() -> Any:
     """The ``approved`` helper, as a fixture."""
     return approved
+
+
+# --- The JSON Schema subset the structured-outputs API accepts ------------------------------
+
+SUPPORTED_SCHEMA_KEYWORDS = frozenset(
+    {
+        "type",
+        "properties",
+        "required",
+        "additionalProperties",
+        "items",
+        "enum",
+        "const",
+        "anyOf",
+        "allOf",
+        "$ref",
+        "$defs",
+        "format",
+    }
+)
+"""Per the Anthropic API reference, "JSON Schema Limitations", as cached on 2026-10-06:
+basic types, ``enum``, ``const``, ``anyOf``, ``allOf``, ``$ref``/``$defs``, string formats
+and ``additionalProperties: false``. Not supported there: ``minimum``, ``maximum``,
+``multipleOf``, ``minLength``, ``maxLength``, recursive schemas, other array constraints.
+The SDK posts a ``messages.create`` schema verbatim, so nothing else may appear."""
+
+BASIC_JSON_TYPES = frozenset({"object", "array", "string", "integer", "number", "boolean", "null"})
+
+
+def _subschemas(node: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every schema object reachable from ``node``, including ``node`` itself."""
+    found = [node]
+    for key in ("properties", "$defs"):
+        found += [s for child in node.get(key, {}).values() for s in _subschemas(child)]
+    if "items" in node:
+        found += _subschemas(node["items"])
+    for key in ("anyOf", "allOf"):
+        found += [s for child in node.get(key, []) for s in _subschemas(child)]
+    return found
+
+
+def assert_api_schema(schema: dict[str, Any]) -> None:
+    """Fail unless ``schema`` stays inside the documented subset, every ``type`` is one
+    string, every object forbids extra properties and requires every property it names."""
+    for node in _subschemas(schema):
+        unsupported = set(node) - SUPPORTED_SCHEMA_KEYWORDS
+        assert not unsupported, f"unsupported JSON Schema keyword(s): {sorted(unsupported)}"
+        if "type" in node:
+            assert isinstance(node["type"], str), f"type must be one string: {node['type']!r}"
+            assert node["type"] in BASIC_JSON_TYPES, node["type"]
+        if "additionalProperties" in node:
+            assert node["additionalProperties"] is False, "additionalProperties must be false"
+        if node.get("type") == "object":
+            assert node.get("additionalProperties") is False, "object allows extra properties"
+            assert sorted(node.get("required", [])) == sorted(node.get("properties", {})), (
+                "required must list every property"
+            )
+
+
+@pytest.fixture
+def api_schema_check() -> Any:
+    """The ``assert_api_schema`` check, as a fixture."""
+    return assert_api_schema

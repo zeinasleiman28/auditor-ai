@@ -1,5 +1,7 @@
 """The prompt file: its shape, its checks against the taxonomy, and its isolation from the evals."""
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -7,6 +9,8 @@ import openpyxl
 import pytest
 import yaml
 
+from auditor_ai.config import Settings
+from auditor_ai.mapping import PROMPT_VERSION, ChartRules, response_schema, system_prompt
 from auditor_ai.mapping.prompts import Example, PromptError, default_prompt, load_prompt
 from auditor_ai.taxonomy import Taxonomy, load_framework
 
@@ -134,3 +138,23 @@ def test_duplicate_key_is_refused(tmp_path: Path) -> None:
 def test_missing_file_names_the_file(tmp_path: Path) -> None:
     with pytest.raises(PromptError, match="cannot read prompt file"):
         load_prompt(tmp_path / "absent.yaml", IFRS)
+
+
+# --- The version is pinned to the text and the schema ------------------------------------------
+
+PROMPT_DIGESTS = {"3": "2949ba95664bca08ae8727b66a2a35f15b72df4b1934ec3996a53b75c1122d9d"}
+"""sha256 of the system prompt, a newline, and the response schema for two fixed codes, per
+``PROMPT_VERSION``. A new version adds a row; an old row is never edited."""
+
+
+def test_prompt_text_and_schema_are_pinned_to_the_version() -> None:
+    rules = ChartRules.load(IFRS, settings=Settings(_env_file=None))
+    leaves = sorted(i for i, line in IFRS.lines_by_id().items() if line.sign is not None)
+    text = system_prompt(IFRS, rules, load_prompt(PROMPT, IFRS))
+    schema = json.dumps(response_schema(["1000", "2000"], leaves), sort_keys=True)
+    digest = hashlib.sha256(f"{text}\n{schema}".encode()).hexdigest()
+    assert PROMPT_VERSION in PROMPT_DIGESTS, f"add PROMPT_DIGESTS[{PROMPT_VERSION!r}] = {digest!r}"
+    assert digest == PROMPT_DIGESTS[PROMPT_VERSION], (
+        "the prompt text or the response schema changed: bump PROMPT_VERSION in "
+        f"mapping/agent.py and add PROMPT_DIGESTS[<new version>] = {digest!r}"
+    )

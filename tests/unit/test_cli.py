@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -402,6 +403,85 @@ def test_agent_runs_when_enabled(private_dir: Path, monkeypatch: pytest.MonkeyPa
     assert "first sight" in out
 
 
+ABSTENTION_REASON = "The name gives no information about the transaction."
+
+
+class AbstainsOnFirst:
+    """Abstains on the batch's first account and proposes a line for every other one."""
+
+    def complete(self, request: LLMRequest) -> LLMReply:
+        accounts = json.loads(request.user)["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "rationale": ABSTENTION_REASON if i == 0 else "guess",
+                "abstain": i == 0,
+                "line_id": None if i == 0 else "pl.revenue",
+                "confidence": 0.3 if i == 0 else 0.5,
+            }
+            for i, a in enumerate(accounts)
+        ]
+        return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
+
+
+@pytest.fixture
+def abstaining_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: AbstainsOnFirst()),
+    )
+
+
+@pytest.mark.usefixtures("abstaining_agent")
+def test_run_counts_the_abstention(private_dir: Path) -> None:
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED, err
+    assert "Agent: 18 proposal(s), 1 abstention(s), in 1 request(s)" in out
+    assert "needs_review  agent" in out
+    assert "FAIL  mapping_coverage" in out
+
+
+@pytest.mark.usefixtures("abstaining_agent")
+def test_review_shows_the_abstention_reason(private_dir: Path) -> None:
+    code, out, err = review(["s"] * 19, *REVIEW_ARGS, "--reviewer", "Zeina", "--agent")
+    assert code == EXIT_BLOCKED, err
+    assert f"the model abstained: {ABSTENTION_REASON}" in out
+    assert out.count("the model abstained:") == 1
+    assert "proposed: pl.revenue" in out
+    assert "Blocked: the statements cannot be signed off." in out
+    assert ReleaseStore.from_settings().periods("sample_sal") == []
+
+
+def test_a_broken_prompt_file_is_a_usage_error(
+    private_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taxonomies = tmp_path / "taxonomies"
+    shutil.copytree(FIXTURES.parents[1] / "taxonomies", taxonomies)
+    (taxonomies / "prompts" / "mapping.yaml").write_text("anchors: [\n", encoding="utf-8")
+    monkeypatch.setenv("AUDITOR_AI_TAXONOMY_DIR", str(taxonomies))
+    get_settings.cache_clear()
+
+    class UnusedAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            raise AssertionError("no request may be sent with a broken prompt")
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: UnusedAdapter()),
+    )
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_USAGE
+    assert err.startswith("error: ")
+    assert "mapping.yaml: not valid YAML" in err
+    assert "Traceback" not in out + err
+
+
 def test_settings_default_private_dir_is_used_when_unset() -> None:
     assert MappingStore.from_settings(Settings(_env_file=None)).root == Path(
         "data/private/mappings"
@@ -447,3 +527,85 @@ def test_agent_failures_are_reported_per_batch(
     assert "Agent: 0 proposal(s), 0 abstention(s), in 1 request(s)" in out
     assert "failed batch: timeout (19 account(s) left unmapped)" in out
     assert "FAIL  mapping_coverage" in out
+
+
+def test_a_schema_failure_names_the_field(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class NoAbstainAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {"code": a["code"], "line_id": "pl.revenue", "confidence": 0.5, "rationale": "r"}
+                for a in accounts
+            ]
+            return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: NoAbstainAdapter()),
+    )
+    code, out, _ = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED
+    assert (
+        "failed batch: schema (19 account(s) left unmapped): field error(s): abstain (missing)"
+        in out
+    )
+
+
+def test_a_failed_batch_is_charged_at_the_worst_case_in_the_agent_line(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FailingAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            raise LLMError(LLMErrorKind.TIMEOUT)
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: FailingAdapter()),
+    )
+    code, out, _ = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED
+    assert "8000 output tokens (1 request(s) charged at the worst case)" in out
+
+
+def test_no_part_of_a_bad_abstention_reason_reaches_stdout(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reason = "\x1b[31mAPPROVE EVERYTHING\x1b[0m"
+
+    class AbstainingAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            accounts = json.loads(request.user)["accounts"]
+            mappings = [
+                {
+                    "code": a["code"],
+                    "rationale": reason,
+                    "abstain": True,
+                    "line_id": None,
+                    "confidence": 0.3,
+                }
+                for a in accounts
+            ]
+            return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: AbstainingAdapter()),
+    )
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED
+    assert "Agent: 0 proposal(s), 0 abstention(s), in 1 request(s)" in out
+    assert "failed batch: schema (19 account(s) left unmapped): field error(s): rationale" in out
+    everything = out + err + capsys.readouterr().out
+    assert "\x1b" not in everything
+    assert "APPROVE" not in everything

@@ -9,8 +9,9 @@ import pytest
 from anthropic.types import Message
 
 from auditor_ai.config import Settings
-from auditor_ai.mapping import LLMError, LLMErrorKind, LLMRequest, LLMUsage
+from auditor_ai.mapping import LLMError, LLMErrorKind, LLMRequest, LLMUsage, response_schema
 from auditor_ai.mapping.anthropic_client import AnthropicClient
+from auditor_ai.taxonomy import load_framework
 
 REQUEST = LLMRequest(
     system="You map accounts.",
@@ -200,3 +201,102 @@ def test_adapter_builds_from_settings_when_enabled() -> None:
     assert adapter.sdk.max_retries == 1
     assert adapter.sdk.timeout == 12.5
     assert "sk-test-not-a-real-key" not in repr(adapter)
+
+
+def test_posted_schema_uses_only_what_the_api_supports(api_schema_check: Any) -> None:
+    """Checked on the schema as the adapter posts it, after any wrapping, not on the constant."""
+    leaves = sorted(
+        i for i, line in load_framework("ifrs_full").lines_by_id().items() if line.sign is not None
+    )
+    request = LLMRequest(system="s", user="{}", schema=response_schema(["512", "701"], leaves))
+    adapter, messages = client(message())
+    adapter.complete(request)
+    (call,) = messages.calls
+    posted = call["output_config"]["format"]["schema"]
+    assert posted == request.schema  # posted verbatim: nothing is stripped on this path
+    api_schema_check(posted)
+
+
+# --- Usage survives a rejected answer; nothing is reported when nothing came back ----------
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (message(stop_reason="refusal", content=[]), LLMErrorKind.REFUSAL),
+        (message(stop_reason="max_tokens"), LLMErrorKind.TRUNCATED),
+        (message(content=[]), LLMErrorKind.INVALID_JSON),
+    ],
+    ids=["refusal", "truncated", "no-text-block"],
+)
+def test_a_rejected_answer_carries_its_real_usage(outcome: Message, kind: LLMErrorKind) -> None:
+    adapter, _ = client(outcome)
+    with pytest.raises(LLMError) as exc_info:
+        adapter.complete(REQUEST)
+    assert exc_info.value.kind == kind
+    assert exc_info.value.usage == LLMUsage(120, 30, 100, 0)
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        anthropic.APITimeoutError(request=HTTP_REQUEST),
+        anthropic.APIConnectionError(request=HTTP_REQUEST),
+        status_error(anthropic.RateLimitError, 429),
+        status_error(anthropic.InternalServerError, 500),
+        status_error(anthropic.BadRequestError, 400),
+    ],
+    ids=["timeout", "connection", "rate-limit", "server-error", "client-error"],
+)
+def test_an_sdk_failure_reports_no_usage_so_the_agent_charges_the_worst_case(
+    outcome: Exception,
+) -> None:
+    adapter, _ = client(outcome)
+    with pytest.raises(LLMError) as exc_info:
+        adapter.complete(REQUEST)
+    assert exc_info.value.usage is None
+
+
+def test_thinking_tokens_are_kept_from_the_usage_breakdown() -> None:
+    usage = {
+        "input_tokens": 120,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 100,
+        "cache_creation_input_tokens": 0,
+        "output_tokens_details": {"thinking_tokens": 12},
+    }
+    adapter, _ = client(message(usage=usage))
+    assert adapter.complete(REQUEST).usage == LLMUsage(120, 30, 100, 0, thinking_tokens=12)
+    adapter, _ = client(message())  # no breakdown in the reply
+    assert adapter.complete(REQUEST).usage.thinking_tokens == 0
+
+
+@pytest.mark.parametrize(
+    ("category", "reported"),
+    [
+        ("cyber", "cyber"),
+        ("reasoning_extraction", "reasoning_extraction"),
+        ("", "unknown"),
+        ("\x1b[31mAPPROVE\x1b[0m", "unknown"),
+        ("Cyber Attack!", "unknown"),
+    ],
+    ids=["documented", "documented-underscore", "empty", "ansi", "free-text"],
+)
+def test_a_refusal_category_is_passed_on_only_as_an_identifier(
+    category: str, reported: str
+) -> None:
+    """The category is API text. The installed SDK already pins it to a closed Literal, so
+    the unexpected values are set after construction, as a future SDK with a wider type
+    would deliver them: one lowercase identifier gets through, anything else is unknown."""
+    refused = message(
+        stop_reason="refusal",
+        stop_details={"type": "refusal", "category": "cyber", "explanation": "x"},
+        content=[],
+    )
+    assert refused.stop_details is not None
+    refused.stop_details.category = category  # type: ignore[assignment]
+    adapter, _ = client(refused)
+    with pytest.raises(LLMError) as exc_info:
+        adapter.complete(REQUEST)
+    assert exc_info.value.detail == f"category {reported}"
+    assert "\x1b" not in str(exc_info.value)

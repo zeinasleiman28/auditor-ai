@@ -60,6 +60,7 @@ from auditor_ai.mapping import (
     LLMError,
     MappingStore,
     PriorYearProposer,
+    PromptError,
     SavedMappingsError,
     save_final_mappings,
     unproposed_codes,
@@ -256,15 +257,20 @@ def _agent_decisions(
     except LLMError as exc:
         raise UsageError(f"the agent cannot run: {exc}") from exc
     result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(tb, codes)
+    estimated = result.usage.estimated_requests
+    charged = f" ({estimated} request(s) charged at the worst case)" if estimated else ""
     print(
         f"Agent: {len(result.decisions)} proposal(s), {len(result.abstained)} abstention(s), "
         f"in {result.requests} request(s), "
-        f"{result.usage.input_tokens} input and {result.usage.output_tokens} output tokens.",
+        f"{result.usage.input_tokens} input and {result.usage.output_tokens} output tokens"
+        f"{charged}.",
         file=out,
     )
     for failure in result.failures:
+        detail = f": {failure.detail}" if failure.detail else ""
         print(
-            f"  failed batch: {failure.kind.value} ({failure.accounts} account(s) left unmapped)",
+            f"  failed batch: {failure.kind.value} ({failure.accounts} account(s) left unmapped)"
+            f"{detail}",
             file=out,
         )
     return list(result.decisions), {a.code: a.reason for a in result.abstained}
@@ -427,7 +433,7 @@ def main(
         if args.command == "review":
             return _review(args, result, _context(), out, read)
         return _run(args, result, _context(), out)
-    except (UsageError, SavedMappingsError, TaxonomyError) as exc:
+    except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
         print(f"error: {exc}", file=err)
         return EXIT_USAGE
 

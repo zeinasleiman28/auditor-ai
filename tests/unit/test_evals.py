@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from auditor_ai.evals.runner import (
     git_commit,
     main,
     oracle_per_fixture,
+    print_summary,
     same_client,
 )
 from auditor_ai.mapping import (
@@ -41,8 +43,10 @@ from auditor_ai.mapping import (
     LLMReply,
     LLMRequest,
     LLMUsage,
+    response_schema,
 )
 from auditor_ai.mapping import anthropic_client as adapter_module
+from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
 REQUEST = LLMRequest(
@@ -310,9 +314,9 @@ def test_oracle_scores_perfectly_on_the_synthetic_set() -> None:
     assert report.total_cost_usd == 0.0
     assert report.taxonomy.startswith("ifrs_full ")
     assert len(report.prompt_sha256) == 64
-    assert report.prompt_version == PROMPT_VERSION == "2"
+    assert report.prompt_version == PROMPT_VERSION
     written = report.to_dict()
-    assert written["prompt_version"] == "2"
+    assert written["prompt_version"] == PROMPT_VERSION
     assert written["prompt_sha256"] == report.prompt_sha256
     assert len(report.dataset_sha256) == 64
     names = {f.score.name for f in report.fixtures}
@@ -420,6 +424,56 @@ def test_anthropic_is_refused_while_the_cloud_switch_is_off() -> None:
     assert "switched off" in err
 
 
+def copy_taxonomies(tmp_path: Path) -> Path:
+    target = tmp_path / "taxonomies"
+    shutil.copytree(FIXTURES.parents[1] / "taxonomies", target)
+    return target
+
+
+def test_a_broken_prompt_file_exits_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    taxonomies = copy_taxonomies(tmp_path)
+    (taxonomies / "prompts" / "mapping.yaml").write_text("anchors: [\n", encoding="utf-8")
+    monkeypatch.setenv("AUDITOR_AI_TAXONOMY_DIR", str(taxonomies))
+    get_settings.cache_clear()
+    try:
+        code, out, err = run("--client", "oracle", "--out", str(tmp_path / "report.json"))
+    finally:
+        get_settings.cache_clear()
+    assert code == EXIT_USAGE
+    assert err.startswith("error: ")
+    assert "mapping.yaml: not valid YAML" in err
+    assert "Traceback" not in out + err
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_run_evals_reads_the_prompt_from_the_configured_taxonomy_dir(tmp_path: Path) -> None:
+    sentence = "Only a zebra would doubt this mapping."
+    taxonomies = copy_taxonomies(tmp_path)
+    prompt_file = taxonomies / "prompts" / "mapping.yaml"
+    text = prompt_file.read_text(encoding="utf-8")
+    marker = "      The name says what the line is"
+    assert marker in text
+    prompt_file.write_text(text.replace(marker, f"      {sentence}\n{marker}", 1), encoding="utf-8")
+    seen: list[str] = []
+
+    class Recording:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            seen.append(request.system)
+            return AlwaysAbstains().complete(request)
+
+    report = run_evals(
+        same_client(Recording()),
+        "fake",
+        "recording",
+        Settings(_env_file=None, taxonomy_dir=taxonomies),
+        FIXTURES,
+    )
+    assert seen
+    assert all(sentence in system for system in seen)
+    default = run_evals(oracle_per_fixture, "oracle", "oracle", Settings(_env_file=None))
+    assert report.prompt_sha256 != default.prompt_sha256
+
+
 def test_undetected_errors_set_the_exit_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -522,3 +576,119 @@ def test_command_runs_the_cloud_adapter_when_enabled(
 def test_the_real_opener_cannot_open_file_urls() -> None:
     with pytest.raises(urllib.error.URLError, match="unknown url type"):
         clients_module._HTTP_ONLY.open("file:///etc/hosts", timeout=1)
+
+
+def test_local_client_posts_a_schema_the_api_supports(
+    monkeypatch: pytest.MonkeyPatch, api_schema_check: Any
+) -> None:
+    """Checked on the body as posted, inside the OpenAI strict-mode wrapper."""
+    leaves = sorted(
+        i for i, line in load_framework("ifrs_full").lines_by_id().items() if line.sign is not None
+    )
+    request = LLMRequest("s", "{}", response_schema(["512", "701"], leaves))
+    body = {"choices": [{"message": {"content": '{"mappings": []}'}, "finish_reason": "stop"}]}
+    client, calls = local_client(monkeypatch, body)
+    client.complete(request)
+    ((http, _),) = calls
+    wrapper = json.loads(http.data.decode("utf-8"))["response_format"]["json_schema"]
+    assert wrapper["strict"] is True
+    assert wrapper["schema"] == request.schema  # posted verbatim
+    api_schema_check(wrapper["schema"])
+
+
+def test_a_truncated_local_answer_carries_its_real_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "choices": [{"message": {"content": "{}"}, "finish_reason": "length"}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 8000},
+    }
+    client, _ = local_client(monkeypatch, body)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind == LLMErrorKind.TRUNCATED
+    assert exc_info.value.usage == LLMUsage(50, 8000, 0, 0)
+
+
+# --- Abstentions are their own bucket -----------------------------------------------------------
+
+
+def test_abstained_is_its_own_bucket_and_the_buckets_add_up() -> None:
+    truth = {"1": "a", "2": "b", "3": "c", "4": "d"}
+    triaged = [decision("1", "a", 0.95, ()), decision("2", "x", 0.95)]  # auto-passed, needs review
+    score = score_fixture("demo", truth, {}, triaged, frozenset(), abstained={"3"})
+    assert (score.auto_passed, score.needs_review, score.abstained, score.unproposed) == (
+        1,
+        1,
+        1,
+        1,
+    )
+    assert score.auto_passed + score.needs_review + score.abstained + score.unproposed == 4
+    assert score.abstention_rate == 0.25
+    assert score.review_load == 0.75  # needs review + abstained + unproposed, over accounts
+    assert score.review_rate == 0.5  # unchanged: over proposals
+
+
+def test_an_account_both_decided_and_abstained_fails_the_builder() -> None:
+    with pytest.raises(ValueError, match="buckets"):
+        score_fixture("demo", {"1": "a"}, {}, [decision("1", "a")], frozenset(), abstained={"1"})
+
+
+def test_an_abstention_outside_the_truth_is_ignored() -> None:
+    score = score_fixture("demo", {"1": "a"}, {}, [], frozenset(), abstained={"zzz"})
+    assert (score.abstained, score.unproposed) == (0, 1)
+
+
+def test_totals_carry_abstention_rate_and_review_load() -> None:
+    a = score_fixture(
+        "a", {"1": "x", "2": "x"}, {}, [decision("1", "x")], frozenset(), abstained={"2"}
+    )
+    b = score_fixture("b", {"3": "y"}, {}, [], frozenset())
+    t = totals([a, b])
+    assert (t.auto_passed, t.needs_review, t.abstained, t.unproposed, t.accounts) == (0, 1, 1, 1, 3)
+    assert t.abstention_rate == pytest.approx(1 / 3)
+    assert t.review_load == 1.0
+    assert t.unproposed == 1  # still its own number
+    assert totals([]).abstention_rate is None
+    assert totals([]).review_load is None
+
+
+class AlwaysAbstains:
+    def complete(self, request: LLMRequest) -> LLMReply:
+        accounts = json.loads(request.user)["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "rationale": "The name gives no information.",
+                "abstain": True,
+                "line_id": None,
+                "confidence": 0.3,
+            }
+            for a in accounts
+        ]
+        return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(10, 5, 0, 0))
+
+
+def test_the_report_records_abstentions_as_their_own_field() -> None:
+    report = run_evals(same_client(AlwaysAbstains()), "fake", "abstainer", Settings(_env_file=None))
+    t = report.totals
+    assert t.accounts == 109
+    assert (t.auto_passed, t.needs_review, t.abstained, t.unproposed) == (0, 0, 109, 0)
+    assert t.accuracy == 0.0
+    assert t.abstention_rate == 1.0
+    assert t.review_load == 1.0
+    assert t.review_rate is None  # no proposals
+    assert t.undetected_errors == 0
+    written = report.to_dict()["totals"]
+    assert written["abstained"] == 109
+    assert written["abstention_rate"] == 1.0
+    assert written["review_load"] == 1.0
+    assert written["unproposed"] == 0
+
+
+def test_summary_prints_abstained_review_load_and_unproposed_alone() -> None:
+    report = run_evals(same_client(AlwaysAbstains()), "fake", "abstainer", Settings(_env_file=None))
+    out = io.StringIO()
+    print_summary(report, out)
+    text = out.getvalue()
+    assert "  abstained           100.0% (109/109)" in text
+    assert "  review load         100.0%" in text
+    assert "  unproposed          0" in text
