@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -421,6 +422,56 @@ def test_anthropic_is_refused_while_the_cloud_switch_is_off() -> None:
     code, _, err = run("--client", "anthropic")
     assert code == EXIT_USAGE
     assert "switched off" in err
+
+
+def copy_taxonomies(tmp_path: Path) -> Path:
+    target = tmp_path / "taxonomies"
+    shutil.copytree(FIXTURES.parents[1] / "taxonomies", target)
+    return target
+
+
+def test_a_broken_prompt_file_exits_3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    taxonomies = copy_taxonomies(tmp_path)
+    (taxonomies / "prompts" / "mapping.yaml").write_text("anchors: [\n", encoding="utf-8")
+    monkeypatch.setenv("AUDITOR_AI_TAXONOMY_DIR", str(taxonomies))
+    get_settings.cache_clear()
+    try:
+        code, out, err = run("--client", "oracle", "--out", str(tmp_path / "report.json"))
+    finally:
+        get_settings.cache_clear()
+    assert code == EXIT_USAGE
+    assert err.startswith("error: ")
+    assert "mapping.yaml: not valid YAML" in err
+    assert "Traceback" not in out + err
+    assert not (tmp_path / "report.json").exists()
+
+
+def test_run_evals_reads_the_prompt_from_the_configured_taxonomy_dir(tmp_path: Path) -> None:
+    sentence = "Only a zebra would doubt this mapping."
+    taxonomies = copy_taxonomies(tmp_path)
+    prompt_file = taxonomies / "prompts" / "mapping.yaml"
+    text = prompt_file.read_text(encoding="utf-8")
+    marker = "      The name says what the line is"
+    assert marker in text
+    prompt_file.write_text(text.replace(marker, f"      {sentence}\n{marker}", 1), encoding="utf-8")
+    seen: list[str] = []
+
+    class Recording:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            seen.append(request.system)
+            return AlwaysAbstains().complete(request)
+
+    report = run_evals(
+        same_client(Recording()),
+        "fake",
+        "recording",
+        Settings(_env_file=None, taxonomy_dir=taxonomies),
+        FIXTURES,
+    )
+    assert seen
+    assert all(sentence in system for system in seen)
+    default = run_evals(oracle_per_fixture, "oracle", "oracle", Settings(_env_file=None))
+    assert report.prompt_sha256 != default.prompt_sha256
 
 
 def test_undetected_errors_set_the_exit_code(

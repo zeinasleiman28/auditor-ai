@@ -314,6 +314,8 @@ class AgentProposer:
     batch_size: int
     max_output_tokens: int
     """The output limit the client sends; what a request that returned nothing is charged."""
+    prompt: PromptSpec | None = None
+    """The prompt content; ``None`` reads the default file on each call to ``propose_accounts``."""
 
     @classmethod
     def create(
@@ -323,8 +325,10 @@ class AgentProposer:
         rules: ChartRules,
         settings: Settings | None = None,
     ) -> "AgentProposer":
+        """Read the prompt file once, from ``settings``, so a bad file fails here."""
         s = settings or get_settings()
-        return cls(client, taxonomy, rules, s.llm_batch_size, s.llm_max_output_tokens)
+        prompt = default_prompt(taxonomy, s)
+        return cls(client, taxonomy, rules, s.llm_batch_size, s.llm_max_output_tokens, prompt)
 
     def propose(self, tb: TrialBalance) -> Sequence[MappingDecision]:
         """Proposals for every account of the TB (the ``MappingProposer`` contract)."""
@@ -336,7 +340,7 @@ class AgentProposer:
         Each code is proposed once even when it appears in several currencies.
         """
         accounts = self._accounts(tb, codes)
-        system = system_prompt(self.taxonomy, self.rules)
+        system = system_prompt(self.taxonomy, self.rules, self.prompt)
         leaf_ids = sorted(self._leaf_ids())
         decisions: list[MappingDecision] = []
         abstained: list[AgentAbstention] = []

@@ -2,6 +2,7 @@
 
 import io
 import json
+import shutil
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -400,6 +401,33 @@ def test_agent_runs_when_enabled(private_dir: Path, monkeypatch: pytest.MonkeyPa
     )
     assert "needs_review  agent" in out
     assert "first sight" in out
+
+
+def test_a_broken_prompt_file_is_a_usage_error(
+    private_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taxonomies = tmp_path / "taxonomies"
+    shutil.copytree(FIXTURES.parents[1] / "taxonomies", taxonomies)
+    (taxonomies / "prompts" / "mapping.yaml").write_text("anchors: [\n", encoding="utf-8")
+    monkeypatch.setenv("AUDITOR_AI_TAXONOMY_DIR", str(taxonomies))
+    get_settings.cache_clear()
+
+    class UnusedAdapter:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            raise AssertionError("no request may be sent with a broken prompt")
+
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: UnusedAdapter()),
+    )
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_USAGE
+    assert err.startswith("error: ")
+    assert "mapping.yaml: not valid YAML" in err
+    assert "Traceback" not in out + err
 
 
 def test_settings_default_private_dir_is_used_when_unset() -> None:

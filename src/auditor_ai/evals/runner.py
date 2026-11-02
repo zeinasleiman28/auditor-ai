@@ -39,6 +39,9 @@ from auditor_ai.mapping import (
     LLMClient,
     LLMError,
     LLMUsage,
+    PromptError,
+    PromptSpec,
+    default_prompt,
     system_prompt,
 )
 from auditor_ai.statements import triage_all, try_release
@@ -149,13 +152,20 @@ class Harness:
     rare: frozenset[str]
     batch_size: int
     max_output_tokens: int
+    prompt: PromptSpec
+    """Read once from the run's settings, so every fixture and the report's hash use it."""
 
 
 def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Harness) -> FixtureRun:
     tb = _ingest(truth, harness.directory)
     timed = Timed(client)
     proposer = AgentProposer(
-        timed, harness.taxonomy, harness.rules, harness.batch_size, harness.max_output_tokens
+        timed,
+        harness.taxonomy,
+        harness.rules,
+        harness.batch_size,
+        harness.max_output_tokens,
+        harness.prompt,
     )
     result = proposer.propose_accounts(tb, list(truth.mappings))
     triaged = triage_all(tb, result.decisions, harness.rules)
@@ -215,7 +225,9 @@ def run_evals(
         rare_lines(t.mappings for t in chosen),
         s.llm_batch_size,
         s.llm_max_output_tokens,
+        default_prompt(taxonomy, s),
     )
+    system = system_prompt(taxonomy, rules, harness.prompt)
     runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
     usage = sum((r.usage for r in runs), LLMUsage())
     costs = [r.cost_usd for r in runs]
@@ -225,7 +237,7 @@ def run_evals(
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
         git_commit=git_commit(),
         taxonomy=f"{taxonomy.framework} {taxonomy.version}",
-        prompt_sha256=hashlib.sha256(system_prompt(taxonomy, rules).encode("utf-8")).hexdigest(),
+        prompt_sha256=hashlib.sha256(system.encode("utf-8")).hexdigest(),
         prompt_version=PROMPT_VERSION,
         dataset_sha256=dataset_hash(paths),
         fixtures=tuple(runs),
@@ -343,7 +355,11 @@ def main(
                 adapter.sdk, args.model, adapter.effort, adapter.max_output_tokens
             )
         client_for, model = same_client(adapter), adapter.model
-    report = run_evals(client_for, args.client, model, settings)
+    try:
+        report = run_evals(client_for, args.client, model, settings)
+    except PromptError as exc:
+        print(f"error: {exc}", file=err)
+        return EXIT_USAGE
     print_summary(report, out)
     target = (
         args.out

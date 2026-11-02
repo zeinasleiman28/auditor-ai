@@ -60,6 +60,7 @@ from auditor_ai.mapping import (
     LLMError,
     MappingStore,
     PriorYearProposer,
+    PromptError,
     SavedMappingsError,
     save_final_mappings,
     unproposed_codes,
@@ -432,7 +433,7 @@ def main(
         if args.command == "review":
             return _review(args, result, _context(), out, read)
         return _run(args, result, _context(), out)
-    except (UsageError, SavedMappingsError, TaxonomyError) as exc:
+    except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
         print(f"error: {exc}", file=err)
         return EXIT_USAGE
 
