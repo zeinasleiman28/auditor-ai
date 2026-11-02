@@ -11,7 +11,7 @@ Written once, 30 Oct 2026, before any code. Every step below is offline (no mode
 live half of step 12. Baseline on `fix/increment-3-prereqs`: 1,021 tests collected, 1,015 green and
 the 6 uncommitted step 1 tests red; `main` is 971 green.
 
-### Revision (3 Nov 2026, after PR A; `week-plan.md` step A3)
+### Revision (2 Nov 2026, evening, after PR A; `week-plan.md` step A3)
 
 - State: PR A (#31, `fix/increment-3-prereqs`) is merged; `main` = `66a11fb`, clean tree,
   `1027 passed in 10.05s` (`uv run pytest -q --no-cov`). Branch `inc4-local-model` is cut from
@@ -156,7 +156,7 @@ the 6 uncommitted step 1 tests red; `main` is 971 green.
   `local_llm_api`, `schema accepted: yes/no`, latency in seconds; exit 1 on a schema failure before
   the eval loop. `EvalReport` gains `local_llm_api: str | None` and `machine: str`.
   `--client prior-year` is added for the offline baseline row (ASSUMPTION-3).
-- Cost in Decimal (added 3 Nov, Q4): `Price` fields, `cost_usd`, `FixtureRun.cost_usd` and
+- Cost in Decimal (added 2 Nov, Q4): `Price` fields, `cost_usd`, `FixtureRun.cost_usd` and
   `EvalReport.total_cost_usd` become `Decimal` (`Decimal | None` where None means "no price");
   `to_dict` writes them as strings; `PRICES_PER_MILLION["local"] = Price(0, 0)` and
   `run_fixture` prices `--client local` under the key `local`, so the table shows `0.00 (local)`
@@ -239,12 +239,12 @@ Matches the prompt's description. Nothing differs.
   sort_keys=True))`, the same formula the test uses. The test was shown to fail when the schema
   gains one key in memory. 1,027 passed.
 
-### STEP 4 (3 Nov 2026): inc4(step 4): local model settings
+### STEP 4 (2 Nov 2026): inc4(step 4): local model settings
 - Six fields in `config.py` as decided, with docstrings; the same six in `.env.example`.
 - Red: `6 failed, 13 passed in 0.53s` (`tests/unit/test_config.py`). Green: `19 passed in 0.21s`.
   `test_unknown_backend_is_rejected` also covers an unknown `local_llm_api` and a zero timeout.
 
-### STEP 5 (3 Nov 2026): inc4(step 5): host guard
+### STEP 5 (2 Nov 2026): inc4(step 5): host guard
 - `src/auditor_ai/netguard.py::host_kind`, standard library only, never resolves a name. The
   networks are listed explicitly; `ipaddress.is_private` was tried first and rejected because it
   also accepts documentation (2001:db8::/32), benchmarking and carrier-grade NAT ranges the
@@ -252,7 +252,7 @@ Matches the prompt's description. Nothing differs.
 - Red: `1 error in 1.68s` (module missing). Green: `26 passed in 0.07s`
   (`tests/unit/test_netguard.py`, 25 URLs plus a test that `socket.getaddrinfo` is never called).
 
-### STEP 6 (3 Nov 2026): inc4(step 6): the local client moves to mapping
+### STEP 6 (2 Nov 2026): inc4(step 6): the local client moves to mapping
 - `src/auditor_ai/mapping/local_client.py::LocalClient` is the former `OpenAICompatibleClient`
   with `from_settings`, `api`, the 300 s default and the http(s) check at construction (the
   existing ftp test still passes, since it constructs inside `pytest.raises`). The opener,
@@ -265,7 +265,7 @@ Matches the prompt's description. Nothing differs.
   `grep -rn "evals" src/auditor_ai/mapping` → nothing. Audit test 4 exists:
   `test_local_client.py::test_the_mapping_package_never_imports_evals`.
 
-### STEP 7 (3 Nov 2026): inc4(step 7): host guard in the client
+### STEP 7 (2 Nov 2026): inc4(step 7): host guard in the client
 - `LocalClient.__post_init__` calls `host_kind` and raises `CLIENT_ERROR` "<host> is not local;
   allowed: …" unless loopback or private. The message carries the hostname only, never the path.
   `from_settings` inherits it. No override setting.
@@ -273,7 +273,7 @@ Matches the prompt's description. Nothing differs.
   `test_local_client.py::test_non_local_hosts_are_refused_before_any_request` (six URLs; the fake
   opener records zero calls).
 
-### STEP 8 (3 Nov 2026): inc4(step 8): native Ollama shape
+### STEP 8 (2 Nov 2026): inc4(step 8): native Ollama shape
 - `LocalClient.complete` branches on `api`: `ollama` posts `{base without /v1}/api/chat` with
   `{model, messages, stream: false, format: <schema>, options: {temperature: 0, num_predict}}`,
   reads `message.content`, `prompt_eval_count` / `eval_count`, and `done_reason == "length"` is
@@ -282,7 +282,7 @@ Matches the prompt's description. Nothing differs.
 - Red: `8 failed, 55 passed in 0.37s`. Green: `63 passed in 0.24s`. Audit test 3 exists:
   `test_local_client.py::test_exactly_one_request_per_complete` (7 outcomes × 2 shapes).
 
-### STEP 9 (3 Nov 2026): inc4(step 9): backend selector in the CLI
+### STEP 9 (2 Nov 2026): inc4(step 9): backend selector in the CLI
 - `src/auditor_ai/mapping/factory.py::make_llm_client`; `cli._agent_decisions` calls it (an
   `LLMError` is still a `UsageError`, exit 3). The adapter import sits inside the `anthropic`
   branch; `mapping/__init__.py` does not re-export the factory, so the isolation tests hold.
@@ -298,7 +298,7 @@ Matches the prompt's description. Nothing differs.
   Audit test 2 exists: `test_cli.py::test_backend_none_names_the_variable`. The fresh-subprocess
   SDK check is `test_factory.py::test_importing_the_factory_does_not_load_the_sdk`.
 
-### STEP 10 (3 Nov 2026): inc4(step 10): eval runner on the local settings
+### STEP 10 (2 Nov 2026): inc4(step 10): eval runner on the local settings
 - `--client local` builds its client through the factory from a copy of the settings with
   `--model` / `--base-url` applied when given; with neither a model flag nor
   `AUDITOR_AI_LOCAL_LLM_MODEL` it exits 3 naming both. `--smoke` sends two invented USD accounts
@@ -318,15 +318,25 @@ Matches the prompt's description. Nothing differs.
 - Red: `10 failed, 47 passed in 10.23s`. Green: `57 passed in 17.83s`. Audit test 5 exists:
   `test_evals.py::test_cost_is_decimal_never_float`.
 
-### STEP 11 (3 Nov 2026): inc4(step 11): failure-matrix rows 26 to 30
+### STEP 11 (2 Nov 2026): inc4(step 11): failure-matrix rows 26 to 30
 - Rows: local server down, model not pulled, schema ignored or rejected, non-local URL
   refused, slow model. Every row names tests from steps 5 to 10.
 - One named test did not exist and was written: `tests/unit/test_cli.py::test_local_server_down_leaves_every_account_unproposed`
   (`1 passed` on first run: the behaviour existed, the row needed a name).
 
+### STEP 12 (2 Nov 2026): inc4(step 12): eval results, offline rows
+- `docs/eval-results.md` with the oracle row (`accuracy 100.0% (109/109)`, 0 undetected, review
+  load 100%) and the prior-year row (`90.9% (10/11)`, 1 unproposed, 0 undetected), both at cost
+  `0` and 0 tokens, from `evals/results/oracle-inc4.json` and `prior-year-inc4.json` (gitignored).
+- Live half not run: `GET /api/tags` on loopback was refused at this step (Ollama stopped since
+  the morning probe) and no model is pulled (Q5). The local row is "pending" with the exact
+  commands under COMMANDS FOR ZEINA. Nothing was sent anywhere.
+- Dates: the step entries above said 3 Nov; the session ran on the evening of 2 Nov (the
+  reports and commits are stamped 2 Nov UTC). Corrected in this commit.
+
 ## ASSUMPTIONS
 
-- ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama
+- ASSUMPTION-1 (revised 2 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama
   0.23.2, zero models) and the machine is known, but no model tag was given and none is pulled.
   Nothing is pulled by the agent (CLAUDE.md: ask before installing). Step 12's live half waits for
   a tag from Zeina (Q5); until then it is skipped, the offline rows are filled, and the exact
@@ -342,7 +352,7 @@ Matches the prompt's description. Nothing differs.
   `PriorYearProposer` run on the 2025 TB, triaged and scored against the 2025 truth, exactly as
   `tests/integration/test_prior_year_reuse.py` does. Tokens and cost are zero; latency is the
   proposer's wall clock. No new module.
-- ASSUMPTION-4 (superseded 3 Nov): the baseline is 1,027 green on `main` after PR A; "final count
+- ASSUMPTION-4 (superseded 2 Nov): the baseline is 1,027 green on `main` after PR A; "final count
   ≥ 971 + new tests" is read against 1,027.
 - ASSUMPTION-5: the smoke test's two accounts are invented in code (a bank account in debit and a
   sales account in credit, USD) inside a two-row balanced TB, so `AgentProposer.propose_accounts`
@@ -377,7 +387,7 @@ Matches the prompt's description. Nothing differs.
   had it). Added as properties over existing counts: `needs_review = reviewed`,
   `auto_passed = proposed - reviewed`, `review_rate = reviewed / proposed`. The four buckets add up
   to the account count by construction. No test was edited.
-- FINDING-3 (3 Nov): `git ls-files data/private evals/results .env` prints `data/private/.gitkeep`
+- FINDING-3 (2 Nov): `git ls-files data/private evals/results .env` prints `data/private/.gitkeep`
   and `data/private/README.md`, two placeholders tracked since before this branch. The pre-commit
   check is read as "nothing besides those two"; they hold no client data.
 
@@ -390,12 +400,12 @@ Matches the prompt's description. Nothing differs.
 - Q3: the local suite takes about 9.9 s without coverage (`uv run pytest --no-cov`), against the
   5 s budget in CLAUDE.md. It was already over before step 1. Not fixed this week, by your
   decision; lower the `dev` Hypothesis counts or speed up the slow tests later?
-- Q4 (3 Nov): the eval cost is a `float` today (`Price`, `cost_usd`, `FixtureRun.cost_usd`,
+- Q4 (2 Nov): the eval cost is a `float` today (`Price`, `cost_usd`, `FixtureRun.cost_usd`,
   `EvalReport.total_cost_usd`), which contradicts non-negotiable 1 and CLAUDE.md principle 6, and
   the "no float in cost" test cannot be written against it. Default taken: convert the cost path
   to `Decimal` in step 10 (evals only, four names, existing assertions become exact). Say "closed"
   to keep it, or "float stays" to drop the conversion and the test.
-- Q5 (3 Nov): no model is pulled. Run `ollama pull qwen2.5:7b-instruct` (about 4.7 GB) and give me
+- Q5 (2 Nov): no model is pulled. Run `ollama pull qwen2.5:7b-instruct` (about 4.7 GB) and give me
   the exact tag from `ollama list`; step 12's live half runs then, before or after the build. Until
   then the local rows are "pending".
 
@@ -406,13 +416,23 @@ Before step 12 (your terminal, once):
 ollama pull qwen2.5:7b-instruct
 ollama list
 ```
-Step 12 live half (filled in with the exact tag at that step; the shape is):
+Step 12 live half, in PowerShell from the repo root, with Ollama running (`ollama serve` or the
+tray app) and `<tag>` replaced by the line `ollama list` prints (expected `qwen2.5:7b-instruct`):
 ```
-AUDITOR_AI_LLM_BACKEND=local AUDITOR_AI_LOCAL_LLM_MODEL=<tag> AUDITOR_AI_LLM_BATCH_SIZE=10 \
-AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS=900 AUDITOR_AI_EVAL_MACHINE="Intel Core Ultra 7 155H, 31.4 GB, CPU" \
+$env:AUDITOR_AI_LLM_BACKEND = "local"
+$env:AUDITOR_AI_LOCAL_LLM_MODEL = "<tag>"
+$env:AUDITOR_AI_LLM_BATCH_SIZE = "10"
+$env:AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS = "900"
+$env:AUDITOR_AI_EVAL_MACHINE = "Intel Core Ultra 7 155H (16c/22t), 31.4 GB RAM, Intel Arc iGPU (CPU inference)"
 uv run auditor-ai-eval --client local --smoke
-# then, without --smoke, the full eval; and again with AUDITOR_AI_LOCAL_LLM_API=ollama if the smoke said "schema accepted: no"
+# If it prints "schema accepted     no", try the native shape and keep whichever says yes:
+$env:AUDITOR_AI_LOCAL_LLM_API = "ollama"
+uv run auditor-ai-eval --client local --smoke
+# Then the full run (minutes per batch on CPU; 109 accounts in 10 fixtures, about 12 batches):
+uv run auditor-ai-eval --client local --out evals/results/local-<tag>.json
 ```
+Paste the summary block it prints (nothing in it is client data) and I fill the local row of
+`docs/eval-results.md` as `inc4(review): fill eval rows`.
 
 ## PR TEXT
 

@@ -1,7 +1,7 @@
 # ADR 0006: The local model is the production path
 
 - Status: Accepted
-- Date: 2026-11-03
+- Date: 2026-11-02
 
 ## Context
 
