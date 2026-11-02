@@ -273,6 +273,15 @@ Matches the prompt's description. Nothing differs.
   `test_local_client.py::test_non_local_hosts_are_refused_before_any_request` (six URLs; the fake
   opener records zero calls).
 
+### STEP 8 (3 Nov 2026): inc4(step 8): native Ollama shape
+- `LocalClient.complete` branches on `api`: `ollama` posts `{base without /v1}/api/chat` with
+  `{model, messages, stream: false, format: <schema>, options: {temperature: 0, num_predict}}`,
+  reads `message.content`, `prompt_eval_count` / `eval_count`, and `done_reason == "length"` is
+  `TRUNCATED` with usage. Both shapes: HTTP 404 is `CLIENT_ERROR` "model <tag> not found; run
+  `ollama pull <tag>`". Still one request per call; the exception path has no loop.
+- Red: `8 failed, 55 passed in 0.37s`. Green: `63 passed in 0.24s`. Audit test 3 exists:
+  `test_local_client.py::test_exactly_one_request_per_complete` (7 outcomes × 2 shapes).
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama

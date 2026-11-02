@@ -5,6 +5,7 @@ copied here against ``LocalClient``; the alias and its tests go away next releas
 """
 
 import ast
+import contextlib
 import json
 import urllib.error
 from pathlib import Path
@@ -241,6 +242,147 @@ def test_posts_a_schema_the_api_supports(
     assert wrapper["strict"] is True
     assert wrapper["schema"] == request.schema  # posted verbatim
     api_schema_check(wrapper["schema"])
+
+
+def test_a_missing_model_is_named_with_the_pull_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = local_client(
+        monkeypatch,
+        urllib.error.HTTPError("u", 404, "nope", {}, None),  # type: ignore[arg-type]
+    )
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind is LLMErrorKind.CLIENT_ERROR
+    assert "model qwen3 not found; run `ollama pull qwen3`" in str(exc_info.value)
+
+
+# --- Native Ollama shape ------------------------------------------------------------------
+
+
+def ollama_client(monkeypatch: pytest.MonkeyPatch, outcome: Any) -> tuple[LocalClient, list[Any]]:
+    calls = fake_opener(monkeypatch, outcome)
+    client = LocalClient(
+        "http://localhost:11434/v1/",
+        "qwen3",
+        timeout_seconds=7.5,
+        max_output_tokens=512,
+        api="ollama",
+    )
+    return client, calls
+
+
+def test_ollama_request_and_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "model": "qwen3:8b",
+        "message": {"role": "assistant", "content": '{"mappings": []}'},
+        "done": True,
+        "done_reason": "stop",
+        "prompt_eval_count": 50,
+        "eval_count": 9,
+    }
+    client, calls = ollama_client(monkeypatch, body)
+    reply = client.complete(REQUEST)
+    ((http, timeout),) = calls
+    assert http.full_url == "http://localhost:11434/api/chat"  # the /v1 suffix is dropped
+    assert http.get_method() == "POST"
+    assert timeout == 7.5
+    assert json.loads(http.data.decode("utf-8")) == {
+        "model": "qwen3",
+        "messages": [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": REQUEST.user},
+        ],
+        "stream": False,
+        "format": {"type": "object"},
+        "options": {"temperature": 0, "num_predict": 512},
+    }
+    assert reply == LLMReply('{"mappings": []}', "qwen3:8b", LLMUsage(50, 9, 0, 0))
+
+
+@pytest.mark.parametrize(
+    "base_url", ["http://127.0.0.1:11434", "http://127.0.0.1:11434/", "http://127.0.0.1:11434/v1"]
+)
+def test_ollama_endpoint_from_any_base_url_spelling(
+    monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    calls = fake_opener(monkeypatch, {"message": {"content": "{}"}})
+    LocalClient(base_url, "m", api="ollama").complete(REQUEST)
+    assert calls[0][0].full_url == "http://127.0.0.1:11434/api/chat"
+
+
+def test_ollama_truncation_carries_its_usage(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = {
+        "message": {"content": "{"},
+        "done_reason": "length",
+        "prompt_eval_count": 50,
+        "eval_count": 512,
+    }
+    client, _ = ollama_client(monkeypatch, body)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind is LLMErrorKind.TRUNCATED
+    assert exc_info.value.usage == LLMUsage(50, 512, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (urllib.error.HTTPError("u", 500, "boom", {}, None), LLMErrorKind.SERVER_ERROR),  # type: ignore[arg-type]
+        (urllib.error.HTTPError("u", 404, "nope", {}, None), LLMErrorKind.CLIENT_ERROR),  # type: ignore[arg-type]
+        (TimeoutError(), LLMErrorKind.TIMEOUT),
+        (urllib.error.URLError("refused"), LLMErrorKind.CONNECTION),
+        (b"<html>", LLMErrorKind.INVALID_JSON),
+        ({"done": True}, LLMErrorKind.SCHEMA),
+        ({"message": {"content": None}}, LLMErrorKind.INVALID_JSON),
+        ([], LLMErrorKind.SCHEMA),
+    ],
+)
+def test_ollama_failures_become_kinds(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, kind: LLMErrorKind
+) -> None:
+    client, _ = ollama_client(monkeypatch, outcome)
+    with pytest.raises(LLMError) as exc_info:
+        client.complete(REQUEST)
+    assert exc_info.value.kind is kind
+
+
+def test_ollama_missing_model_is_named_with_the_pull_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = ollama_client(
+        monkeypatch,
+        urllib.error.HTTPError("u", 404, "nope", {}, None),  # type: ignore[arg-type]
+    )
+    with pytest.raises(LLMError, match="model qwen3 not found; run `ollama pull qwen3`"):
+        client.complete(REQUEST)
+
+
+# --- Exactly one request per complete(), whatever happens ----------------------------------
+
+OUTCOMES = [
+    {"choices": [{"message": {"content": "{}"}}], "message": {"content": "{}"}},  # success, both
+    urllib.error.HTTPError("u", 404, "nope", {}, None),  # type: ignore[arg-type]
+    urllib.error.HTTPError("u", 503, "busy", {}, None),  # type: ignore[arg-type]
+    TimeoutError(),
+    urllib.error.URLError("refused"),
+    b"<html>",
+    {
+        "choices": [{"message": {"content": "{}"}, "finish_reason": "length"}],
+        "done_reason": "length",
+    },
+]
+
+
+@pytest.mark.parametrize("api", ["openai", "ollama"])
+@pytest.mark.parametrize("outcome", OUTCOMES, ids=type)
+def test_exactly_one_request_per_complete(
+    monkeypatch: pytest.MonkeyPatch, api: Any, outcome: Any
+) -> None:
+    """No retry exists: a slow or failing model is never asked twice for one batch."""
+    calls = fake_opener(monkeypatch, outcome)
+    client = LocalClient("http://localhost:11434/v1", "m", api=api)
+    with contextlib.suppress(LLMError):
+        client.complete(REQUEST)
+    assert len(calls) == 1
 
 
 def test_the_real_opener_cannot_open_file_urls() -> None:

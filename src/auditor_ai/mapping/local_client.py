@@ -83,21 +83,38 @@ class LocalClient:
         )
 
     def complete(self, request: LLMRequest) -> LLMReply:
-        body = {
-            "model": self.model,
-            "messages": [
-                {"role": "system", "content": request.system},
-                {"role": "user", "content": request.user},
-            ],
-            "max_tokens": self.max_output_tokens,
-            "temperature": 0,
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": "mappings", "strict": True, "schema": dict(request.schema)},
-            },
-        }
-        http = urllib.request.Request(  # noqa: S310 (scheme checked; http-only opener)
-            f"{self.base_url.rstrip('/')}/chat/completions",
+        """One HTTP request, in the wire shape ``api`` names; no retry on any outcome."""
+        messages = [
+            {"role": "system", "content": request.system},
+            {"role": "user", "content": request.user},
+        ]
+        if self.api == "ollama":
+            url = f"{_without_v1(self.base_url)}/api/chat"
+            body: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "stream": False,
+                "format": dict(request.schema),
+                "options": {"temperature": 0, "num_predict": self.max_output_tokens},
+            }
+        else:
+            url = f"{self.base_url.rstrip('/')}/chat/completions"
+            body = {
+                "model": self.model,
+                "messages": messages,
+                "max_tokens": self.max_output_tokens,
+                "temperature": 0,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "mappings",
+                        "strict": True,
+                        "schema": dict(request.schema),
+                    },
+                },
+            }
+        http = urllib.request.Request(  # noqa: S310 (scheme and host checked; http-only opener)
+            url,
             data=json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
@@ -106,16 +123,34 @@ class LocalClient:
             with _HTTP_ONLY.open(http, timeout=self.timeout_seconds) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            server = exc.code >= _SERVER_ERROR
-            kind = LLMErrorKind.SERVER_ERROR if server else LLMErrorKind.CLIENT_ERROR
-            raise LLMError(kind, f"HTTP {exc.code}") from exc
+            raise self._http_error(exc.code) from exc
         except TimeoutError as exc:
             raise LLMError(LLMErrorKind.TIMEOUT) from exc
         except (urllib.error.URLError, OSError) as exc:
             raise LLMError(LLMErrorKind.CONNECTION) from exc
         except json.JSONDecodeError as exc:
             raise LLMError(LLMErrorKind.INVALID_JSON, "response body is not JSON") from exc
+        if self.api == "ollama":
+            return _ollama_reply(data, self.model)
         return _reply(data, self.model)
+
+    def _http_error(self, status: int) -> LLMError:
+        if status == _NOT_FOUND:
+            return LLMError(
+                LLMErrorKind.CLIENT_ERROR,
+                f"model {self.model} not found; run `ollama pull {self.model}`",
+            )
+        kind = LLMErrorKind.SERVER_ERROR if status >= _SERVER_ERROR else LLMErrorKind.CLIENT_ERROR
+        return LLMError(kind, f"HTTP {status}")
+
+
+_NOT_FOUND = 404
+
+
+def _without_v1(base_url: str) -> str:
+    """Ollama's native API lives beside ``/v1``, not under it."""
+    base = base_url.rstrip("/")
+    return base.removesuffix("/v1")
 
 
 def _reply(data: Any, model: str) -> LLMReply:
@@ -129,7 +164,21 @@ def _reply(data: Any, model: str) -> LLMReply:
         raise LLMError(
             LLMErrorKind.SCHEMA, "response lacks choices[0].message.content", usage
         ) from exc
-    if finish == "length":
+    return _text(data, model, text, finish == "length", usage)
+
+
+def _ollama_reply(data: Any, model: str) -> LLMReply:
+    usage = _ollama_usage(data)
+    try:
+        text = data["message"]["content"]
+        done_reason = data.get("done_reason")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise LLMError(LLMErrorKind.SCHEMA, "response lacks message.content", usage) from exc
+    return _text(data, model, text, done_reason == "length", usage)
+
+
+def _text(data: Any, model: str, text: Any, truncated: bool, usage: LLMUsage) -> LLMReply:
+    if truncated:
         raise LLMError(LLMErrorKind.TRUNCATED, "answer hit the output token limit", usage)
     if not isinstance(text, str):
         raise LLMError(LLMErrorKind.INVALID_JSON, "answer has no text", usage)
@@ -145,4 +194,14 @@ def _usage(data: Any) -> LLMUsage:
     return LLMUsage(
         input_tokens=int(raw.get("prompt_tokens", 0)),
         output_tokens=int(raw.get("completion_tokens", 0)),
+    )
+
+
+def _ollama_usage(data: Any) -> LLMUsage:
+    """Ollama reports counts at the top level; zero when the body carries none."""
+    if not isinstance(data, dict):
+        return LLMUsage()
+    return LLMUsage(
+        input_tokens=int(data.get("prompt_eval_count", 0)),
+        output_tokens=int(data.get("eval_count", 0)),
     )
