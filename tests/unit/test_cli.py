@@ -403,6 +403,58 @@ def test_agent_runs_when_enabled(private_dir: Path, monkeypatch: pytest.MonkeyPa
     assert "first sight" in out
 
 
+ABSTENTION_REASON = "The name gives no information about the transaction."
+
+
+class AbstainsOnFirst:
+    """Abstains on the batch's first account and proposes a line for every other one."""
+
+    def complete(self, request: LLMRequest) -> LLMReply:
+        accounts = json.loads(request.user)["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "rationale": ABSTENTION_REASON if i == 0 else "guess",
+                "abstain": i == 0,
+                "line_id": None if i == 0 else "pl.revenue",
+                "confidence": 0.3 if i == 0 else 0.5,
+            }
+            for i, a in enumerate(accounts)
+        ]
+        return LLMReply(json.dumps({"mappings": mappings}), "fake", LLMUsage(7, 3, 0, 0))
+
+
+@pytest.fixture
+def abstaining_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient,
+        "from_settings",
+        classmethod(lambda cls, s=None: AbstainsOnFirst()),
+    )
+
+
+@pytest.mark.usefixtures("abstaining_agent")
+def test_run_counts_the_abstention(private_dir: Path) -> None:
+    code, out, err = run(
+        "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
+    )
+    assert code == EXIT_BLOCKED, err
+    assert "Agent: 18 proposal(s), 1 abstention(s), in 1 request(s)" in out
+    assert "needs_review  agent" in out
+    assert "FAIL  mapping_coverage" in out
+
+
+@pytest.mark.usefixtures("abstaining_agent")
+def test_review_shows_the_abstention_reason(private_dir: Path) -> None:
+    code, out, err = review(["s"] * 19, *REVIEW_ARGS, "--reviewer", "Zeina", "--agent")
+    assert code == EXIT_BLOCKED, err
+    assert f"the model abstained: {ABSTENTION_REASON}" in out
+    assert out.count("the model abstained:") == 1
+    assert "proposed: pl.revenue" in out
+    assert "Blocked: the statements cannot be signed off." in out
+    assert ReleaseStore.from_settings().periods("sample_sal") == []
+
+
 def test_a_broken_prompt_file_is_a_usage_error(
     private_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
