@@ -244,6 +244,14 @@ Matches the prompt's description. Nothing differs.
 - Red: `6 failed, 13 passed in 0.53s` (`tests/unit/test_config.py`). Green: `19 passed in 0.21s`.
   `test_unknown_backend_is_rejected` also covers an unknown `local_llm_api` and a zero timeout.
 
+### STEP 5 (3 Nov 2026): inc4(step 5): host guard
+- `src/auditor_ai/netguard.py::host_kind`, standard library only, never resolves a name. The
+  networks are listed explicitly; `ipaddress.is_private` was tried first and rejected because it
+  also accepts documentation (2001:db8::/32), benchmarking and carrier-grade NAT ranges the
+  decision never named.
+- Red: `1 error in 1.68s` (module missing). Green: `26 passed in 0.07s`
+  (`tests/unit/test_netguard.py`, 25 URLs plus a test that `socket.getaddrinfo` is never called).
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1 (revised 3 Nov): the server answers (`GET /api/tags` on loopback, read-only: Ollama
