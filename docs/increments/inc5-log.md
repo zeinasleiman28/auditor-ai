@@ -285,6 +285,16 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   through after the merge (week plan Step B4). `node --check` is run on it when node is present.
 - `poe check`: `1217 passed`, coverage 100%.
 
+### STEP 21 (5 Nov 2026): inc5(step 21): failure-matrix rows and threat model
+- `docs/failure-matrix.md` rows 31 to 37: foreign origin (CSRF), missing or wrong token,
+  non-loopback bind, correction without a note, second sign-off, decision after sign-off,
+  account data in a server log; each names its step 18 or 19 test.
+- `docs/threat-model.md`: the browser → local server trust boundary and a "Local web UI"
+  section (attacker in the same browser, on the LAN, another user of the machine, the log, the
+  reviewer's own mistakes; what the controls do not stop: a compromised machine, a shared URL,
+  no HTTPS).
+- Docs only; `poe check` unchanged at `1217 passed`.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
