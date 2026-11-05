@@ -1,0 +1,152 @@
+"""View models for the review queue: what the page shows, built from the session.
+
+Pure Python: it imports the domain, the review session, the chart rules and the
+taxonomy, never a web framework. Every amount is the TB row's ``Decimal`` as a
+string (``format(d, "f")``), so nothing here rounds, converts or adds. The status
+is the decision's ``MappingStatus``, or the view-only ``unproposed`` for an account
+that has no decision and is not dormant; dormant accounts are excluded exactly as
+``ReviewSession.items`` excludes them.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from decimal import Decimal
+from enum import StrEnum
+
+from auditor_ai.mapping import RULE_PREFIX, ChartRules
+from auditor_ai.mapping.saved import balance_side
+from auditor_ai.review import ReviewSession
+
+
+class QueueStatus(StrEnum):
+    """The five mapping statuses plus the view-only ``unproposed``."""
+
+    PROPOSED = "proposed"
+    NEEDS_REVIEW = "needs_review"
+    AUTO_PASSED = "auto_passed"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    UNPROPOSED = "unproposed"
+
+
+@dataclass(frozen=True)
+class AmountView:
+    """One TB row's amounts, as strings: ``Decimal`` in, text out, nothing computed."""
+
+    currency: str
+    debit: str
+    credit: str
+
+
+@dataclass(frozen=True)
+class QueueRow:
+    code: str
+    name: str
+    chart_class: str | None
+    balance_side: str
+    amounts: tuple[AmountView, ...]
+    line_id: str | None
+    line_title: str | None
+    confidence: float | None
+    source: str | None
+    status: QueueStatus
+    flags: tuple[str, ...]
+    hard_flags: int
+    rationale: str | None
+    abstain_reason: str | None
+
+
+@dataclass(frozen=True)
+class LineOption:
+    """A leaf line the picker offers, with the chart rules' objections if any."""
+
+    line_id: str
+    title: str
+    violates: tuple[str, ...]
+
+
+def _text(amount: Decimal) -> str:
+    return format(amount, "f")
+
+
+def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
+    """One row per non-dormant TB account, in TB order."""
+    by_code = {d.account.code: d for d in session.decisions}
+    lines = session.taxonomy.lines_by_id()
+    sides: dict[str, list[tuple[Decimal, Decimal]]] = {}
+    names: dict[str, str] = {}
+    amounts: dict[str, list[AmountView]] = {}
+    for row in session.tb.rows:
+        sides.setdefault(row.account_code, []).append((row.debit, row.credit))
+        names.setdefault(row.account_code, row.account_name)
+        amounts.setdefault(row.account_code, []).append(
+            AmountView(row.currency, _text(row.debit), _text(row.credit))
+        )
+    rows = []
+    for code, pairs in sides.items():
+        decision = by_code.get(code)
+        if decision is None and all(debit == credit for debit, credit in pairs):
+            continue  # dormant, exactly as ReviewSession.items()
+        line = lines.get(decision.target_line_id) if decision is not None else None
+        rows.append(
+            QueueRow(
+                code=code,
+                name=names[code],
+                chart_class=rules.chart_class(code),
+                balance_side=balance_side(pairs).value,
+                amounts=tuple(amounts[code]),
+                line_id=decision.target_line_id if decision is not None else None,
+                line_title=line.title if line is not None else None,
+                confidence=decision.confidence if decision is not None else None,
+                source=decision.source.value if decision is not None else None,
+                status=(
+                    QueueStatus(decision.status.value)
+                    if decision is not None
+                    else QueueStatus.UNPROPOSED
+                ),
+                flags=tuple(decision.flags) if decision is not None else (),
+                hard_flags=(
+                    sum(flag.startswith(RULE_PREFIX) for flag in decision.flags)
+                    if decision is not None
+                    else 0
+                ),
+                rationale=decision.rationale if decision is not None else None,
+                abstain_reason=session.abstained.get(code),
+            )
+        )
+    return rows
+
+
+def sort_rows(rows: Iterable[QueueRow]) -> list[QueueRow]:
+    """Hard flags first, then confidence ascending, then code.
+
+    A row without a confidence (unproposed) sorts as confidence 0: it needs the most
+    work (ASSUMPTION-9).
+    """
+    return sorted(
+        rows,
+        key=lambda r: (
+            0 if r.hard_flags else 1,
+            r.confidence if r.confidence is not None else 0.0,
+            r.code,
+        ),
+    )
+
+
+def counts(rows: Iterable[QueueRow]) -> dict[QueueStatus, int]:
+    """Rows per status; every status is present, zero when empty."""
+    result = dict.fromkeys(QueueStatus, 0)
+    for row in rows:
+        result[row.status] += 1
+    return result
+
+
+def line_options(
+    session: ReviewSession, rules: ChartRules, code: str, q: str = ""
+) -> list[LineOption]:
+    """Every leaf line whose id or title contains ``q``, with the rules' objections."""
+    lines = session.taxonomy.lines_by_id()
+    return [
+        LineOption(line_id, lines[line_id].title, tuple(rules.violations(code, line_id)))
+        for line_id in session.leaf_lines(q)
+    ]

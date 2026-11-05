@@ -182,6 +182,18 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   on the file is empty): `1 passed in 2.90s`.
 - `poe check`: `1150 passed`, coverage 100%.
 
+### STEP 16 (5 Nov 2026): inc5(step 16): queue view models
+- `src/auditor_ai/web/__init__.py` (package docstring) and `src/auditor_ai/web/queue.py`:
+  `QueueStatus`, `AmountView`, `QueueRow`, `LineOption`, `build_queue`, `sort_rows`, `counts`,
+  `line_options`, exactly the signatures in the PLAN. Amounts via `format(Decimal, "f")`; class
+  from `ChartRules.chart_class`; titles from the taxonomy; dormant exclusion as the session.
+- Red (module absent): `1 error in 0.49s`. Green: `8 passed in 0.35s` in `tests/unit/test_web_queue.py`
+  (one row per non-dormant code; statuses and counts match the session; class and side; dormant
+  excluded and REJECTED shown; dual-currency fixture has one row with two amounts; every amount
+  round-trips through `Decimal`; the hand-built sort is `[100/0.95 hard, 200/0.41, 300/0.77,
+  500/1.00]`; `line_options` never offers a subtotal and marks the class-7-to-cash target).
+- `poe check`: `1158 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
@@ -190,6 +202,8 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
 - ASSUMPTION-7: the three static files are served by explicit routes that read the package data
   with `importlib.resources`, with the content type set by extension; Starlette's `StaticFiles`
   mount is not used, so the wheel check and the CSP test cover exactly what is served.
+- ASSUMPTION-9: a queue row without a confidence (unproposed) sorts as confidence 0 in
+  `sort_rows`: after the hard-flagged rows, before every proposal. The spec orders only proposals.
 - ASSUMPTION-8: `GET /api/accounts/{code}` answers 404 for a code that is not in the TB; account
   codes in that path are the reason the access log is off (decision (e)).
 
