@@ -312,9 +312,12 @@ reference is never copied without review.
   - The oracle scores 100% with zero undetected errors; a deliberately wrong
     model is scored below 50% with undetected errors above zero, and the
     command exits 1. Both are tests.
-  - The local client speaks the OpenAI chat-completions format through the
+  - The local client (`mapping/local_client.py`, increment 4) speaks the
+    OpenAI chat-completions format or Ollama's native one through the
     standard library, so a local model needs no new dependency. Prices are
-    data in `evals/clients.py`; an unknown model gets no cost.
+    `Decimal` data in `evals/clients.py`; an unknown model gets no cost, a
+    local model costs 0. `--client prior-year` is the no-model baseline and
+    `--smoke` checks a model honours the schema. Results: `docs/eval-results.md`.
   - Follow-ups: the rule-based keyword baseline and a development/test split
     from the original plan; a run against real TBs from `data/private/`
     once they arrive.
@@ -404,6 +407,19 @@ reference is never copied without review.
     and API failures.
   - Every row in `docs/failure-matrix.md` names a test.
   - The eval gate runs in CI.
+
+## Increments after step 9
+
+Numbered build increments on top of the nine steps, each with its own log under
+`docs/increments/`:
+
+| Increment | What | Status |
+|---|---|---|
+| 1–3 | Abstention, prompt versioning, the audit's must-fix items (eval buckets, `PromptError`, settings reach the prompt, the prompt digest) | Done |
+| 4 | **The local model is the production path**: backend selector, host guard, `LocalClient` (OpenAI and Ollama shapes), one factory, eval runner on the settings with `--smoke` and the prior-year row, Decimal cost. [ADR 0006](adr/0006-local-model-is-the-production-path.md), `docs/eval-results.md`, `docs/firm-deployment.md` | Done (2 Nov 2026); local eval rows pending a pulled model |
+| 5 | Web review queue: a browser form over `ReviewSession`, bound to localhost with a per-run token | Next |
+| 5b | Raw-cell provenance (`TrialBalanceRow.source`) and a persisted review audit log | Planned |
+| 6 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
 
 ## Open domain questions
 

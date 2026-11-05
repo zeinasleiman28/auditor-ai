@@ -3,8 +3,10 @@
 One command reproduces the numbers::
 
     uv run auditor-ai-eval --client oracle            # harness check, no model
+    uv run auditor-ai-eval --client prior-year        # saved mappings reused, no model
+    uv run auditor-ai-eval --client local --smoke     # two accounts: is the schema honoured?
+    uv run auditor-ai-eval --client local             # the local model from the settings
     uv run auditor-ai-eval --client anthropic         # cloud (needs the cloud switch)
-    uv run auditor-ai-eval --client local --base-url http://localhost:11434/v1 --model qwen3
 
 For every fixture whose truth maps accounts, the run ingests the file, asks
 the client for every mapped account (no saved mappings: this measures the
@@ -12,8 +14,8 @@ agent alone), triages the proposals, scores them against the truth, and runs
 the truth itself through the gates. The report holds metrics, counts, tokens,
 cost and latency per fixture and in total, plus what is needed to reproduce
 it: the git commit, the taxonomy version, the model, a hash of the system
-prompt and a hash of the truth files. It never holds account names or
-amounts, so a report on private data is safe to keep.
+prompt, a hash of the truth files, the wire shape and the machine. It never
+holds account names or amounts, so a report on private data is safe to keep.
 """
 
 import argparse
@@ -22,28 +24,38 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, TextIO
 
 from auditor_ai.config import Settings, get_settings
-from auditor_ai.evals.clients import OpenAICompatibleClient, OracleClient, Timed, cost_usd
+from auditor_ai.domain import TrialBalance, TrialBalanceRow
+from auditor_ai.evals.clients import LOCAL_PRICE_KEY, OracleClient, Timed, cost_usd
 from auditor_ai.evals.metrics import FixtureScore, Totals, rare_lines, score_fixture, totals
 from auditor_ai.ingest import load_trial_balance
 from auditor_ai.mapping import (
     PROMPT_VERSION,
     AgentProposer,
+    Approval,
     ChartRules,
     LLMClient,
     LLMError,
+    LLMReply,
+    LLMRequest,
     LLMUsage,
+    LocalClient,
+    PriorYearProposer,
     PromptError,
     PromptSpec,
     default_prompt,
+    save_final_mappings,
     system_prompt,
 )
+from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.statements import triage_all, try_release
 from auditor_ai.synthetic import (
     FixtureTruth,
@@ -58,7 +70,18 @@ from auditor_ai.taxonomy import Taxonomy, load_framework
 EXIT_OK = 0
 EXIT_UNDETECTED = 1
 """The run finished but at least one wrong mapping would have gone undetected."""
+EXIT_SMOKE_FAILED = 1
+"""The smoke test got no schema-valid answer; the eval did not run."""
 EXIT_USAGE = 3
+
+PRIOR_YEAR_FROM = "tb_prior_year_2024"
+PRIOR_YEAR_TO = "tb_current_year_2025"
+PRIOR_YEAR_CLIENT = "two_years_sal"
+"""The two-year fixture pair behind ``--client prior-year``."""
+
+
+class EvalUsageError(ValueError):
+    """A problem with the arguments or the configuration, reported with exit code 3."""
 
 
 @dataclass(frozen=True)
@@ -71,7 +94,7 @@ class FixtureRun:
     requests: int
     failures: tuple[str, ...]
     usage: LLMUsage
-    cost_usd: float | None
+    cost_usd: Decimal | None
     seconds: float
 
 
@@ -89,9 +112,13 @@ class EvalReport:
     fixtures: tuple[FixtureRun, ...]
     totals: Totals
     total_usage: LLMUsage
-    total_cost_usd: float | None
+    total_cost_usd: Decimal | None
     total_seconds: float
     settings: dict[str, Any] = field(default_factory=dict)
+    local_llm_api: str | None = None
+    """The wire shape a local model was asked in; None for every other client."""
+    machine: str = "unspecified"
+    """``Settings.eval_machine``: free text, so latency figures can be compared."""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -104,9 +131,16 @@ class EvalReport:
             "review_load": self.totals.review_load,
             "calibration_accuracy": self.totals.calibration.accuracy(),
         }
+        data["total_cost_usd"] = _money_text(self.total_cost_usd)
         for run, fixture in zip(data["fixtures"], self.fixtures, strict=True):
             run["score"]["accuracy"] = fixture.score.accuracy
+            run["cost_usd"] = _money_text(fixture.cost_usd)
         return data
+
+
+def _money_text(amount: Decimal | None) -> str | None:
+    """Cost in the JSON as text, never a float."""
+    return None if amount is None else str(amount)
 
 
 def git_commit() -> str | None:
@@ -154,6 +188,8 @@ class Harness:
     max_output_tokens: int
     prompt: PromptSpec
     """Read once from the run's settings, so every fixture and the report's hash use it."""
+    priced_as: str
+    """The key in ``PRICES_PER_MILLION``: the model, or ``local`` for a local model."""
 
 
 def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Harness) -> FixtureRun:
@@ -185,7 +221,7 @@ def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Har
         requests=result.requests,
         failures=tuple(f.kind.value for f in result.failures),
         usage=result.usage,
-        cost_usd=cost_usd(model, result.usage),
+        cost_usd=cost_usd(harness.priced_as, result.usage),
         seconds=sum(timed.seconds),
     )
 
@@ -202,14 +238,19 @@ def oracle_per_fixture(truth: FixtureTruth) -> LLMClient:
     return OracleClient(truth.mappings)
 
 
-def run_evals(
-    client_for: ClientFor,
-    client_name: str,
-    model: str,
-    settings: Settings | None = None,
-    directory: Path | None = None,
-) -> EvalReport:
-    s = settings or get_settings()
+@dataclass(frozen=True)
+class _Corpus:
+    """The settings, taxonomy, rules and truths one run reads, loaded once."""
+
+    settings: Settings
+    taxonomy: Taxonomy
+    rules: ChartRules
+    folder: Path
+    paths: list[Path]
+    truths: list[FixtureTruth]
+
+
+def _load_corpus(s: Settings, directory: Path | None) -> _Corpus:
     taxonomy = load_framework("ifrs_full", s)
     rules = ChartRules.load(taxonomy, settings=s)
     folder = directory if directory is not None else s.synthetic_dir
@@ -217,18 +258,35 @@ def run_evals(
     truths = [load_truth(p) for p in paths]
     for truth in truths:
         check_against_taxonomy(truth, taxonomy)
-    chosen = evaluable(truths)
-    harness = Harness(
-        folder,
-        taxonomy,
-        rules,
-        rare_lines(t.mappings for t in chosen),
-        s.llm_batch_size,
-        s.llm_max_output_tokens,
-        default_prompt(taxonomy, s),
-    )
-    system = system_prompt(taxonomy, rules, harness.prompt)
-    runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
+    return _Corpus(s, taxonomy, rules, folder, paths, truths)
+
+
+@dataclass(frozen=True)
+class _Provenance:
+    """What produced the run: the prompt (none for the prior-year row) and the wire shape."""
+
+    system: str | None
+    local_llm_api: str | None
+
+    @property
+    def prompt_sha256(self) -> str:
+        if self.system is None:
+            return ""
+        return hashlib.sha256(self.system.encode("utf-8")).hexdigest()
+
+    @property
+    def prompt_version(self) -> str:
+        return "none" if self.system is None else PROMPT_VERSION
+
+
+def _report(
+    client_name: str,
+    model: str,
+    corpus: _Corpus,
+    runs: Sequence[FixtureRun],
+    provenance: _Provenance,
+) -> EvalReport:
+    s = corpus.settings
     usage = sum((r.usage for r in runs), LLMUsage())
     costs = [r.cost_usd for r in runs]
     return EvalReport(
@@ -236,14 +294,18 @@ def run_evals(
         model=model,
         started_at=datetime.now(UTC).isoformat(timespec="seconds"),
         git_commit=git_commit(),
-        taxonomy=f"{taxonomy.framework} {taxonomy.version}",
-        prompt_sha256=hashlib.sha256(system.encode("utf-8")).hexdigest(),
-        prompt_version=PROMPT_VERSION,
-        dataset_sha256=dataset_hash(paths),
+        taxonomy=f"{corpus.taxonomy.framework} {corpus.taxonomy.version}",
+        prompt_sha256=provenance.prompt_sha256,
+        prompt_version=provenance.prompt_version,
+        dataset_sha256=dataset_hash(corpus.paths),
         fixtures=tuple(runs),
         totals=totals([r.score for r in runs]),
         total_usage=usage,
-        total_cost_usd=None if any(c is None for c in costs) else sum(c for c in costs if c),
+        total_cost_usd=(
+            None
+            if any(c is None for c in costs)
+            else sum((c for c in costs if c is not None), Decimal(0))
+        ),
         total_seconds=sum(r.seconds for r in runs),
         settings={
             "llm_batch_size": s.llm_batch_size,
@@ -251,7 +313,161 @@ def run_evals(
             "auto_pass_confidence": s.auto_pass_confidence,
             "material_share": str(s.material_share),
         },
+        local_llm_api=provenance.local_llm_api,
+        machine=s.eval_machine,
     )
+
+
+def run_evals(  # noqa: PLR0913 (the five original inputs plus the local client, keyword-only)
+    client_for: ClientFor,
+    client_name: str,
+    model: str,
+    settings: Settings | None = None,
+    directory: Path | None = None,
+    *,
+    local: LocalClient | None = None,
+) -> EvalReport:
+    """Every evaluable fixture through ``client_for``; ``local`` names the local client when
+    that is what ``client_for`` returns, so the report records its wire shape and zero cost."""
+    s = settings or get_settings()
+    corpus = _load_corpus(s, directory)
+    chosen = evaluable(corpus.truths)
+    harness = Harness(
+        corpus.folder,
+        corpus.taxonomy,
+        corpus.rules,
+        rare_lines(t.mappings for t in chosen),
+        s.llm_batch_size,
+        s.llm_max_output_tokens,
+        default_prompt(corpus.taxonomy, s),
+        model if local is None else LOCAL_PRICE_KEY,
+    )
+    system = system_prompt(corpus.taxonomy, corpus.rules, harness.prompt)
+    runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
+    api = None if local is None else local.api
+    return _report(client_name, model, corpus, runs, _Provenance(system, api))
+
+
+# --- The prior-year row: saved mappings reused, no model --------------------------------------
+
+
+def run_prior_year(settings: Settings | None = None, directory: Path | None = None) -> EvalReport:
+    """Score ``PriorYearProposer`` on the two-year fixture: 2024 truth saved, 2025 proposed.
+
+    The baseline every model is compared with: deterministic, zero tokens, and it shows
+    how much of a second period the agent never sees (principle 4).
+    """
+    s = settings or get_settings()
+    corpus = _load_corpus(s, directory)
+    by_name = {t.name: t for t in corpus.truths}
+    prior, current = by_name[PRIOR_YEAR_FROM], by_name[PRIOR_YEAR_TO]
+    prior_tb = _ingest(prior, corpus.folder)
+    tb = _ingest(current, corpus.folder)
+    approved_at = datetime.combine(prior.period_end, _MIDNIGHT).isoformat()
+    approval = Approval.model_validate({"by": "eval: fixture truth", "at": approved_at})
+    saved = save_final_mappings(
+        triage_all(prior_tb, mapping_decisions(prior, prior_tb), corpus.rules),
+        prior_tb,
+        PRIOR_YEAR_CLIENT,
+        corpus.taxonomy,
+        approval,
+    )
+    start = time.perf_counter()
+    proposals = PriorYearProposer(saved, corpus.taxonomy).propose(tb)
+    seconds = time.perf_counter() - start
+    triaged = triage_all(tb, proposals, corpus.rules)
+    score = score_fixture(
+        current.name,
+        current.mappings,
+        current.acceptable,
+        triaged,
+        rare_lines(t.mappings for t in evaluable(corpus.truths)),
+    )
+    released = try_release(tb, mapping_decisions(current, tb), corpus.taxonomy)
+    run = FixtureRun(
+        score=score,
+        truth_outcome=current.outcome.value,
+        truth_gates_failed=tuple(sorted(f.gate for f in released.report.failures)),
+        requests=0,
+        failures=(),
+        usage=LLMUsage(),
+        cost_usd=Decimal(0),
+        seconds=seconds,
+    )
+    return _report("prior-year", "prior-year", corpus, [run], _Provenance(None, None))
+
+
+_MIDNIGHT = datetime.min.replace(tzinfo=UTC).timetz()
+
+
+# --- The smoke test: two invented accounts, one request --------------------------------------
+
+SMOKE_ROWS = (("512", "Bank current account", "100", "0"), ("701", "Sales of goods", "0", "100"))
+"""Invented, balanced, USD. Not client data: the smoke test may run anywhere."""
+
+
+def smoke_trial_balance() -> TrialBalance:
+    return TrialBalance(
+        entity="Smoke test",
+        period_start=datetime(2025, 1, 1, tzinfo=UTC).date(),
+        period_end=datetime(2025, 12, 31, tzinfo=UTC).date(),
+        rows=tuple(
+            TrialBalanceRow(
+                account_code=code,
+                account_name=name,
+                debit=Decimal(debit),
+                credit=Decimal(credit),
+                currency="USD",
+            )
+            for code, name, debit, credit in SMOKE_ROWS
+        ),
+    )
+
+
+@dataclass
+class _Served:
+    """Wraps a client and records the model name the server says it used."""
+
+    inner: LLMClient
+    models: list[str] = field(default_factory=list)
+
+    def complete(self, request: LLMRequest) -> LLMReply:
+        reply = self.inner.complete(request)
+        self.models.append(reply.model)
+        return reply
+
+
+def run_smoke(client: LocalClient, settings: Settings, out: TextIO) -> int:
+    """Ask the local model about two invented accounts and say whether it honoured the schema."""
+    taxonomy = load_framework("ifrs_full", settings)
+    rules = ChartRules.load(taxonomy, settings=settings)
+    served = _Served(client)
+    timed = Timed(served)
+    proposer = AgentProposer(
+        timed,
+        taxonomy,
+        rules,
+        settings.llm_batch_size,
+        settings.llm_max_output_tokens,
+        default_prompt(taxonomy, settings),
+    )
+    tb = smoke_trial_balance()
+    result = proposer.propose_accounts(tb)
+    accepted = not result.failures and len(result.decisions) + len(result.abstained) == len(tb.rows)
+    detail = ", ".join(
+        f"{f.kind.value}: {f.detail}" if f.detail else f.kind.value for f in result.failures
+    )
+    print(f"Smoke: local ({client.model}) via {client.api}", file=out)
+    print(f"  served model        {served.models[0] if served.models else 'n/a'}", file=out)
+    print(f"  PROMPT_VERSION      {PROMPT_VERSION}", file=out)
+    print(f"  local_llm_api       {client.api}", file=out)
+    print(f"  schema accepted     {'yes' if accepted else f'no ({detail})'}", file=out)
+    print(
+        f"  latency             {sum(timed.seconds):.2f}s for {result.requests} request(s), "
+        f"{result.usage.input_tokens} in / {result.usage.output_tokens} out",
+        file=out,
+    )
+    return EXIT_OK if accepted else EXIT_SMOKE_FAILED
 
 
 # --- Command line --------------------------------------------------------------------------
@@ -314,11 +530,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="auditor-ai-eval", description="Evaluate the mapping agent on the synthetic set."
     )
-    parser.add_argument("--client", choices=["oracle", "anthropic", "local"], default="oracle")
     parser.add_argument(
-        "--base-url", default="http://localhost:11434/v1", help="local: OpenAI-compatible endpoint"
+        "--client", choices=["oracle", "prior-year", "anthropic", "local"], default="oracle"
     )
-    parser.add_argument("--model", help="local: model name; anthropic: overrides the setting")
+    parser.add_argument(
+        "--base-url", help="local: the server (default: AUDITOR_AI_LOCAL_LLM_BASE_URL)"
+    )
+    parser.add_argument(
+        "--model",
+        help="local: model tag (default: AUDITOR_AI_LOCAL_LLM_MODEL); anthropic: overrides it",
+    )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="local: ask about two invented accounts and stop; exit 1 if the schema is ignored",
+    )
     parser.add_argument(
         "--out",
         type=Path,
@@ -327,39 +553,70 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+@dataclass(frozen=True)
+class _Chosen:
+    client_for: ClientFor
+    model: str
+    local: LocalClient | None = None
+
+
+def _local_client(args: argparse.Namespace, settings: Settings) -> LocalClient:
+    """The flags win over the settings; the host guard and the factory apply either way."""
+    overrides: dict[str, Any] = {"llm_backend": "local"}
+    if args.model:
+        overrides["local_llm_model"] = args.model
+    if args.base_url:
+        overrides["local_llm_base_url"] = args.base_url
+    derived = settings.model_copy(update=overrides)
+    if derived.local_llm_model is None:
+        raise EvalUsageError("--client local needs --model or AUDITOR_AI_LOCAL_LLM_MODEL")
+    client = make_llm_client(derived)
+    if not isinstance(client, LocalClient):  # pragma: no cover (the factory maps local here)
+        raise EvalUsageError("the local backend did not give a local client")
+    return client
+
+
+def _choose(args: argparse.Namespace, settings: Settings) -> _Chosen:
+    if args.client == "oracle":
+        return _Chosen(oracle_per_fixture, "oracle")
+    if args.client == "local":
+        client = _local_client(args, settings)
+        return _Chosen(same_client(client), client.model, client)
+    # Imported here because loading the SDK costs seconds and most runs never need it.
+    from auditor_ai.mapping.anthropic_client import AnthropicClient  # noqa: PLC0415
+
+    adapter = AnthropicClient.from_settings(settings)
+    if args.model:
+        adapter = AnthropicClient(
+            adapter.sdk, args.model, adapter.effort, adapter.max_output_tokens
+        )
+    return _Chosen(same_client(adapter), adapter.model)
+
+
+def _run(args: argparse.Namespace, settings: Settings, out: TextIO) -> EvalReport | int:
+    if args.smoke and args.client != "local":
+        raise EvalUsageError("--smoke needs --client local")
+    if args.client == "prior-year":
+        return run_prior_year(settings)
+    chosen = _choose(args, settings)
+    if args.smoke and chosen.local is not None:
+        return run_smoke(chosen.local, settings, out)
+    return run_evals(chosen.client_for, args.client, chosen.model, settings, local=chosen.local)
+
+
 def main(
     argv: Sequence[str] | None = None, out: TextIO = sys.stdout, err: TextIO = sys.stderr
 ) -> int:
     args = build_parser().parse_args(argv)
     settings = get_settings()
-    client_for: ClientFor
-    if args.client == "oracle":
-        client_for, model = oracle_per_fixture, "oracle"
-    elif args.client == "local":
-        if not args.model:
-            print("error: --client local needs --model", file=err)
-            return EXIT_USAGE
-        client_for = same_client(OpenAICompatibleClient(args.base_url, args.model))
-        model = args.model
-    else:
-        # Imported here because loading the SDK costs seconds and most runs never need it.
-        from auditor_ai.mapping.anthropic_client import AnthropicClient  # noqa: PLC0415
-
-        try:
-            adapter = AnthropicClient.from_settings(settings)
-        except LLMError as exc:
-            print(f"error: {exc}", file=err)
-            return EXIT_USAGE
-        if args.model:
-            adapter = AnthropicClient(
-                adapter.sdk, args.model, adapter.effort, adapter.max_output_tokens
-            )
-        client_for, model = same_client(adapter), adapter.model
     try:
-        report = run_evals(client_for, args.client, model, settings)
-    except PromptError as exc:
+        outcome = _run(args, settings, out)
+    except (EvalUsageError, LLMError, PromptError) as exc:
         print(f"error: {exc}", file=err)
         return EXIT_USAGE
+    if isinstance(outcome, int):
+        return outcome
+    report = outcome
     print_summary(report, out)
     target = (
         args.out

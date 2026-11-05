@@ -6,8 +6,9 @@ Three commands:
   and currency totals, every note, or every error. Nothing else runs.
 * ``auditor-ai run FILE --client ID ...`` goes on to mappings and release:
   the client's saved mappings first (``prior_year``), then a hand-written
-  mappings file if given (human decisions), then the LLM agent if asked for,
-  then triage and the gates against the client's last signed period. It
+  mappings file if given (human decisions), then the LLM agent if asked for
+  (``--agent``; the model comes from ``AUDITOR_AI_LLM_BACKEND``, a local model
+  in production), then triage and the gates against the client's last signed period. It
   prints every mapping with its status and flags, every gate, and the
   headline figures, and exports a DRAFT workbook when the gates pass and
   ``--export`` is given. It never signs off.
@@ -65,6 +66,7 @@ from auditor_ai.mapping import (
     save_final_mappings,
     unproposed_codes,
 )
+from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
@@ -250,10 +252,8 @@ def _agent_decisions(
     tb: TrialBalance, codes: Sequence[str], ctx: RunContext, out: TextIO
 ) -> tuple[list[MappingDecision], dict[str, str]]:
     """The agent's proposals, and its reason for each account it abstained on."""
-    from auditor_ai.mapping.anthropic_client import AnthropicClient  # noqa: PLC0415 (loads the SDK)
-
     try:
-        client = AnthropicClient.from_settings()
+        client = make_llm_client()
     except LLMError as exc:
         raise UsageError(f"the agent cannot run: {exc}") from exc
     result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(tb, codes)

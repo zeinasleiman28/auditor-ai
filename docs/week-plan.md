@@ -14,10 +14,10 @@ Update a step's row when it finishes.
 | Step | What | Status |
 |---|---|---|
 | A1 | Finish the increment-3 prerequisites | Done (2 Nov) |
-| A2 | Review, push, PR A | Next |
-| A3–A5 | Increment 4: plan, approve, build | Planned |
-| A6 | Live smoke and eval on Ollama | Planned |
-| A7–A8 | Audit A and its fixes | Planned |
+| A2 | Review, push, PR A | Done (2 Nov) |
+| A3–A5 | Increment 4: plan, approve, build | Done (2 Nov; READY FOR PR, local eval row pending) |
+| A6 | Live smoke and eval on Ollama | Done (5 Nov; qwen2.5:7b-instruct, openai shape, 89.9%, 0 undetected, abstention 1.8%, load 100%) |
+| A7–A8 | Audit A and its fixes | A7 done (5 Nov; all 8 items PASS, `docs/increments/inc4-audit.md`); A8 nothing to fix, 3 optional top fixes pending Zeina |
 | A9–A10 | PR B, end of Phase A | Planned |
 | B1–B4 | Increment 5: plan, build, click-through | Planned |
 | B5–B6 | Audit B, fixes, PR C | Planned |
@@ -54,10 +54,11 @@ the poster — those are the course grade.
 ## 0.2 The session routine
 
 1. New session if the step says so (`/clear`). Pick the model the step names (`/model`).
-2. Plan mode on. Send: `Read CLAUDE.md and docs/week-plan.md. Do Step <X>. Plan first: files you
+2. Plan mode OFF all week — every plan/audit step writes its output to a file, which plan mode
+   forbids; the STOP in each prompt is the gate. Send: `Read CLAUDE.md and docs/week-plan.md. Do Step <X>. Plan first: files you
    will touch, the test for each, numbered assumptions with a fail-closed default. Then stop and
    wait for my "go".`
-3. Read the plan (5–10 min). Reply `go`. Plan mode off.
+3. Read the plan (5–10 min). Reply `go`.
 4. It builds. Check the log it writes every ~45 min.
 5. At READY FOR PR: read the one diff the step names, `uv run poe check`, push, PR, merge.
 6. Audit steps: new session, the audit prompt from the step, read its report.
@@ -66,7 +67,7 @@ the poster — those are the course grade.
 
 - **Who** — You (manual, 5–30 min) or Claude Code (an agent run).
 - **Model** — which model to switch to before the prompt (`/model`). See 0.4.
-- **Effort** — the reasoning-effort setting and whether plan mode is on for the first message.
+- **Effort** — the reasoning-effort setting.
 - **Input** — what the session needs open or pasted.
 - **Prompt** — paste-ready text in a box. Paste it exactly; fill `<<...>>` blanks.
 - **Done when** — a pasted command output, never prose. If the agent says "tests pass" without a
@@ -76,8 +77,9 @@ the poster — those are the course grade.
 
 Two habits that make the whole week work:
 
-1. **Plan mode on for the first message of every agent run**, off after you say "go". A wrong plan
-   costs one message to fix; wrong code costs an hour.
+1. **Plan mode OFF all week** — every plan/audit step writes its output to a file, which plan mode
+   forbids; the STOP in each prompt is the gate. A wrong plan costs one message to fix; wrong code
+   costs an hour.
 2. **Review by reading, not trusting.** Each step names the one diff you must read line by line.
    Read exactly that one; skim the rest.
 
