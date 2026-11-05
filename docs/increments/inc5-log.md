@@ -1,91 +1,171 @@
 # Increment 5 log: the review-queue web UI
 
 Spec: [inc4-5-prompt.md](inc4-5-prompt.md) (steps 14 to 22). Branch `inc5-review-web`, based on
-`inc4-local-model`. Commits `inc5(step N): <what>`, one per step, after `uv run poe check` and
-`git ls-files data/private evals/results .env` (must print nothing). Mockup: `Claude outputs/
+`main` (increment 4 merged as PR #32). Commits `inc5(step N): <what>`, one per step, after `uv run poe check` and
+`git ls-files data/private evals/results .env` (must print only the two tracked placeholders under `data/private/`). Mockup: `Claude outputs/
 ui-mockup-review-queue.html?layout=B` (grid plus always-on detail panel).
 
 ## PLAN
 
-Skeleton written 30 Oct 2026 with increment 4's plan; refined in step 14 before any inc5 code.
-Every step is offline (no model call). The web layer never computes an amount, never changes a
-status except through `ReviewSession.apply`, never releases except through
-`ReviewSession.release`, never writes a file except through `finalize_sign_off`.
+Skeleton written 30 Oct 2026 with increment 4's plan; refined 5 Nov 2026 before any inc5 code
+(this revision). Baseline on `main` after PR B: `1145 passed`. Every step is offline (no model
+call). The web layer never computes an amount, never changes a status except through
+`ReviewSession.apply`, never releases except through `ReviewSession.release`, never writes a
+file except through `finalize_sign_off`. There is no STOP 1 in this run; the review and PR C
+follow step 22 without stopping.
+
+Hard rules this plan satisfies: STEP 14 is the only step that touches `pyproject.toml` (and
+`uv.lock`); STEP 15 names `tests/unit/test_cli.py::test_review_signs_off_saves_and_exports` as
+"must pass unchanged" and pastes its line; every `/api` route in STEP 18 has a token test and an
+origin test; nothing in "Scoped out" is built.
 
 ### STEP 14: dependencies, once
-- `uv add fastapi uvicorn`; `uv add --dev httpx`. Resolved versions pasted.
-- `tests/unit/test_dependencies.py::test_runtime_dependencies_are_exactly_the_approved_set` reads
-  `pyproject.toml`: the six existing names plus `fastapi` and `uvicorn`, nothing else.
+- Files: `pyproject.toml`, `uv.lock` (this step only), `tests/unit/test_dependencies.py`.
+- `uv add fastapi uvicorn`; `uv add --dev httpx`. Resolved versions pasted in the STEP LOG.
+- Test `test_runtime_dependencies_are_exactly_the_approved_set`: (1) the names parsed from
+  `[project].dependencies` equal `{anthropic, defusedxml, openpyxl, pydantic, pydantic-settings,
+  pyyaml, fastapi, uvicorn}`; (2) `httpx` is in the `dev` group and not a runtime dependency;
+  (3) the file is read with `tomllib`, not imported.
 
 ### STEP 15: shared sign-off
-- `src/auditor_ai/review/signoff.py`: `SignOffResult` (frozen: `mappings_version`, `mappings_path`,
-  `statements_path`, `signoff_path`, `export_path`) and
+- Files: `src/auditor_ai/review/signoff.py` (new), `src/auditor_ai/review/__init__.py`,
+  `src/auditor_ai/cli.py` (`_review` lines 377 to 396 replaced by one call), `tests/unit/test_review.py`.
+- `SignOffResult` (frozen: `mappings_version: str`, `mappings_path`, `statements_path`,
+  `signoff_path`, `export_path: Path | None`) and
   `finalize_sign_off(session, released, *, taxonomy, store, releases, now, export_path=None,
-  notes=()) -> SignOffResult`, lifted from `cli._review` lines 376 to 395; raises `ReviewError`
-  when `released.statements is None` before anything is written. `cli._review` calls it. Exported
-  from `review/__init__.py`.
-- Tests: `tests/unit/test_review.py::test_finalize_writes_the_three_files_and_returns_their_paths`,
-  `::test_finalize_exports_only_when_asked`, `::test_finalize_refuses_when_gates_failed_and_writes_nothing`;
-  `tests/unit/test_cli.py::test_review_signs_off_saves_and_exports` unchanged (its line pasted).
+  notes=()) -> SignOffResult`: `Approval` -> `save_final_mappings` -> `session.sign_off` ->
+  `store.save` -> `releases.save` -> `export_excel` when `export_path` is given. Raises
+  `ReviewError` when `released.statements is None` before anything is written.
+- Tests (`tests/unit/test_review.py`): `test_finalize_writes_the_three_files_and_returns_their_paths`
+  (the three paths exist, `mappings_version` equals the saved file's version, `export_path is None`);
+  `test_finalize_exports_only_when_asked` (workbook at `export_path`, cover cell says signed);
+  `test_finalize_refuses_when_gates_failed_and_writes_nothing` (`ReviewError`; the private folder
+  has no file after). `tests/unit/test_cli.py::test_review_signs_off_saves_and_exports` **must pass
+  unchanged**; its line is pasted in the STEP LOG.
 
 ### STEP 16: queue view models
-- `src/auditor_ai/web/queue.py`: `QueueStatus`, `AmountView` (strings via `format(d, "f")`),
-  `QueueRow`, `build_queue(session, rules)`, `sort_rows(rows)`, `counts(rows)`, `LineOption`,
-  `line_options(session, rules, code, q="")`. Class from `ChartRules.chart_class`; titles from
-  `session.taxonomy.lines_by_id()`. Dormant accounts excluded exactly as `ReviewSession.items()`.
-- Tests: `tests/unit/test_web_queue.py`, every case listed in the spec, on the synthetic fixtures
-  (including the dual-currency one) and one hand-built list for the sort order.
+- Files: `src/auditor_ai/web/__init__.py`, `src/auditor_ai/web/queue.py`, `tests/unit/test_web_queue.py`.
+- `QueueStatus(StrEnum)` = the five `MappingStatus` values + `UNPROPOSED`; `AmountView(currency,
+  debit, credit)` with `format(Decimal, "f")`; `QueueRow` exactly as the spec; `build_queue(session,
+  rules)`; `sort_rows`; `counts`; `LineOption`; `line_options(session, rules, code, q="")`.
+  Class from `ChartRules.chart_class`; titles from `session.taxonomy.lines_by_id()`; dormant
+  accounts excluded exactly as `ReviewSession.items()` (no decision and debit == credit in every
+  currency); `balance_side` from `mapping.saved.balance_side` as the session does.
+- Three most important assertions: every non-dormant code appears exactly once and a dual-currency
+  code has two `AmountView`s (`tb_lbp_usd_two_currency`); the hand-built sort is exactly
+  [RULE-flagged 0.95, plain 0.41, plain 0.77, plain 1.00 by code]; every amount string
+  round-trips through `Decimal` equal to the TB row (no float formatting). Plus: statuses and
+  counts match `session.decisions`; a dormant account is excluded; REJECTED shows as REJECTED;
+  `line_options` marks a subtotal and a wrong-class target as violating, the right one as not.
 
 ### STEP 17: audit events
-- `src/auditor_ai/web/events.py`: `ReviewEvent`, `EventLog` (`append`, `for_code`, `all`), append-only.
-- Tests: `tests/unit/test_web_events.py`.
+- Files: `src/auditor_ai/web/events.py`, `tests/unit/test_web_events.py`.
+- `ReviewEvent` (frozen) and `EventLog` with `append`, `for_code`, `all`; append-only, no remove or clear.
+- Assertions: append then `all()` returns it; `for_code` filters by code; the returned tuple is a copy
+  (mutating a list built from it changes nothing, and the class has no `remove`/`clear`).
 
 ### STEP 18: the app
-- `src/auditor_ai/web/app.py`: `AppState`, `create_app(state) -> FastAPI`; one middleware adds the
-  four security headers to every response and `Cache-Control: no-store` to `/api`; one dependency
-  checks `X-Review-Token` with `secrets.compare_digest` (401, no detail) and refuses a foreign
-  `Origin` (403), where "own origin" is `http://` plus the request's `Host` header (ASSUMPTION-6);
-  the routes in the spec with Pydantic request and response models (amounts as `AmountView`
-  strings); every mutating route returns 409 after sign-off.
-- Tests: `tests/unit/test_web_app.py` with `TestClient`, every case in the spec, including the walk
-  of every JSON body asserting no amount is a JSON number, and a grep of the module for `logging`.
+- Files: `src/auditor_ai/web/app.py`, `tests/unit/test_web_app.py`.
+- `AppState` and `create_app(state) -> FastAPI` as the spec. One `http` middleware adds
+  `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options:
+  nosniff`, `Referrer-Policy: no-referrer` to every response and `Cache-Control: no-store` to every
+  `/api` response. One dependency `guard` on every `/api` route: `X-Review-Token` compared with
+  `secrets.compare_digest` (401, detail "unauthorized"), then `Origin` compared with
+  `http://<Host>` (403 "forbidden origin"; no Origin passes; ASSUMPTION-6). Pydantic models for
+  every request and response; amounts only as `AmountView` strings. After sign-off every mutating
+  route returns 409 "already signed off". `GET /` and `GET /static/{name}` carry the headers but no
+  token check (the page needs the fragment first); `{name}` is matched against the two asset names
+  only (404 otherwise), so there is no path traversal.
+- Routes, each with its two guard checks (T = token test, O = origin test, both parametrised over
+  every route in `test_web_app.py::test_every_api_route_needs_the_token` and
+  `::test_every_api_route_refuses_a_foreign_origin`):
+
+  | Route | Does | T | O |
+  |---|---|---|---|
+  | `GET /api/engagement` | entity, period, currencies, client id, reviewer, file name, counts, propose summary, signed | yes | yes |
+  | `GET /api/queue` | every `QueueRow`, sorted | yes | yes |
+  | `GET /api/accounts/{code}` | the row, its events, the file's notes count; 404 unknown | yes | yes |
+  | `GET /api/accounts/{code}/lines?q=` | `LineOption` list | yes | yes |
+  | `POST /api/accounts/{code}/decision` | approve, reject, correct (line_id + note, 422 otherwise), skip; `ReviewError` -> 400; 404 unknown; appends an event; returns row + counts | yes | yes |
+  | `POST /api/decisions/bulk` | approve or reject many; every code must exist and have a proposal, checked before any is applied (400 names the offenders) | yes | yes |
+  | `GET /api/release` | gates, moves (with acknowledged flag), ready, signed | yes | yes |
+  | `POST /api/release/acknowledge` | `{line_id}`; `ReviewError` -> 400 | yes | yes |
+  | `POST /api/sign-off` | `{reviewer, confirm}`; 409 signed or gates failing; 403 wrong name; 422 confirm false; success calls `finalize_sign_off` | yes | yes |
+  | `GET /api/events` | every event | yes | yes |
+
+- Three most important assertions: the token/origin parametrised pair above (401 without or with a
+  wrong token; 403 with `Origin: http://evil.example` even with the right token; 200 with the own
+  origin and with no Origin); the walk of every JSON body in the test asserting no amount is a JSON
+  number; sign-off writes the three files into a temporary private dir, a second sign-off is 409
+  and a decision after sign-off is 409. Plus every other case the spec lists, and
+  `test_the_app_module_never_logs` (the source text of `app.py` has no `logging`).
+- The correction note: a new `ReviewSession.correct(code, line_id, note)` method (tested in
+  `test_review.py`) applies the correction through `apply(CORRECT)` and then re-validates the
+  decision with `" — note: <note>"` appended to its rationale, truncated to the 1000-char
+  `Rationale` limit (never the "mapped by" prefix), because the decision says "add a method to
+  ReviewSession with a test; do not reimplement".
 
 ### STEP 19: the server and the CLI
-- `src/auditor_ai/web/server.py`: `ServeConfig`, `start_url`, `run(app, config, *, runner=uvicorn.run)`
-  calling `runner(app, host=..., port=..., access_log=False, log_level="warning")`.
-- `cli.py`: `serve` subcommand; builds the session with `_propose` and `_prior_year` as `review`
-  does; refuses a non-loopback `--host` (exit 3); prints the start URL once; opens the browser
-  unless `--no-browser`.
-- Tests: `tests/unit/test_cli.py::test_serve_*` and `tests/unit/test_web_server.py` as in the spec
-  (injected runner records kwargs; `webbrowser.open` monkeypatched; same decisions as `review`).
+- Files: `src/auditor_ai/web/server.py`, `src/auditor_ai/cli.py`, `tests/unit/test_web_server.py`,
+  `tests/unit/test_cli.py` (new `test_serve_*` tests only).
+- `ServeConfig(host, port, open_browser)`, `start_url(config, token)`, `run(app, config, *,
+  runner=uvicorn.run)` calling `runner(app, host=..., port=..., access_log=False, log_level="warning")`.
+- `serve` subcommand: file options + pipeline options + `--reviewer`, `--port 8765`, `--host
+  127.0.0.1`, `--no-browser`; builds the session with `_propose` and `_prior_year` exactly as
+  `_review`; `--host` not loopback -> `UsageError` (exit 3) naming loopback; prints the URL once;
+  `webbrowser.open` unless `--no-browser`; then `server.run`. `main` gains an injectable `runner`
+  for tests (default `uvicorn.run` through `server.run`).
+- Three most important assertions: the injected runner's kwargs have `access_log is False` and
+  `log_level == "warning"`; `--host 0.0.0.0` and `--host 192.168.1.5` exit 3 naming loopback and
+  the runner is never called; the session built by `serve` has the same sorted `(code, status,
+  line_id)` as the one built by `review` for the same args. Plus: the printed URL contains the
+  token and the port; `--no-browser` means `webbrowser.open` is not called.
 
 ### STEP 20: the page
-- `src/auditor_ai/web/static/index.html`, `app.css`, `app.js`: tokens, grid, chips, flags,
-  confidence bar, panel sections and keyboard legend lifted from the mockup's layout B; data from
-  the API; token from `location.hash`; no inline scripts or handlers, no external URL; dark theme
-  via `prefers-color-scheme`. Served by explicit routes reading `importlib.resources`
-  (ASSUMPTION-7).
-- Tests: `tests/unit/test_web_static.py` as in the spec, including the wheel check after `uv build`
-  (a package-data line for `uv_build` is logged as a FINDING if needed). The JavaScript has no
-  automated tests; Zeina clicks through at STOP 3.
+- Files: `src/auditor_ai/web/static/index.html`, `app.css`, `app.js`, `tests/unit/test_web_static.py`.
+- Lifted from the mockup's layout B: the light and dark tokens, the grid columns, chips, flags,
+  confidence bar, panel sections (header, Source, Why?, History, Edit), keyboard legend. Fake data
+  replaced by fetches with `X-Review-Token` from `location.hash`. Behaviour exactly as the spec
+  (tabs, keys, selection bar with TSV copy, edit section with line picker and required note,
+  Release view with gates, moves and the sign-off form, toast for API errors, dark theme via
+  `prefers-color-scheme`). The "Re-run proposers", "Export", "Approve all auto-passed", "Audit
+  trail" and "Metrics" controls of the mockup are not built (scoped out).
+- Assertions: `index.html` references only `/static/app.css` and `/static/app.js`; none of the
+  three files contains `http://` or `https://`; no `on[a-z]+=` attribute in `index.html`; the
+  three files ship in the wheel (`uv build` then inspect the wheel's zip listing).
+- **The JavaScript has no unit tests.** Browser automation is out of scope; Zeina clicks through
+  after the merge (week plan Step B4).
 
 ### STEP 21: failure-matrix rows and threat model
-- Rows 30 to 36 (foreign origin, token, bind, note required, second sign-off, action after sign-off,
-  access log off), each naming a step 18 or 19 test. `docs/threat-model.md` gains "Local web UI".
+- Rows 31 to 37 (foreign origin, token, bind, note required, second sign-off, action after
+  sign-off, access log off), each naming a step 18 or 19 test. `docs/threat-model.md` gains
+  "Local web UI": attacker in the same browser, attacker on the LAN, what the token, origin and
+  bind controls stop and what they do not (a compromised machine).
 
-### STEP 22: docs, review, STOP 3
-- ADR 0007; README "Review in the browser"; roadmap (step 9 "Done (terminal and web)", increments
-  list); `docs/firm-deployment.md` uses `serve`; CLAUDE.md Layout and Commands. Then the
-  fresh-context review, `inc5(review)` commits, PR TEXT, "READY FOR PR".
+### STEP 22: docs, review, PR C
+- ADR 0007; README "Review in the browser"; roadmap (step 9 "Done (terminal and web)", increment
+  5 done, 5b next); `docs/firm-deployment.md` uses `serve`; CLAUDE.md Layout and Commands. Then
+  the fresh-context review (six questions), `inc5(review)` commits, PR TEXT, boot check, PR C.
 
 ### Scoped out (do not drift)
 "Approve all auto-passed"; "Re-run proposers"; Export menu; Metrics and Audit-trail pages;
-raw-cell provenance (needs `TrialBalanceRow.source`, increment 5b); multi-client or multi-user;
-authentication beyond the token; HTTPS; any JavaScript framework or bundler; PDF; UAE; IAS 29/21.
+raw-cell provenance (sheet/row/raw text; needs `TrialBalanceRow.source`, increment 5b);
+multi-client or multi-user; authentication beyond the token; HTTPS; any JavaScript framework or
+bundler; PDF; UAE; IAS 29/21.
 
 ## STEP LOG
 
-(starts at step 14)
+Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
+
+### STEP 14 (5 Nov 2026): inc5(step 14): add fastapi, uvicorn and httpx (approved 29 Oct)
+- `uv add fastapi uvicorn` resolved `fastapi==0.162.0`, `starlette==1.10.0`, `uvicorn==0.54.0`;
+  `uv add --dev httpx` resolved `httpx==0.28.1`. `pyproject.toml` gains `fastapi>=0.162.0`,
+  `uvicorn>=0.54.0` (runtime) and `httpx>=0.28.1` (dev); no other step touches it.
+- `tests/unit/test_dependencies.py`: red `2 failed in 0.13s` before the add, green `2 passed in
+  0.02s` after. `test_runtime_dependencies_are_exactly_the_approved_set` reads `pyproject.toml` with
+  `tomllib` and asserts the runtime names are exactly the six existing plus `fastapi` and `uvicorn`;
+  `test_httpx_is_a_dev_dependency_only` asserts `httpx` is in the dev group and not runtime.
+- `poe check`: `1147 passed`, coverage 100%, ruff, format, mypy clean.
 
 ## ASSUMPTIONS
 

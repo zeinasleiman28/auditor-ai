@@ -8,10 +8,12 @@ license = { text = "Proprietary" }
 dependencies = [
     "anthropic>=1.15.0",
     "defusedxml>=0.7.1",
+    "fastapi>=0.162.0",
     "openpyxl>=3.1.5",
     "pydantic>=2.13.5",
     "pydantic-settings>=2.15.0",
     "pyyaml>=6.0.3",
+    "uvicorn>=0.54.0",
 ]
 
 [project.scripts]
@@ -20,6 +22,7 @@ auditor-ai-eval = "auditor_ai.evals.runner:main"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28.1",
     "hypothesis>=6.168.5",
     "mutmut>=3.8.0",
     "mypy>=2.4.0",
