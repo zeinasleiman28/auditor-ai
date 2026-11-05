@@ -194,6 +194,13 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   500/1.00]`; `line_options` never offers a subtotal and marks the class-7-to-cash target).
 - `poe check`: `1158 passed`, coverage 100%.
 
+### STEP 17 (5 Nov 2026): inc5(step 17): audit events
+- `src/auditor_ai/web/events.py`: `ReviewEvent` (frozen) and `EventLog` with `append`, `for_code`,
+  `all`; no `remove`, no `clear`; readers get tuples.
+- Red (module absent): `1 error in 0.49s`. Green: `3 passed` in `tests/unit/test_web_events.py`
+  (append then read; `for_code` filters; copies out and no remove/clear attribute).
+- `poe check`: `1161 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
