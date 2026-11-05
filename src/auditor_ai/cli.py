@@ -1,6 +1,6 @@
 """Command line: run a trial balance file through the pipeline and print a reviewer report.
 
-Three commands:
+Four commands:
 
 * ``auditor-ai ingest FILE ...`` reads the file and prints what was read: row
   and currency totals, every note, or every error. Nothing else runs.
@@ -12,6 +12,10 @@ Three commands:
   prints every mapping with its status and flags, every gate, and the
   headline figures, and exports a DRAFT workbook when the gates pass and
   ``--export`` is given. It never signs off.
+* ``auditor-ai serve FILE --client ID --reviewer NAME ...`` is the same pipeline
+  followed by the review queue in the browser: it binds loopback only, prints a
+  URL carrying a per-run token once, and serves one session until stopped. The
+  sign-off happens in the browser through the same ``finalize_sign_off``.
 * ``auditor-ai review FILE --client ID --reviewer NAME ...`` is the same
   pipeline followed by the review screen: every mapping that needs a human is
   decided one by one, large year-over-year moves are acknowledged, and the
@@ -24,12 +28,15 @@ not signed, 2 the file could not be read, 3 a usage or configuration problem.
 """
 
 import argparse
+import io
+import secrets
 import sys
+import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import yaml
 from pydantic import TypeAdapter, ValidationError
@@ -65,9 +72,13 @@ from auditor_ai.mapping import (
     unproposed_codes,
 )
 from auditor_ai.mapping.factory import make_llm_client
+from auditor_ai.netguard import host_kind
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
+from auditor_ai.web import server
+from auditor_ai.web.app import AppState, create_app
+from auditor_ai.web.events import EventLog
 
 EXIT_READY = 0
 EXIT_BLOCKED = 1
@@ -137,6 +148,14 @@ def build_parser() -> argparse.ArgumentParser:
     file_options(review)
     pipeline_options(review)
     review.add_argument("--reviewer", required=True, help="your name, recorded on every decision")
+
+    serve = commands.add_parser("serve", help="the pipeline, then the review queue in your browser")
+    file_options(serve)
+    pipeline_options(serve)
+    serve.add_argument("--reviewer", required=True, help="your name, recorded on every decision")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--host", default="127.0.0.1", help="loopback only (127.0.0.1 or localhost)")
+    serve.add_argument("--no-browser", action="store_true", help="print the URL, do not open it")
     return parser
 
 
@@ -390,6 +409,56 @@ def _review(
     return EXIT_READY
 
 
+def _serve(
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+    runner: Callable[..., Any] | None,
+) -> int:
+    """The pipeline up to the session, then the browser review queue on loopback."""
+    if host_kind(f"http://{args.host}:{args.port}/") != "loopback":
+        raise UsageError(
+            f"--host {args.host!r} is not loopback; the review server binds 127.0.0.1 or "
+            "localhost only"
+        )
+    tb = result.trial_balance
+    summary = io.StringIO()
+    decisions, abstained = _propose(args, tb, args.reviewer, ctx, summary)
+    prior = _prior_year(args, tb, ctx, summary)
+    out.write(summary.getvalue())
+    session = ReviewSession(
+        tb=tb,
+        decisions=decisions,
+        taxonomy=ctx.taxonomy,
+        reviewer=args.reviewer,
+        client_id=args.client,
+        prior=prior,
+        abstained=abstained,
+    )
+    state = AppState(
+        session=session,
+        rules=ctx.rules,
+        taxonomy=ctx.taxonomy,
+        store=ctx.store,
+        releases=ctx.releases,
+        events=EventLog(),
+        token=secrets.token_urlsafe(32),
+        file_name=args.file.name,
+        notes=tuple(result.notes),
+        export_path=args.export,
+        propose_summary=summary.getvalue().strip(),
+    )
+    config = server.ServeConfig(args.host, args.port, not args.no_browser)
+    url = server.start_url(config, state.token)
+    print(f"Review queue: {url}", file=out)
+    print("One process, one trial balance, one reviewer. Stop it with Ctrl+C.", file=out)
+    if config.open_browser:
+        webbrowser.open(url)
+    server.run(create_app(state), config, runner=runner)
+    return EXIT_READY if state.signed is not None else EXIT_BLOCKED
+
+
 def _context() -> RunContext:
     taxonomy = load_framework("ifrs_full")
     return RunContext(
@@ -405,6 +474,7 @@ def main(
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
     read: Callable[[str], str] = input,
+    runner: Callable[..., Any] | None = None,
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -425,6 +495,8 @@ def main(
     try:
         if args.command == "review":
             return _review(args, result, _context(), out, read)
+        if args.command == "serve":
+            return _serve(args, result, _context(), out, runner)
         return _run(args, result, _context(), out)
     except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
         print(f"error: {exc}", file=err)

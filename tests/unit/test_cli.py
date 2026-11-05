@@ -7,10 +7,12 @@ import urllib.error
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 from openpyxl import Workbook, load_workbook
 
+from auditor_ai import cli as cli_module
 from auditor_ai.cli import EXIT_BLOCKED, EXIT_INGEST, EXIT_READY, EXIT_USAGE, build_parser, main
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.mapping import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage, MappingStore
@@ -738,3 +740,118 @@ def test_backend_local_proposals_reach_the_review_screen(
     assert code == EXIT_BLOCKED, err
     assert fake_local_server.requests == 1
     assert out.count("proposed: pl.revenue") == 19
+
+
+# --- serve (increment 5) --------------------------------------------------------------------
+
+
+class RecordingRunner:
+    """Stands in for uvicorn.run: records the app and the keyword arguments, returns at once."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def __call__(self, app: Any, **kwargs: Any) -> None:
+        self.calls.append((app, kwargs))
+
+
+def serve(runner: RecordingRunner, *argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = main(list(argv), out=out, err=err, runner=runner)
+    return code, out.getvalue(), err.getvalue()
+
+
+SERVE_ARGS = (
+    "serve",
+    str(SMALL),
+    *COMMON,
+    "--currency",
+    "USD",
+    "--client",
+    "sample_sal",
+    "--reviewer",
+    "Zeina",
+)
+
+
+@pytest.fixture
+def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    opened: list[str] = []
+    monkeypatch.setattr(cli_module.webbrowser, "open", lambda url: opened.append(url) or True)
+    return opened
+
+
+def test_serve_runs_uvicorn_on_loopback_with_the_access_log_off(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    runner = RecordingRunner()
+    code, out, err = serve(runner, *SERVE_ARGS, "--port", "9001")
+    assert code == EXIT_BLOCKED, err  # served, not signed
+    assert len(runner.calls) == 1
+    _, kwargs = runner.calls[0]
+    assert kwargs == {
+        "host": "127.0.0.1",
+        "port": 9001,
+        "access_log": False,
+        "log_level": "warning",
+    }
+    line = next(line for line in out.splitlines() if line.startswith("Review queue: "))
+    url = line.removeprefix("Review queue: ")
+    assert url.startswith("http://127.0.0.1:9001/#token=")
+    token = url.partition("#token=")[2]
+    assert len(token) >= 40
+    assert out.count("#token=") == 1  # printed once
+    assert no_real_browser == [url]
+    assert "No saved mappings for client 'sample_sal'." in out
+
+
+def test_serve_no_browser_prints_the_url_only(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    code, out, _ = serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
+    assert code == EXIT_BLOCKED
+    assert "Review queue: http://127.0.0.1:8765/#token=" in out
+    assert no_real_browser == []
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5", "ollama", "8.8.8.8"])  # noqa: S104 (refused)
+def test_serve_refuses_a_non_loopback_host(
+    private_dir: Path, no_real_browser: list[str], host: str
+) -> None:
+    runner = RecordingRunner()
+    code, out, err = serve(runner, *SERVE_ARGS, "--host", host)
+    assert code == EXIT_USAGE
+    assert "loopback" in err
+    assert runner.calls == []
+    assert "#token=" not in out
+    assert no_real_browser == []
+
+
+def test_serve_builds_the_same_session_as_review(
+    private_dir: Path, truth_file: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda state: states.append(state) or object())
+    sessions: list[Any] = []
+
+    class Spy:
+        def __init__(self, session: Any, read: Any, out: Any) -> None:
+            sessions.append(session)
+
+        def review_mappings(self) -> bool:
+            return False
+
+    monkeypatch.setattr(cli_module, "TerminalReview", Spy)
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--mappings", str(truth_file))
+    review([], *REVIEW_ARGS, "--reviewer", "Zeina", "--mappings", str(truth_file))
+
+    def key(session: Any) -> list[tuple[str, str, str]]:
+        return sorted((d.account.code, d.status.value, d.target_line_id) for d in session.decisions)
+
+    assert key(states[0].session) == key(sessions[0])
+    assert key(states[0].session)  # not vacuous
+    assert states[0].session.reviewer == sessions[0].reviewer == "Zeina"
+    assert states[0].file_name == "tb_small_usd.csv"
+    assert len(states[0].notes) == 3  # delimiter, header row, totals row
+    assert states[0].propose_summary.startswith("No saved mappings")
+    assert states[0].export_path is None

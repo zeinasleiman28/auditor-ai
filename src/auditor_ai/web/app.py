@@ -273,12 +273,10 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     def release() -> ReleaseResult:
         released = state.session.release()
-        yoy = next((r for r in released.report.results if r.gate == YOY_GATE), None)
-        if yoy is not None:
-            for detail in yoy.details:
-                line_id, sep, _ = detail.partition(":")
-                if sep and line_id in state.taxonomy.lines_by_id():
-                    state.move_details[line_id] = detail
+        for result in released.report.failures:
+            if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
+                for detail in result.details:
+                    state.move_details[detail.partition(":")[0]] = detail
         return released
 
     # --- routes ---

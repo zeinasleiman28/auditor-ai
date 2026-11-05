@@ -226,6 +226,31 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   the completeness test reads `original_router.routes`.
 - `poe check`: `1199 passed`, coverage 100%.
 
+### STEP 19 (5 Nov 2026): inc5(step 19): the server and the CLI
+- `src/auditor_ai/web/server.py`: `ServeConfig`, `start_url` (token in the fragment), `run(app,
+  config, *, runner=None)` calling `uvicorn.run` (or the injected runner) with `host`, `port`,
+  `access_log=False`, `log_level="warning"` and nothing else.
+- `cli.py`: the `serve` subcommand (file and pipeline options, `--reviewer`, `--port 8765`,
+  `--host 127.0.0.1`, `--no-browser`); `_serve` refuses a non-loopback host through
+  `netguard.host_kind` before anything runs, builds the session with the same `_propose` and
+  `_prior_year` calls as `_review` (their output is both printed and kept as the engagement's
+  `propose_summary`), prints the start URL once, opens the browser unless `--no-browser`, then
+  `server.run`. Exit 0 when the browser session signed off, 1 otherwise (as `review`). `main`
+  gains an injectable `runner` for tests. The whole-file ingest notes (delimiter, header row,
+  totals row) are the page's "N file notes".
+- Also here: the step 18 `release()` helper lost an unreachable branch (the yoy gate is always in
+  the results), which had left coverage at 99.98%.
+- Green: `tests/unit/test_web_server.py` (3) and `tests/unit/test_cli.py::test_serve_*` (7, hosts
+  parametrised): the runner receives exactly `access_log=False, log_level="warning"`;
+  `--host 0.0.0.0`, `192.168.1.5`, `ollama`, `8.8.8.8` exit 3 naming loopback with the runner
+  never called; the URL contains the token and the port and is printed once; `--no-browser`
+  leaves `webbrowser.open` uncalled; the session built by `serve` has the same sorted
+  `(code, status, line_id)` as the one `review` builds for the same args (the terminal screen
+  is replaced by a spy that records the session). Red lines: the serve tests failed with
+  `unrecognized arguments: serve` before the subcommand existed (same run, module written in
+  between).
+- `poe check`: `1209 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
@@ -236,6 +261,9 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   mount is not used, so the wheel check and the CSP test cover exactly what is served.
 - ASSUMPTION-9: a queue row without a confidence (unproposed) sorts as confidence 0 in
   `sort_rows`: after the hard-flagged rows, before every proposal. The spec orders only proposals.
+- ASSUMPTION-10: `--host` is checked as the URL `http://<host>:<port>/` through `host_kind`, so
+  only `127.0.0.1`, other 127/8 addresses and `localhost` pass; an IPv6 loopback typed as `::1`
+  is refused (fail closed) until someone needs it.
 - ASSUMPTION-8: `GET /api/accounts/{code}` answers 404 for a code that is not in the TB; account
   codes in that path are the reason the access log is off (decision (e)).
 
@@ -253,7 +281,12 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
 
 ## COMMANDS FOR ZEINA
 
-(the `serve` command appears here at step 19)
+Start the review queue on the synthetic fixture (prints the URL and opens the browser):
+```
+uv run auditor-ai serve data/synthetic/tb_small_usd.csv --client demo --reviewer "Zeina" --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD
+```
+Add `--no-browser` to only print the URL, `--port` to change 8765, `--export out/signed.xlsx` to
+export at sign-off. Stop it with Ctrl+C. One process serves one TB for one reviewer.
 
 ## PR TEXT
 
