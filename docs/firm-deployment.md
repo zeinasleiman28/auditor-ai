@@ -26,9 +26,13 @@ tool refuses any model address outside the firm's own network.
    Back that folder up like any client file. Never copy it into the repository.
 7. **Who runs it**: the accountant reviewing the client, under their own name:
    ```
-   uv run auditor-ai review data\private\<client>.xlsx --client <client-id> --reviewer "Full Name" ^
+   uv run auditor-ai serve data\private\<client>.xlsx --client <client-id> --reviewer "Full Name" ^
      --entity "<Client name>" --period-start 2025-01-01 --period-end 2025-12-31 --agent --export data\private\<client>-signed.xlsx
    ```
+   It prints one address (`http://127.0.0.1:8765/#token=...`) and opens it in the browser;
+   the review happens there and ends with the sign-off form. The address works on this
+   machine only and only while the command runs; close the terminal to stop it.
+   (`auditor-ai review` with the same options is the terminal version of the same thing.)
    `--client` is a short id (`acme_sal`), the same every period, so last period's approved
    mappings are proposed first and only new or changed accounts reach the model.
 8. **First run of a new model**: `uv run auditor-ai-eval --client local --smoke` checks that the

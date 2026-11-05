@@ -295,6 +295,15 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   no HTTPS).
 - Docs only; `poe check` unchanged at `1217 passed`.
 
+### STEP 22 (5 Nov 2026): inc5(step 22): docs
+- `docs/adr/0007-web-review-ui-is-a-thin-layer.md` (context, decision, why "Approve all
+  auto-passed" is not built, consequences: one process per TB, 5b for provenance and persisted
+  events). README "Review in the browser" (the serve command, the printed URL, the keys, what
+  sign-off does) and the Status paragraph. `docs/roadmap.md`: step 9 "Done (terminal and web)",
+  increment 5 done, 5b next. `docs/firm-deployment.md`: step 7 uses `serve`. CLAUDE.md: Layout
+  lines for `web/` and `review/signoff.py`, the `serve` command in Layout and Commands.
+- Docs only; `poe check` unchanged.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`

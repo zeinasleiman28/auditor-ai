@@ -54,7 +54,8 @@ prefix. See "Renaming the project" below.
 
 ## Commands
 
-All tasks run through poethepoet: `uv run poe <task>`.
+All tasks run through poethepoet: `uv run poe <task>`. The app itself is `uv run auditor-ai
+<command>`; `auditor-ai serve FILE ... --reviewer NAME` starts the browser review queue.
 
 | Task | Does |
 |---|---|
@@ -104,9 +105,15 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
+- `src/auditor_ai/web/`: the browser review queue over `ReviewSession` (ADR 0007): `queue.py`
+  view models (amounts as strings), `events.py` in-memory audit log, `app.py` the FastAPI
+  routes (per-run token + origin check on every `/api` route), `server.py` the uvicorn
+  runner (loopback only, access log off), `static/` the page (no framework, CSP-clean).
 - `src/auditor_ai/review/`: the review session, the terminal review screen, the sign-off
   record and the release store (statements JSON plus sign-off YAML, append-only).
-- `src/auditor_ai/cli.py`: the `auditor-ai` command (`ingest`, `run`, `review`). Only
+- `src/auditor_ai/review/signoff.py`: `finalize_sign_off`, the saving half of a sign-off,
+  shared by the terminal and the browser; the only path that writes a release.
+- `src/auditor_ai/cli.py`: the `auditor-ai` command (`ingest`, `run`, `review`, `serve`). Only
   `review` signs off and saves; `run` reports and exports a DRAFT.
 - `src/auditor_ai/observability/`: docstring stub
   describing each module's responsibility. Do not add fake implementations.

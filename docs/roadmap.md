@@ -18,7 +18,7 @@ reference is never copied without review.
 | 6 | LLM mapping agent | Done |
 | 7 | Evals on the synthetic set | Done |
 | 8 | Export | Done (Excel; PDF planned) |
-| 9 | Accountant review UI | Done (terminal) |
+| 9 | Accountant review UI | Done (terminal and web) |
 | 10 | AgentOps | Planned |
 | 11 | Security and reliability | Planned |
 
@@ -417,8 +417,8 @@ Numbered build increments on top of the nine steps, each with its own log under
 |---|---|---|
 | 1–3 | Abstention, prompt versioning, the audit's must-fix items (eval buckets, `PromptError`, settings reach the prompt, the prompt digest) | Done |
 | 4 | **The local model is the production path**: backend selector, host guard, `LocalClient` (OpenAI and Ollama shapes), one factory, eval runner on the settings with `--smoke` and the prior-year row, Decimal cost. [ADR 0006](adr/0006-local-model-is-the-production-path.md), `docs/eval-results.md`, `docs/firm-deployment.md` | Done (2 Nov 2026); local eval rows pending a pulled model |
-| 5 | Web review queue: a browser form over `ReviewSession`, bound to localhost with a per-run token | Next |
-| 5b | Raw-cell provenance (`TrialBalanceRow.source`) and a persisted review audit log | Planned |
+| 5 | **Web review queue**: `auditor-ai serve`, a browser form over `ReviewSession` on loopback with a per-run token and an origin check, corrections with a note, the shared `finalize_sign_off`. [ADR 0007](adr/0007-web-review-ui-is-a-thin-layer.md), failure-matrix rows 31 to 37, threat model "Local web UI" | Done (5 Nov 2026) |
+| 5b | Raw-cell provenance (`TrialBalanceRow.source`) and a persisted review audit log | Next |
 | 6 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
 
 ## Open domain questions
