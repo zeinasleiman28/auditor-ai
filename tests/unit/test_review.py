@@ -561,3 +561,42 @@ def test_finalize_refuses_when_gates_failed_and_writes_nothing(
             export_path=tmp_path / "never.xlsx",
         )
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+# --- Corrections with a note (increment 5) --------------------------------------------------
+
+
+def test_correct_with_a_note_keeps_the_note_on_the_rationale(session: ReviewSession) -> None:
+    session.correct("701", "pl.revenue", "sales returns are presented net under IFRS 15")
+    decision = next(d for d in session.decisions if d.account.code == "701")
+    assert decision.status is MappingStatus.APPROVED
+    assert decision.source is MappingSource.HUMAN
+    assert decision.target_line_id == "pl.revenue"
+    assert decision.rationale == (
+        "mapped by Zeina (was sofp.cash_and_cash_equivalents) — note: sales returns are "
+        "presented net under IFRS 15"
+    )
+
+
+def test_correct_truncates_the_note_never_the_prefix(session: ReviewSession) -> None:
+    session.correct("531", "sofp.cash_and_cash_equivalents", "x" * 2000)
+    decision = next(d for d in session.decisions if d.account.code == "531")
+    assert len(decision.rationale) == 1000
+    assert decision.rationale.startswith("mapped by Zeina — note: xxx")
+
+
+@pytest.mark.parametrize(
+    ("line_id", "note", "message"),
+    [
+        ("pl.revenue", "   ", "needs a note"),
+        ("sofp.assets", "fine", "not a leaf line"),
+        ("pl.revenue", "badnote", "invalid note"),
+    ],
+)
+def test_bad_corrections_change_nothing(
+    session: ReviewSession, line_id: str, note: str, message: str
+) -> None:
+    before = list(session.decisions)
+    with pytest.raises(ReviewError, match=message):
+        session.correct("701", line_id, note)
+    assert session.decisions == before

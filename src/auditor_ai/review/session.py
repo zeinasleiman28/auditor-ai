@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 
+from pydantic import ValidationError
+
 from auditor_ai.domain import (
     AccountRef,
     MappingDecision,
@@ -130,6 +132,26 @@ class ReviewSession:
                 }
             ),
         )
+
+    def correct(self, code: str, line_id: str, note: str) -> None:
+        """A correction with the reviewer's reason, kept on the decision's rationale.
+
+        The note is appended as ``" — note: <note>"`` and truncated to the rationale
+        limit (the "mapped by" prefix is never cut). It is validated as every
+        rationale is (control characters, bidi marks) before anything changes.
+        """
+        if not note.strip():
+            raise ReviewError("a correction needs a note")
+        current = next((d for d in self.decisions if d.account.code == code), None)
+        decision = self._human(code, line_id, current)
+        prefix = f"{decision.rationale} — note: "
+        try:
+            noted = MappingDecision.model_validate(
+                {**decision.model_dump(), "rationale": (prefix + note)[:1000]}
+            )
+        except ValidationError as exc:
+            raise ReviewError(f"invalid note: {exc.errors()[0]['msg']}") from exc
+        self._set(code, noted)
 
     def _human(self, code: str, line_id: str, current: MappingDecision | None) -> MappingDecision:
         if line_id not in self._leaves:

@@ -201,6 +201,31 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   (append then read; `for_code` filters; copies out and no remove/clear attribute).
 - `poe check`: `1161 passed`, coverage 100%.
 
+### STEP 18 (5 Nov 2026): inc5(step 18): the app
+- `ReviewSession.correct(code, line_id, note)` (session.py): the correction through `_human`,
+  the note appended as `" — note: <note>"` and cut at 1000 characters (never the prefix),
+  validated as a `Rationale` before `_set`, so a bad note changes nothing. Tests in
+  `test_review.py`: `test_correct_with_a_note_keeps_the_note_on_the_rationale`,
+  `test_correct_truncates_the_note_never_the_prefix`, `test_bad_corrections_change_nothing`
+  (blank note, non-leaf line, control character): `10 passed` with the existing correct tests.
+- `src/auditor_ai/web/app.py`: `AppState`, `create_app`; the ten `/api` routes of the PLAN table
+  behind one `guard` dependency (token with `secrets.compare_digest` -> 401 empty body; foreign
+  `Origin` -> 403); one middleware for the three security headers and `Cache-Control: no-store`
+  on `/api`; docs, redoc and openapi pages off; every mutating route 409 after sign-off; the
+  bulk route checks every code before applying any. Year-over-year moves are remembered in
+  `AppState.move_details` so an acknowledged move is still listed with `acknowledged: true`.
+- Red (module absent): `1 error in 1.17s`. Green: `33 passed in 2.44s` in
+  `tests/unit/test_web_app.py`, including `test_every_api_route_needs_the_token` and
+  `test_every_api_route_refuses_a_foreign_origin` (both parametrised over the ten routes, and
+  `test_the_route_list_covers_every_api_route` proves the list is the app's whole `/api`
+  surface), the walk of every JSON body (`debit`/`credit` always strings; the only floats are
+  `confidence`), sign-off into a temporary private dir with a second sign-off and every later
+  mutation at 409, and `test_the_app_module_never_logs`.
+- Found while writing: the sample TB's 101 is material (22% of debits), so the auto-passed
+  fixture account is 758 (0.2%); this FastAPI wraps an included router as one route entry, so
+  the completeness test reads `original_router.routes`.
+- `poe check`: `1199 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
