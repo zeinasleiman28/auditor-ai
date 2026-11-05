@@ -251,6 +251,40 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   between).
 - `poe check`: `1209 passed`, coverage 100%.
 
+### STEP 20 (5 Nov 2026): inc5(step 20): the page
+- `src/auditor_ai/web/static/index.html`, `app.css`, `app.js`. Layout B of the mockup: the light
+  and dark tokens (dark through `prefers-color-scheme`), the grid columns, chips, flags count,
+  confidence bar, the panel's header, Source, Why?, History and Edit sections, the keyboard
+  legend, the floating selection bar. Fake data replaced by `fetch` with `X-Review-Token`
+  read once from `location.hash`; a missing token shows the "open the URL printed by
+  auditor-ai serve" card and stops. Tabs are the status counts (landing `needs_review`, plus
+  `all`); keys ↑/↓ (Shift extends the selection), A, R, E, S, Esc, `/` for the filter; the edit
+  section fetches `/lines?q=` as you type, greys violating lines with their reason, requires a
+  note (1 to 500 characters) and previews "who · CORRECT · old → new"; the selection bar does
+  Approve, Reject (bulk route) and Copy as TSV (code, name, line, status); the Release view lists
+  gates PASS/FAIL with details, moves with an Acknowledge button each, and the sign-off form
+  (name typed exactly plus a checkbox) enabled only when ready; after success the saved paths
+  show and every action is disabled. API errors go to a toast with the server's detail. Dark
+  theme tokens are the mockup's. No inline script, no inline style attribute (widths are set
+  through the CSSOM so the CSP holds), no inline handler, no external URL. The mockup's "Re-run
+  proposers", "Export", "Approve all auto-passed", "Audit trail" and "Metrics" are not built.
+- `app.py`: `GET /` and `GET /static/{name}` serve the three files from the package with
+  `importlib.resources`; `{name}` is looked up in a two-entry dict (404 otherwise), so
+  `/static/index.html`, `/static/app.py` and a traversal attempt are 404. No token on these two
+  routes (the browser needs the page before it can read the fragment); the security headers
+  apply to them too. The docs, redoc and openapi routes are off (404).
+- Tests: `tests/unit/test_web_static.py` (8: the page references only the two assets and has no
+  inline script or style element; no `http://`/`https://` in any file; no `on*=` or `style=`
+  attribute; the script uses `.style.width`, never a `style="` string; `uv build --wheel`
+  into a temp dir and the three files are in the wheel's listing) and
+  `test_web_app.py::test_the_page_and_its_assets_need_no_token_and_nothing_else_is_served`.
+  Red: the static tests failed on missing files before this step's files existed; green:
+  `41 passed in 4.79s` for the static and app modules together.
+- No `uv_build` package-data line was needed: the wheel already carries the files.
+- **The JavaScript has no automated tests.** Browser automation is out of scope; Zeina clicks
+  through after the merge (week plan Step B4). `node --check` is run on it when node is present.
+- `poe check`: `1217 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`

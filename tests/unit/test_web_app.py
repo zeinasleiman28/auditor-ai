@@ -419,3 +419,24 @@ def test_unknown_action_and_extra_fields_are_422(client: TestClient) -> None:
     assert client.post("/api/accounts/999/decision", json={"action": "approve"}).status_code == 404
     assert client.get("/api/accounts/999/lines").status_code == 404
     assert MappingStatus.APPROVED.value == "approved"  # the wire status strings are the domain's
+
+
+def test_the_page_and_its_assets_need_no_token_and_nothing_else_is_served(state: AppState) -> None:
+    bare = TestClient(create_app(state))
+    page = bare.get("/")
+    assert page.status_code == 200
+    assert page.headers["content-type"] == "text/html; charset=utf-8"
+    assert page.headers["Content-Security-Policy"].startswith("default-src 'self'")
+    assert "Cache-Control" not in page.headers
+    assert '<script src="/static/app.js">' in page.text
+    css = bare.get("/static/app.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"] == "text/css; charset=utf-8"
+    js = bare.get("/static/app.js")
+    assert js.status_code == 200
+    assert js.headers["content-type"] == "text/javascript; charset=utf-8"
+    assert "X-Review-Token" in js.text
+    for name in ("index.html", "..%2Fapp.py", "app.py", "nope.css"):
+        assert bare.get(f"/static/{name}").status_code == 404, name
+    assert bare.get("/docs").status_code == 404
+    assert bare.get("/openapi.json").status_code == 404

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review queue</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="mark">A</span><span id="brand">Review queue</span></div>
+  <div class="vdiv"></div>
+  <div class="engagement" id="engagement">
+    <b id="eng-entity">Loading</b><span class="sep">·</span><span id="eng-period"></span><span class="sep">·</span>
+    <span class="ccy" id="eng-ccy"></span>
+  </div>
+  <nav class="nav">
+    <button class="active" id="nav-queue" type="button">Review queue <span class="badge" id="nav-badge">0</span></button>
+    <button id="nav-release" type="button">Release <span class="dot" id="nav-dot"></span></button>
+  </nav>
+  <div class="right">
+    <span class="file" id="eng-file"></span>
+    <div class="user"><span class="avatar" id="avatar">?</span><span class="name" id="reviewer"></span></div>
+  </div>
+</header>
+
+<div class="toolbar">
+  <div class="tabs" id="tabs"></div>
+  <div class="tools">
+    <label class="filter-input"><input id="filter" type="search" placeholder="Filter by code or name" autocomplete="off"><kbd>/</kbd></label>
+  </div>
+</div>
+
+<main class="main" id="main">
+  <div class="grid-wrap" id="queue-view">
+    <div class="grid" id="grid">
+      <div class="ghead">
+        <div class="cell c"><span class="chk hdr"></span></div>
+        <div class="cell">Code</div><div class="cell">Account name</div><div class="cell c">Cls</div><div class="cell c">Side</div>
+        <div class="cell r">Amount</div><div class="cell">Proposed line</div>
+        <div class="cell r">Conf</div><div class="cell c">Flags</div><div class="cell">Status</div>
+      </div>
+      <div class="rows" id="rows"></div>
+    </div>
+    <div class="selbar hidden" id="selbar">
+      <span><span class="n" id="sel-count">0</span> selected</span><span class="vsep"></span>
+      <button class="btn" id="sel-approve" type="button">Approve <kbd>A</kbd></button>
+      <button class="btn" id="sel-reject" type="button">Reject <kbd>R</kbd></button>
+      <button class="btn" id="sel-copy" type="button">Copy as TSV <kbd>⌃C</kbd></button>
+      <button class="btn" id="sel-clear" type="button">Clear <kbd>Esc</kbd></button>
+    </div>
+  </div>
+  <aside class="panel detail" id="panel"></aside>
+  <section class="release hidden" id="release-view"></section>
+</main>
+
+<footer class="statusbar">
+  <div id="sb-left"></div>
+  <div class="keys"><kbd>↑</kbd><kbd>↓</kbd><span>move</span><kbd>A</kbd><span>approve</span><kbd>R</kbd><span>reject</span><kbd>E</kbd><span>edit</span><kbd>S</kbd><span>skip</span><kbd>⇧</kbd><kbd>↕</kbd><span>select</span><kbd>Esc</kbd><span>close</span></div>
+  <div class="right" id="sb-right"></div>
+</footer>
+
+<div class="toast hidden" id="toast" role="alert"></div>
+
+<div class="blocker hidden" id="blocker">
+  <div class="card">
+    <h2>No token in this address</h2>
+    <p>Open the URL printed by <code>auditor-ai serve</code>; it ends with <code>#token=…</code>.</p>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

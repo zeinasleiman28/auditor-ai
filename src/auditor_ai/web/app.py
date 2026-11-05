@@ -17,6 +17,7 @@ import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -52,6 +53,9 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 YOY_GATE = "yoy_changes"
+STATIC = resources.files("auditor_ai.web") / "static"
+ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
+"""The only two files ``/static/{name}`` serves; anything else is 404 (no path traversal)."""
 
 
 @dataclass
@@ -278,6 +282,20 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 for detail in result.details:
                     state.move_details[detail.partition(":")[0]] = detail
         return released
+
+    # --- the page (no token: the browser needs it before it can read the fragment) ---
+
+    @app.get("/")
+    def index() -> Response:
+        text = (STATIC / "index.html").read_text(encoding="utf-8")
+        return Response(text, media_type="text/html; charset=utf-8")
+
+    @app.get("/static/{name}")
+    def asset(name: str) -> Response:
+        media_type = ASSETS.get(name)
+        if media_type is None:
+            raise HTTPException(404, "no such file")
+        return Response((STATIC / name).read_text(encoding="utf-8"), media_type=media_type)
 
     # --- routes ---
 
