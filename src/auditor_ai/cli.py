@@ -56,18 +56,16 @@ from auditor_ai.ingest import (
 )
 from auditor_ai.mapping import (
     AgentProposer,
-    Approval,
     ChartRules,
     LLMError,
     MappingStore,
     PriorYearProposer,
     PromptError,
     SavedMappingsError,
-    save_final_mappings,
     unproposed_codes,
 )
 from auditor_ai.mapping.factory import make_llm_client
-from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview
+from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 
@@ -374,26 +372,21 @@ def _review(
     if not screen.confirm_sign_off():
         print("Not signed off; nothing was saved.", file=out)
         return EXIT_BLOCKED
-    now = datetime.now(UTC)
-    approval = Approval.model_validate({"by": args.reviewer, "at": now.isoformat()})
-    mappings = save_final_mappings(session.decisions, tb, args.client, ctx.taxonomy, approval)
-    signoff = session.sign_off(released, mappings, now)
-    mappings_path = ctx.store.save(mappings)
-    statements_path, signoff_path = ctx.releases.save(released.statements, signoff)
-    print(f"Signed off by {args.reviewer}; mapping version {mappings.version}.", file=out)
-    for path in (mappings_path, statements_path, signoff_path):
+    signed = finalize_sign_off(
+        session,
+        released,
+        taxonomy=ctx.taxonomy,
+        store=ctx.store,
+        releases=ctx.releases,
+        now=datetime.now(UTC),
+        export_path=args.export,
+        notes=[(n.row, n.message) for n in result.notes],
+    )
+    print(f"Signed off by {args.reviewer}; mapping version {signed.mappings_version}.", file=out)
+    for path in (signed.mappings_path, signed.statements_path, signed.signoff_path):
         print(f"Saved {path}", file=out)
-    if args.export is not None:
-        notes = [(n.row, n.message) for n in result.notes]
-        export_excel(
-            released.statements,
-            ctx.taxonomy,
-            session.decisions,
-            args.export,
-            notes=notes,
-            signoff=signoff,
-        )
-        print(f"Exported {args.export}", file=out)
+    if signed.export_path is not None:
+        print(f"Exported {signed.export_path}", file=out)
     return EXIT_READY
 
 

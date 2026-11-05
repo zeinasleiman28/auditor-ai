@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from openpyxl import load_workbook
 from pydantic import ValidationError
 
 from auditor_ai.domain import (
@@ -17,7 +18,13 @@ from auditor_ai.domain import (
     TrialBalance,
     TrialBalanceRow,
 )
-from auditor_ai.mapping import FIRST_SIGHT_FLAG, Approval, ChartRules, save_final_mappings
+from auditor_ai.mapping import (
+    FIRST_SIGHT_FLAG,
+    Approval,
+    ChartRules,
+    MappingStore,
+    save_final_mappings,
+)
 from auditor_ai.review import (
     ReleaseStore,
     ReleaseStoreError,
@@ -25,8 +32,10 @@ from auditor_ai.review import (
     ReviewError,
     ReviewSession,
     SignOff,
+    SignOffResult,
     TerminalReview,
     final_decisions,
+    finalize_sign_off,
     read_from,
     statements_digest,
 )
@@ -483,3 +492,72 @@ def test_terminal_reject_command(session: ReviewSession) -> None:
     assert screen._decide(first) is True
     rejected = next(d for d in session.decisions if d.account.code == first.code)
     assert rejected.status is MappingStatus.REJECTED
+
+
+# --- Shared sign-off (increment 5) -----------------------------------------------------------
+
+
+def stores(tmp_path: Path) -> tuple[MappingStore, ReleaseStore]:
+    return MappingStore(tmp_path / "mappings"), ReleaseStore(tmp_path / "releases")
+
+
+def test_finalize_writes_the_three_files_and_returns_their_paths(
+    session: ReviewSession, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    approve_all(session, sample_truth)
+    released = session.release()
+    store, releases = stores(tmp_path)
+    result = finalize_sign_off(
+        session, released, taxonomy=ifrs, store=store, releases=releases, now=NOW
+    )
+    assert isinstance(result, SignOffResult)
+    for path in (result.mappings_path, result.statements_path, result.signoff_path):
+        assert path.is_file(), path
+    assert result.export_path is None
+    saved = store.load_latest("sample_sal")
+    assert saved is not None
+    assert saved.version == result.mappings_version
+    back = releases.load("sample_sal", date(2025, 12, 31))
+    assert back.signoff.signed_by == "Zeina"
+    assert back.signoff.signed_at == NOW
+    assert back.signoff.mapping_version == result.mappings_version
+    assert not list(tmp_path.glob("*.xlsx"))
+
+
+def test_finalize_exports_only_when_asked(
+    session: ReviewSession, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    approve_all(session, sample_truth)
+    store, releases = stores(tmp_path)
+    export = tmp_path / "signed.xlsx"
+    result = finalize_sign_off(
+        session,
+        session.release(),
+        taxonomy=ifrs,
+        store=store,
+        releases=releases,
+        now=NOW,
+        export_path=export,
+        notes=((3, "a note for the reviewer"),),
+    )
+    assert result.export_path == export
+    assert load_workbook(export)["Cover"]["B6"].value.startswith("Signed off by Zeina on 2026")
+
+
+def test_finalize_refuses_when_gates_failed_and_writes_nothing(
+    session: ReviewSession, ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    blocked = session.release()
+    assert not blocked.ready_for_sign_off
+    store, releases = stores(tmp_path)
+    with pytest.raises(ReviewError, match="gates have not all passed"):
+        finalize_sign_off(
+            session,
+            blocked,
+            taxonomy=ifrs,
+            store=store,
+            releases=releases,
+            now=NOW,
+            export_path=tmp_path / "never.xlsx",
+        )
+    assert [p for p in tmp_path.rglob("*") if p.is_file()] == []

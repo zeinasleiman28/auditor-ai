@@ -167,6 +167,21 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   `test_httpx_is_a_dev_dependency_only` asserts `httpx` is in the dev group and not runtime.
 - `poe check`: `1147 passed`, coverage 100%, ruff, format, mypy clean.
 
+### STEP 15 (5 Nov 2026): inc5(step 15): shared sign-off
+- `src/auditor_ai/review/signoff.py`: `SignOffResult` and `finalize_sign_off(session, released, *,
+  taxonomy, store, releases, now, export_path=None, notes=())`, lifted from `cli._review`;
+  refuses with `ReviewError` before any write when `released.statements is None`. `cli._review`
+  now calls it (the `Approval`, `save_final_mappings` and `export_excel` imports left `cli.py`).
+  Exported from `review/__init__.py`.
+- FINDING-1 (see FINDINGS): a top-level `from auditor_ai.export import export_excel` in the review
+  package is an import cycle; the exporter is imported inside the function.
+- Red (collection error, `ImportError` on `SignOffResult`): `1 error in 0.56s`. Green:
+  `3 passed, 38 deselected in 0.53s` for `test_finalize_writes_the_three_files_and_returns_their_paths`,
+  `test_finalize_exports_only_when_asked`, `test_finalize_refuses_when_gates_failed_and_writes_nothing`.
+- `tests/unit/test_cli.py::test_review_signs_off_saves_and_exports` **unchanged** (`git diff --stat`
+  on the file is empty): `1 passed in 2.90s`.
+- `poe check`: `1150 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
@@ -180,7 +195,11 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
 
 ## FINDINGS
 
-(none yet)
+- FINDING-1 (5 Nov, step 15): `cli` imports `export`, `export.excel` imports `review.models`, and
+  importing any `review` submodule runs `review/__init__.py`, which imports `signoff`. A top-level
+  `from auditor_ai.export import export_excel` in `signoff.py` therefore failed with a partially
+  initialised package (`ImportError` at test collection). The exporter is imported inside
+  `finalize_sign_off`, with a comment; no other change.
 
 ## QUESTIONS FOR ZEINA
 
