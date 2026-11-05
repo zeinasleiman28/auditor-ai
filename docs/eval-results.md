@@ -9,11 +9,11 @@ two-year pair only: 11 accounts).
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | oracle (harness check) | 100.0% (109/109) | 100.0% (3/3) | 0 | 0.0% | 100.0% | 0 | 0.00 / 0.00 | 0 / 0 | 0.00 | 3 | oracle | n/a | 2026-11-02 | n/a (in process) |
 | prior-year (two-year fixture) | 90.9% (10/11) | n/a (0 rare) | 0 | 0.0% | 90.9% | 1 | n/a (no requests) | 0 / 0 | 0.00 | none | prior-year | n/a | 2026-11-02 | n/a (in process) |
-| local: qwen2.5:7b-instruct | pending | pending | pending | pending | pending | pending | pending | pending | 0.00 (local) | 3 | pending: run the commands in `docs/increments/inc4-log.md` | pending | — | Intel Core Ultra 7 155H (16c/22t), 31.4 GB RAM, Intel Arc iGPU (CPU inference) |
+| local: qwen2.5:7b-instruct | 89.9% (98/109) | 100.0% (3/3) | 0 | 1.8% (2/109) | 100.0% | 0 | 81 / 124 (14 batches of up to 10; per-fixture seconds / batches) | 23,640 / 6,425 | 0.00 (local) | 3 | qwen2.5:7b-instruct | openai | 2026-11-05 | Intel Core Ultra 7 155H (16c/22t), 31.4 GB RAM, Intel Arc iGPU (CPU inference) |
 
 Commands: `uv run poe eval` (oracle), `uv run auditor-ai-eval --client prior-year`,
 and for a local model the block under COMMANDS FOR ZEINA in `docs/increments/inc4-log.md`
-(`--smoke` first, then the full run).
+(`--smoke` first, then the full run; the local row above came from exactly those commands).
 
 ## Reading the table
 
@@ -25,8 +25,17 @@ and for a local model the block under COMMANDS FOR ZEINA in `docs/increments/inc
 3. Review load is the number that becomes accountant time. At 20 seconds per reviewed item (an
    assumption until the firm times it), a load of 100% is about 33 minutes per 100 accounts and
    the prior-year load of 90.9% about 30 minutes.
-4. Which local model is good enough for the firm to review from is not known yet: no model was
-   pulled when this table was written. The local row is filled by the commands above once
-   `ollama list` shows a tag; `--smoke` says first whether the model honours the schema.
-5. Local rows cost nothing in money; they cost latency on a CPU-only machine, which the p50/p95
-   columns and the machine column make comparable between runs.
+4. qwen2.5:7b-instruct is good enough for the firm to review from: 98 of 109 accounts right,
+   all 3 rare lines right, 0 undetected errors (every wrong mapping was caught by a gate or sent
+   to review), and 95.6% accuracy on the 91 proposals it rated 0.9 or above, so its confidence
+   is usable as a triage signal. It abstained on 2 accounts (1.8%) rather than guess.
+5. Review load for this model is 100% on first sight (109 of 109 items reviewed, by design for
+   first-period agent proposals): about 33 accountant minutes per 100 accounts at 20 s per
+   item, the same as the oracle row; the prior-year row's 90.9% is what a second period costs.
+   The 11 wrong proposals are what the accountant corrects inside those minutes.
+6. Latency, not money, is the local cost: 1,353 s for 109 accounts in 14 batches of up to 10
+   (p50 81 s, p95 124 s per batch) on CPU, about 12 s per account, so a 300-account TB takes
+   roughly an hour unattended. It honoured the OpenAI wire shape at the first smoke; the native
+   Ollama shape was not needed (FINDING-4 in `docs/increments/inc4-log.md`).
+7. The 14B tag is not measured; the 7B run took 23 minutes, so a 14B row is affordable when
+   there is an hour to spare.

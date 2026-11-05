@@ -16,8 +16,8 @@ Update a step's row when it finishes.
 | A1 | Finish the increment-3 prerequisites | Done (2 Nov) |
 | A2 | Review, push, PR A | Done (2 Nov) |
 | A3–A5 | Increment 4: plan, approve, build | Done (2 Nov; READY FOR PR, local eval row pending) |
-| A6 | Live smoke and eval on Ollama | Planned |
-| A7–A8 | Audit A and its fixes | Planned |
+| A6 | Live smoke and eval on Ollama | Done (5 Nov; qwen2.5:7b-instruct, openai shape, 89.9%, 0 undetected, abstention 1.8%, load 100%) |
+| A7–A8 | Audit A and its fixes | A7 done (5 Nov; all 8 items PASS, `docs/increments/inc4-audit.md`); A8 nothing to fix, 3 optional top fixes pending Zeina |
 | A9–A10 | PR B, end of Phase A | Planned |
 | B1–B4 | Increment 5: plan, build, click-through | Planned |
 | B5–B6 | Audit B, fixes, PR C | Planned |

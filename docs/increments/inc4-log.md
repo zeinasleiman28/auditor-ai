@@ -334,6 +334,29 @@ Matches the prompt's description. Nothing differs.
 - Dates: the step entries above said 3 Nov; the session ran on the evening of 2 Nov (the
   reports and commits are stamped 2 Nov UTC). Corrected in this commit.
 
+### STEP 12, live half (5 Nov 2026): inc4(review): fill eval rows for qwen2.5:7b-instruct
+- Pulled `qwen2.5:7b-instruct` (4.7 GB) after one transient DNS failure (FINDING-4). Smoke:
+  schema accepted on the OpenAI shape. Full run with batch size 10, timeout 900 s:
+  ```
+  Eval: local (qwen2.5:7b-instruct) on 10 fixtures, 109 accounts
+    accuracy            89.9% (98/109)
+    rare-line accuracy  100.0% (3/3)
+    review rate         100.0%; for cause 76.6%
+    undetected errors   0 (target 0)
+    abstained           1.8% (2/109)
+    review load         100.0%
+    unproposed          0
+    confidence 0.5-0.7: 68.8% of 16
+    confidence 0.9-1.0: 95.6% of 91
+    truth through gates: 8 ready, 2 blocked
+    tokens 23640 in / 6425 out (thinking 0, cache read 0), cost $0.0000, 1353.20s
+  ```
+  14 batches; per-batch latency p50 81 s, p95 124 s (per-fixture seconds / batches: the report
+  records seconds per fixture, not per request). Report in `evals/results/` (gitignored).
+- `docs/eval-results.md` local row filled; reading rewritten (points 4 to 7). Poster numbers:
+  abstention 1.8%, review load 100% (about 33 min per 100 accounts at 20 s per item).
+- `docs/week-plan.md` A6 and A7 rows updated. Audit A (`inc4-audit.md`): all 8 items PASS.
+
 ### STEP 13 (2 Nov 2026): inc4(step 13): docs
 - ADR 0006 completed with the trade-off table; README "Run with a local model";
   `docs/roadmap.md` "Increments after step 9" (1–3 done, 4 done, 5 next, 5b and 6 planned) and
@@ -418,6 +441,21 @@ Green: `1145 passed`, 100%.
   and `data/private/README.md`, two placeholders tracked since before this branch. The pre-commit
   check is read as "nothing besides those two"; they hold no client data.
 
+- FINDING-4 (5 Nov): `qwen2.5:7b-instruct` honours the OpenAI wire shape (`local_llm_api=openai`,
+  the default) on the first try; the native Ollama shape was not needed. Smoke output, verbatim:
+  ```
+  Smoke: local (qwen2.5:7b-instruct) via openai
+    served model        qwen2.5:7b-instruct
+    PROMPT_VERSION      3
+    local_llm_api       openai
+    schema accepted     yes
+    latency             131.13s for 1 request(s), 1511 in / 124 out
+  ```
+  The 131 s for two accounts is the first load of the model plus prompt processing on CPU
+  (1,511 tokens in); it is not the per-account cost. The `ollama pull` had failed once earlier
+  with `lookup registry.ollama.ai: no such host`; `nslookup` against the router and 1.1.1.1
+  both resolved and port 443 answered, so the failure was transient and the retry succeeded.
+
 ## QUESTIONS FOR ZEINA
 
 - Q1 (from FINDING-1): keep reading the API key from `.env`, or make it environment-only with a test
@@ -484,7 +522,7 @@ anthropic (synthetic data and evals only; still needs the cloud switch). ADR 000
   checks a model honours the schema before any eval, --client prior-year is the
   no-model baseline; reports record wire shape and machine; cost is Decimal.
 - Docs: ADR 0006, README "Run with a local model", docs/eval-results.md
-  (oracle and prior-year rows filled, local row pending), docs/firm-deployment.md,
+  (oracle, prior-year and qwen2.5:7b-instruct rows filled), docs/firm-deployment.md,
   failure-matrix rows 26-30, roadmap "Increments after step 9".
 
 Behaviour change: --agent on the cloud now needs AUDITOR_AI_LLM_BACKEND=anthropic
@@ -494,8 +532,9 @@ Tests: 1027 passed on main -> 1145 passed, coverage 100%, poe check green on
 every commit. No new dependency. git ls-files data/private evals/results .env
 prints only the two tracked placeholders.
 
-Pending (not in this PR): the local eval row needs a pulled model; commands are
-in docs/increments/inc4-log.md under COMMANDS FOR ZEINA.
+Local row (qwen2.5:7b-instruct, CPU): accuracy 89.9% (98/109), rare lines 3/3,
+undetected errors 0, abstention 1.8%, review load 100%, 14 batches at p50 81 s /
+p95 124 s, cost 0. Audit A: 8/8 PASS (docs/increments/inc4-audit.md).
 ```
 
 Things Zeina does herself: pull the model and run the three commands (then paste the summary
