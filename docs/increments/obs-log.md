@@ -246,6 +246,15 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   `None` without). `test_the_app_module_never_logs` passes unchanged.
 - `poe check`: `1256 passed in 30.86s`, coverage 100%.
 
+### STEP 7 (6 Nov 2026): obs(step 7): docs
+- `docs/observability.md` (what is measured, where it goes, what is never logged, reading a
+  trace), `docs/adr/0008-observability-without-a-platform.md` (stdlib now; the hook point for
+  Langfuse/OTel named), `docs/failure-matrix.md` rows 39 (a log line attempts to carry an
+  account field: dropped by the formatter) and 40 (a failed model request goes unnoticed:
+  `tool failures N`), `docs/roadmap.md` step 10 and increment 5c, CLAUDE.md Layout line for
+  `observability/`, README "What a run measures".
+- Docs only; `poe check`: `1256 passed in 30.30s`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three

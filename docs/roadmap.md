@@ -392,12 +392,19 @@ reference is never copied without review.
 
 ## 10. AgentOps
 
-- **Goal:** traces and metrics, e.g. with Langfuse or OpenTelemetry.
+- **Goal:** traces and metrics for every run, without a platform first
+  ([ADR 0008](adr/0008-observability-without-a-platform.md), `docs/observability.md`).
+- **Status:** Done without a platform (6 Nov 2026): one `BatchMetrics` per model
+  request under a trace id, `RunMetrics` (p50/p95 latency, tokens, tool failures,
+  retries, cost in `Decimal`), the summary line, the `--metrics-out` file, the JSON log
+  with an allow-list of keys, the eval report and `GET /api/metrics`.
 - **Done when:**
-  - These are recorded: latency, tokens, cost, cost per successful TB, tool
-    failures and retries.
+  - These are recorded: latency, tokens, cost, tool failures and retries. Done.
+    Cost per successful TB: open (needs the budget guard, increment 6).
   - Nothing sensitive is recorded: no account names, amounts, client
-    identifiers or keys.
+    identifiers or keys. Done; failure-matrix row 39.
+  - Later, if wanted: a Langfuse or OpenTelemetry exporter as a second handler on the
+    `auditor_ai` logger or a callback after `AgentProposer._measure` (the hook point).
 
 ## 11. Security and reliability
 
@@ -418,6 +425,7 @@ Numbered build increments on top of the nine steps, each with its own log under
 | 1–3 | Abstention, prompt versioning, the audit's must-fix items (eval buckets, `PromptError`, settings reach the prompt, the prompt digest) | Done |
 | 4 | **The local model is the production path**: backend selector, host guard, `LocalClient` (OpenAI and Ollama shapes), one factory, eval runner on the settings with `--smoke` and the prior-year row, Decimal cost. [ADR 0006](adr/0006-local-model-is-the-production-path.md), `docs/eval-results.md`, `docs/firm-deployment.md` | Done (2 Nov 2026); local eval rows pending a pulled model |
 | 5 | **Web review queue**: `auditor-ai serve`, a browser form over `ReviewSession` on loopback with a per-run token and an origin check, corrections with a note, the shared `finalize_sign_off`. [ADR 0007](adr/0007-web-review-ui-is-a-thin-layer.md), failure-matrix rows 31 to 37, threat model "Local web UI" | Done (5 Nov 2026) |
+| 5c | **Observability-lite**: per-batch latency, tokens, outcome and retries under a trace id; the summary line, `--metrics-out`, the allow-listed JSON log, eval p50/p95 and tool failures, `GET /api/metrics`. [ADR 0008](adr/0008-observability-without-a-platform.md), `docs/observability.md`, failure-matrix rows 39 and 40 | Done (6 Nov 2026) |
 | 5b | Raw-cell provenance (`TrialBalanceRow.source`) and a persisted review audit log | Next |
 | 6 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
 
