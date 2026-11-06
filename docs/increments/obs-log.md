@@ -413,3 +413,12 @@ second handler on the logger or a callback after `AgentProposer._measure`), fail
 the summary line once with `--agent` on the local model and keep the output for the poster
 (Ollama was not running during this build, so no live line is in the log); answer
 ASSUMPTION-1 to ASSUMPTION-8 in `docs/increments/obs-log.md` if any is wrong.
+
+## DONE LIST (6 Nov 2026)
+
+1. PRs merged: PR B #32 (increment 4, 1145 tests on main), PR C #36 (increment 5, 1220), PR D #37 (observability, 1258).
+2. Serve: `uv run auditor-ai serve data/synthetic/tb_small_usd.csv --client demo --reviewer "Zeina" --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD` (prints `Review queue: http://127.0.0.1:8765/#token=...`).
+3. Summary line with backend local on the synthetic fixture: Ollama not running, skipped (the command is under COMMANDS FOR ZEINA; the shape is `agent: 19 accounts, P proposed, A abstained, U unproposed, p50 Xs, p95 Ys, tokens I/O, tool failures F, cost 0.0000, trace <id>`).
+4. Zeina: the 10-minute click-through of week-plan Step B4 on the synthetic fixture (findings back as `inc5(fix)` commits).
+5. Zeina: Audit B (Step B5) and Audit C (Step B9) prompts; read `observability/log.py` line by line before the demo.
+6. Zeina: the poster (Step C1), with one real summary line from a local `--agent` run as the AgentOps screenshot.
