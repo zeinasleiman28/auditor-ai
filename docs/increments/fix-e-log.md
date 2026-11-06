@@ -1,0 +1,122 @@
+# Fix-E log: Codex audit fixes, browser click-through tests, local-model evals
+
+Branch `fix/codex-audit` from `main` at `b063bd6` (PR D merged, `1258 passed`). Inputs:
+`AUDIT-codex.md` (untracked, the second-opinion audit of `inc5-review-web` before PRs C and D
+merged), `docs/week-plan.md` Steps B4, B5 and B9. One run, six phases; the only stop lines are
+"STOP: PR E red" and "STOP: push by hand". Every commit after `uv run poe check` and
+`git ls-files data/private evals/results .env` (only the two placeholders). Commits named per
+phase: `obs(docs)`, `fix(N)`, `inc5(fix)`, `fix(audit-b)`, `evals`, plus the revert of `54f02ed`.
+
+## PLAN (6 Nov 2026)
+
+### Phase 0: local model and poster line (done before this plan, previous session)
+`.env` from `.env.example` with backend `local` and `qwen2.5:7b-instruct`; the run on the synthetic
+fixture; the summary line is item 7 of the DONE LIST in `obs-log.md`; commit `02d1763
+obs(docs): local-model summary line`. FINDING-3 there: three tests read the developer's `.env`
+and reach the model. That is fixed first here (step 0), or no check on this machine is green.
+
+### Phase 1: the five open Codex items, red test first, `fix(N): <what>`
+- **Step 0 (prerequisite, FINDING-3 of obs-log):** `tests/conftest.py` autouse fixture
+  `isolated_settings`: `Settings.model_config["env_file"] = None`, every `AUDITOR_AI_*` variable
+  removed from the environment, `get_settings.cache_clear()` before and after. Regression test
+  `test_a_dotenv_selecting_the_local_backend_changes_nothing` (cwd with a `.env` naming the local
+  backend; `get_settings().llm_backend == "none"`). Commit `fix(0): tests never read .env`.
+- **Step 1, stderr redaction.** `ingest/amounts.py` and `ingest/loader.py` messages drop every
+  raw value: amounts (`'987654.321' has more than ...` becomes `more than 2 decimal place(s)
+  ...`), codes (`duplicate account code 512` becomes `duplicate account code (first on row N)`;
+  the parent-account mismatch names the row and the count of sub-accounts, not the balances),
+  names (the subtotal label is no longer echoed), the totals-row mismatch (row and category only)
+  and the `TrialBalance` validator messages, which the loader maps to categories (`trial balance
+  does not balance in USD`, `duplicate account code within a currency`) instead of echoing
+  pydantic's text. Notes (stdout, for the reviewer) are unchanged: they are the report, not an
+  error. Tests: `tests/unit/test_cli.py::test_ingest_errors_never_echo_a_code_name_or_amount`
+  (two files with sentinels 999123 / SENTINELNAME / 987654.321 through `ingest` and `serve`; no
+  sentinel in stderr; `row N` and the category words present); existing exact-text assertions in
+  `test_ingest_loader.py` and the four `expected_errors` truth files move to the new text (same
+  strength, exact equality). Commit `fix(1): ingest errors name the row and the category only`.
+- **Step 2, app.js selection and stale search.** `moveFocus` guards `findIndex === -1` on the
+  anchor (an anchor filtered out becomes the focused row); the filter input also resets
+  `S.anchor`. Line searches go through `fetchLines(code, q)` with a sequence number; a reply
+  that is not the latest is dropped. Test `tests/unit/test_web_static.py::test_move_focus_after_
+  the_anchor_is_filtered_out` and `::test_a_stale_lines_reply_is_discarded` run the extracted
+  functions under node (skipped without node). Commit `fix(2): selection survives a filter;
+  stale line searches are dropped`.
+- **Step 3, one lock per session.** `AppState.lock: threading.Lock`; `decide`, `bulk`,
+  `acknowledge` and `sign_off` run under it. Test `test_web_app.py::test_a_correction_racing_a_
+  sign_off_leaves_one_release_matching_the_saved_mappings`: two threads on a barrier (one
+  correction, one sign-off; `finalize_sign_off` wrapped to wait briefly for the correction, so
+  the race is deterministic); exactly one release on disk; the statements digest in the sign-off
+  equals the digest of statements rebuilt from the saved mappings. Commit `fix(3): one lock per
+  session across every mutating route`.
+- **Step 4, recoverable sign-off.** `finalize_sign_off` saves the mappings and the release pair,
+  then exports inside a guard: an `OSError` becomes `SignOffResult.export_error` (text of the
+  failure, no account) and the result is returned signed. `retry_export(result, session,
+  released, *, taxonomy, notes)` exports again from the saved sign-off without touching the
+  stores. `POST /api/sign-off` after a sign-off whose export failed retries the export (200 with
+  `export_error` cleared) instead of 409; `review` prints the warning and still exits 0. Tests in
+  `test_review.py` (export into a missing folder: signed, three files, `export_error` set; retry
+  after the folder exists: workbook written, the three files untouched) and `test_web_app.py`
+  (the same through the route). Failure-matrix row 41. Commit `fix(4): a failed export is a
+  warning on a signed release, retried without overwrite`.
+- **Step 5, empty-queue message.** `web/queue.py::empty_queue_reason(rows, *, agent_ran,
+  saved_found) -> str | None`: `None` while any row has a proposal; otherwise why (the agent did
+  not run: add `--agent`; no saved mappings for this client). `AppState.agent_ran`,
+  `AppState.saved_found` (from `cli._propose`), `EngagementOut.empty_reason`, the page shows it in
+  the "Nothing here" card. Tests on the view model (`test_web_queue.py`) and the route. Commit
+  `fix(5): the empty queue says why and names --agent`.
+
+### Phase 2: the click-through as browser tests
+`uv add --dev playwright`; `uv run playwright install chromium`. Marker `browser` registered,
+`-m "not browser"` in the default `addopts` (so `poe check` and CI skip it; `uv run pytest -m
+browser tests/browser -q` runs it), documented in README. `tests/browser/conftest.py`: a free
+port; `served_cli` runs `cli.main([... "serve", "--no-browser", "--port", N])` in a thread with a
+runner that builds `uvicorn.Server` (stopped through `should_exit`), no `--agent`; `served_seeded`
+serves `create_app(AppState)` over a `ReviewSession` pre-seeded with 18 agent proposals (the
+`test_web_app.make_session` shape) and stores under `data/private/` for client `browser-demo`
+(removed at teardown). `tests/browser/test_click_through.py`: ten tests, one per B4 item. A
+failing item is a UI bug: fix, commit `inc5(fix): <item>`; the harness is its own commit.
+
+### Phase 3: Audit B on the branch
+Fresh-context read-only subagent with the Step B5 prompt against `fix/codex-audit` vs `main`;
+output `docs/increments/inc5-audit.md`. Each FAIL and each H-rated top fix: `fix(audit-b):
+<what>` with its proving test. M and L go to `docs/roadmap.md`.
+
+### Phase 4: 7b versus 14b
+`ollama pull qwen2.5:14b-instruct`; the inc4 eval command for each tag (batch size 10, timeout
+900 s, machine "CPU, 32 GB RAM, no GPU"); two rows in `docs/eval-results.md`. A run over 40
+minutes or a failed pull is recorded as "14b: not run (reason)". Commit `evals: 7b vs 14b local
+rows`.
+
+### Phase 5: PR E, Audit C, finish
+PR TEXT here; `git revert --no-edit 54f02ed` last; push; PR E "Audit fixes, browser
+click-through tests, local-model evals"; `gh pr checks --watch`; regular merge commit; `git
+switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagent into
+`AUDIT-week.md`, nothing fixed from it; week-plan Status rows B4, B5, B6, B9; DONE LIST.
+
+### Assumptions
+- ASSUMPTION-1: "never account code, name or amount" covers error messages (stderr); the
+  reviewer notes on stdout keep their amounts, as the report does. File names, sheet names,
+  currency codes, row numbers, column labels and counts are not account data.
+- ASSUMPTION-2: changing an exact-text assertion to the new exact text (and the four truth
+  files' `expected_errors`) is not weakening a test; every assertion keeps its form.
+- ASSUMPTION-3: the lock is a plain `threading.Lock` held for the whole handler; FastAPI runs
+  these `def` handlers in a thread pool, so the lock is what serialises them.
+- ASSUMPTION-4: an export failure is an `OSError` (missing folder, locked file, disk full); any
+  other exception is a bug and still propagates.
+- ASSUMPTION-5: the browser tests write synthetic files under `data/private/` for client
+  `browser-demo` only and delete exactly those files at teardown.
+- ASSUMPTION-6: Phase 2's "three columns" for the TSV is the spec; the page copies four today
+  (status included), so that item is expected to fail and be fixed.
+- ASSUMPTION-7: the 14b eval runs with the same settings as the 7b row; "a single run" means
+  one `auditor-ai-eval` invocation.
+
+## STEP LOG
+
+### STEP 0 (6 Nov 2026): fix(0): tests never read .env
+- Red: `tests/unit/test_config.py::test_a_dotenv_selecting_the_local_backend_changes_nothing`:
+  `AssertionError: assert 'local' == 'none'` (`1 failed, 19 deselected in 0.27s`).
+- Fix: `tests/conftest.py::isolated_settings` (autouse): `env_file` off, every `AUDITOR_AI_*`
+  variable removed, the settings cache cleared before and after.
+- Green, with the real `.env` (backend local, model set) in the repo root: `1259 passed in
+  14.97s`; the three tests of FINDING-3 no longer reach the model. `poe check`: `1259 passed in
+  28.26s`, coverage 100%, ruff and mypy clean.
