@@ -237,3 +237,12 @@ cases and was reverted, `test_review_signs_off_saves_and_exports` and
 `test_amounts_never_reach_the_model` byte-identical to `main`, browser suite `11 passed`.
 No H or M fix, so no `fix(audit-b)` commit; the five L items are on the roadmap (section 11).
 Its three questions for Zeina are at the end of the audit file.
+
+## FINDINGS
+
+- FINDING-1 (6 Nov, Phase 2): one browser run gave `1 failed, 10 passed` while the Audit B
+  subagent was running the unit suite and its own browser run on the same machine (both use
+  client `browser-demo` under `data/private/`, and chromium timeouts are 10 s). The two runs
+  before and the two after were `11 passed`. Not reproduced alone; the browser suite is not
+  safe to run twice at once on one checkout (roadmap question 3 of the audit: a `tmp_path`
+  store would remove the shared folder).
