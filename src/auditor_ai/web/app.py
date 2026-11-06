@@ -215,12 +215,6 @@ class _UnauthorizedError(Exception):
     """A missing or wrong token: 401 with an empty body, by design."""
 
 
-def _own_origin(request: Request) -> str:
-    """The server's own origin, compared with the ``Origin`` header; never sent to a client."""
-    host: str = request.headers.get("host", "")
-    return "http://" + host
-
-
 def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per route)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -244,7 +238,8 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
         if not secrets.compare_digest(given.encode("utf-8"), state.token.encode("utf-8")):
             raise _UnauthorizedError
         origin = request.headers.get("origin")
-        if origin is not None and origin != _own_origin(request):
+        own = "http://" + request.headers.get("host", "")  # the server's own origin
+        if origin is not None and origin != own:
             raise HTTPException(403, "forbidden origin")
 
     api = APIRouter(prefix="/api", dependencies=[Depends(guard)])
