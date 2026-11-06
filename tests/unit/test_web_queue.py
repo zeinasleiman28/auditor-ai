@@ -187,6 +187,8 @@ def test_amounts_round_trip_through_decimal(session: ReviewSession, rules: Chart
     for row in build_queue(session, rules):
         for amount in row.amounts:
             debit, credit = expected[(row.code, amount.currency)]
+            assert amount.debit == format(debit, "f")  # the exact digits, not a numeric equal
+            assert amount.credit == format(credit, "f")
             assert Decimal(amount.debit) == debit
             assert Decimal(amount.credit) == credit
             assert "e" not in amount.debit.lower()  # no exponent notation

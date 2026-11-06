@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Respons
 from pydantic import BaseModel, ConfigDict, Field
 
 from auditor_ai.ingest import IngestNote
-from auditor_ai.mapping import ChartRules, MappingStore
+from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
 from auditor_ai.review import (
     ReleaseStore,
     ReviewAction,
@@ -357,17 +357,18 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
         not_signed()
         known = {r.code for r in rows()}
         proposed = {d.account.code for d in state.session.decisions}
-        bad = sorted(c for c in body.codes if c not in known or c not in proposed)
+        codes = list(dict.fromkeys(body.codes))  # a repeated code is applied once
+        bad = sorted(c for c in codes if c not in known or c not in proposed)
         if bad:
             raise HTTPException(400, f"no proposal for: {', '.join(bad)}")
-        for code in body.codes:
+        for code in codes:
             old = current_line(code)
             try:
                 state.session.apply(code, ReviewAction(body.action))
             except ReviewError as exc:  # pragma: no cover (every code was checked above)
                 raise HTTPException(400, str(exc)) from exc
             record(body.action, code, old, current_line(code), None)
-        return BulkOut(applied=len(body.codes), counts=tally())
+        return BulkOut(applied=len(codes), counts=tally())
 
     @api.get("/release")
     def release_view() -> ReleaseOut:
@@ -424,6 +425,13 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             )
         except ReviewError as exc:  # pragma: no cover (readiness was checked above)
             raise HTTPException(409, str(exc)) from exc
+        except SavedMappingsError as exc:
+            # The stores refuse to overwrite a period's file (an earlier sign-off). Their
+            # message names the path, which holds the client id, so a constant one goes out;
+            # an unhandled error would reach uvicorn's error log with that path.
+            raise HTTPException(
+                409, "the release could not be saved: a file for this period exists"
+            ) from exc
         state.signed = result
         record("sign-off", "", None, None, None)
         return SignOffOut(

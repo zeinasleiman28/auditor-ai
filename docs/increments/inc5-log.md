@@ -100,10 +100,11 @@ origin test; nothing in "Scoped out" is built.
   and a decision after sign-off is 409. Plus every other case the spec lists, and
   `test_the_app_module_never_logs` (the source text of `app.py` has no `logging`).
 - The correction note: a new `ReviewSession.correct(code, line_id, note)` method (tested in
-  `test_review.py`) applies the correction through `apply(CORRECT)` and then re-validates the
-  decision with `" — note: <note>"` appended to its rationale, truncated to the 1000-char
-  `Rationale` limit (never the "mapped by" prefix), because the decision says "add a method to
-  ReviewSession with a test; do not reimplement".
+  `test_review.py`) takes the same two steps as `apply(CORRECT)` (`_human`, then `_set`) and
+  re-validates the decision with `" — note: <note>"` appended to its rationale, truncated to the
+  1000-char `Rationale` limit (never the "mapped by" prefix), because the decision says "add a
+  method to ReviewSession with a test; do not reimplement". (Wording corrected after the review:
+  it does not call `apply` itself; both paths build the decision through `_human`.)
 
 ### STEP 19: the server and the CLI
 - Files: `src/auditor_ai/web/server.py`, `src/auditor_ai/cli.py`, `tests/unit/test_web_server.py`,
@@ -304,6 +305,65 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   lines for `web/` and `review/signoff.py`, the `serve` command in Layout and Commands.
 - Docs only; `poe check` unchanged.
 
+### REVIEW (6 Nov 2026): fresh-context subagent, `git diff main...inc5-review-web`
+1. **Status, release, file writes outside the sanctioned paths:** none. Status changes only at
+   `app.py` `state.session.correct(...)` and the two `state.session.apply(...)` calls; release
+   only through the `release()` helper's `state.session.release()`; the only writes are
+   `finalize_sign_off` (which alone calls `store.save`, `releases.save`, `export_excel`). `web/`
+   reads the three static files and nothing else on disk. Correction to the log's wording:
+   `ReviewSession.correct` does not call `apply`; both take the same `_human` then `_set` steps.
+2. **Token and origin:** every `/api` route has both checks through the one `guard` dependency and
+   both parametrised tests; `test_the_route_list_covers_every_api_route` makes the list complete.
+   `GET /` and `GET /static/{name}` have neither, by design (the page must load before the
+   fragment is read), and are tested for 200/404 and the headers. An unmatched `/api/*` path is a
+   bare 404 with no guard and no data. The origin check runs after the token and trusts `Host`,
+   so it is defence in depth behind the token, not an independent control.
+3. **Amounts as numbers / `float()`:** `grep "float("` over `web/`, `signoff.py`, `cli.py` is
+   empty. Amounts leave as `AmountOut` strings from `format(Decimal, "f")`; the only float on the
+   wire is `confidence`; the page never parses an amount (regex and string concatenation only).
+4. **Account data reaching a log, an error or a committed file:** no `logging`/`print` in `web/`;
+   uvicorn runs with the access log off. **One path found:** `finalize_sign_off` can raise
+   `SavedMappingsError`/`ReleaseStoreError` (a period's file already exists, or an `OSError`
+   from the writers) and `POST /api/sign-off` caught only `ReviewError`, so the client got a 500
+   and uvicorn logged the traceback at ERROR, with the path (client id) in the message. Fixed
+   (FINDING-2). Every other detail string is constant or echoes only the client's own `code` or
+   `line_id`; the bulk 400 names only codes the client sent. Nothing resembling a real name or
+   amount in any committed line.
+5. **Hollow tests:** `test_amounts_round_trip_through_decimal` compared `Decimal(text) == debit`,
+   which `str(float(...))` would also satisfy (fixed: exact `format(debit, "f")` equality);
+   `test_readers_get_copies_and_the_log_is_append_only` cleared a `list(...)` copy, which proves
+   nothing (fixed: a snapshot does not grow when the log does). Untested behaviour found and
+   covered: the event record after a bulk and after an acknowledge, the 500-character note limit,
+   `serve` exiting 0 when the browser session signed off. None in `server.py`, `signoff.py`,
+   `correct` or the serve subcommand.
+6. **Import direction:** `grep "evals\|synthetic" src/auditor_ai/web/` is empty; the only importer
+   of `auditor_ai.web` outside `web/` is `cli.py` (the sanctioned caller) and the tests.
+
+Other observations, with what was done: duplicate codes in a bulk request were applied twice
+(fixed, FINDING-3); `GET /api/release` recomputes the release and remembers moves (read-only on
+the domain; left, noted); `skip` records an event (intentional: the reviewer's action is part of
+the audit log); the page's `AUTO_PASS = 0.9` duplicates `Settings.auto_pass_confidence` for the
+label only (QUESTION-1); `apply(APPROVE)` accepts a hard-flagged proposal (pre-existing session
+behaviour, QUESTION-2); the half-written release case is pre-existing in `_review` (QUESTION-3).
+
+### REVIEW FIXES (6 Nov 2026)
+- `inc5(review): sign-off store errors are a constant 409; a repeated bulk code applies once;
+  strengthen two hollow tests; cover bulk and acknowledge events, the note limit and the serve
+  exit code`. Red: `test_bulk_applies_a_repeated_code_once` (`applied == 2`),
+  `test_a_store_that_refuses_the_save_is_409_without_the_path` (500): `3 failed, 7 passed`
+  (the third was a slip in a new test); green: `10 passed, 81 deselected in 8.61s`.
+  Failure-matrix row 38. `poe check`: `1220 passed in 77.32s`, coverage 100%, ruff, format, mypy clean.
+
+### BOOT CHECK (6 Nov 2026)
+The spec's command without `--currency USD` exits 2 (`19 problem(s) in the trial balance file:
+row 4: currency is missing ...`): the synthetic fixture has no currency column and ingest refuses
+to guess (FINDING-4). With the flag, started and stopped within 10 s; probed `GET /` (200) and
+`GET /api/queue` without a token (401):
+```
+Review queue: http://127.0.0.1:8765/#token=<redacted>
+One process, one trial balance, one reviewer. Stop it with Ctrl+C.
+```
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-6: the server's own origin for the CSRF check is `http://` + the request's `Host`
@@ -328,9 +388,30 @@ Baseline on `main` after PR B (`e4d7ab5`, 5 Nov 2026): `1145 passed in 11.69s`.
   initialised package (`ImportError` at test collection). The exporter is imported inside
   `finalize_sign_off`, with a comment; no other change.
 
+- FINDING-2 (6 Nov, review): `POST /api/sign-off` let `SavedMappingsError` (and
+  `ReleaseStoreError`) escape as a 500; the message names the file path, which holds the client
+  id, and uvicorn logs unhandled exceptions at ERROR whatever `log_level="warning"`. Reachable by
+  serving a period that was signed earlier (`latest_before` is strict). Now a 409 with a constant
+  detail; `state.signed` stays unset. Row 38.
+- FINDING-3 (6 Nov, review): `POST /api/decisions/bulk` with `["411", "411"]` applied the action
+  twice (two `[approved by ...]` suffixes, two events, `applied: 2`). Codes are now deduplicated in
+  order; `applied` counts distinct codes.
+- FINDING-4 (6 Nov, boot check): the serve command in the spec and the definition of done lacks
+  `--currency USD`, which `tb_small_usd.csv` needs (no currency column). Not a code change: the
+  README, COMMANDS FOR ZEINA and PR TEXT carry the flag.
+
 ## QUESTIONS FOR ZEINA
 
-(none yet)
+- QUESTION-1: the page hard-codes `AUTO_PASS = 0.9` for the "low confidence" styling and the
+  "auto-pass >= 0.90" label; the real threshold is `Settings.auto_pass_confidence`. Display only.
+  Add the threshold to `/api/engagement` in 5b, or leave it?
+- QUESTION-2: `ReviewSession.apply(APPROVE)` (pre-existing) accepts a proposal that carries hard
+  `RULE:` flags, so a bulk approve can stamp one. The terminal path has the same behaviour. Should
+  approve refuse hard-flagged proposals and force `correct`?
+- QUESTION-3: `finalize_sign_off` writes the mappings file before the release files (inherited
+  from `_review`). If the second write fails, the next attempt is refused at the first with
+  "already exists" and the period is stuck until the file is removed by hand. Check both stores
+  before writing, in 5b?
 
 ## COMMANDS FOR ZEINA
 
@@ -343,4 +424,67 @@ export at sign-off. Stop it with Ctrl+C. One process serves one TB for one revie
 
 ## PR TEXT
 
-(written at STOP 3)
+**Increment 5: browser review queue over ReviewSession** (PR C, `inc5-review-web` into `main`).
+
+**What changed.** A browser review queue for one trial balance, one reviewer, one process
+(ADR 0007). `auditor-ai serve` runs the same pipeline as `review`, binds loopback only, prints
+one URL carrying a per-run token in the fragment, and serves a FastAPI app over the existing
+`ReviewSession`: a sortable queue (status tabs, flags, confidence, amounts as strings), a detail
+panel (source, rationale, history, correction with a required note and a line picker that greys
+rule violations), bulk approve/reject, a Release view (gates, year-over-year moves to
+acknowledge) and the sign-off form. The sign-off path `finalize_sign_off` is shared with the
+terminal screen; the web layer never computes an amount, never changes a status except through
+`ReviewSession.apply`/`correct`, never releases except through `ReviewSession.release`, never
+writes a file except through `finalize_sign_off`, and never logs. Every `/api` route needs the
+token (`secrets.compare_digest`) and refuses a foreign `Origin`; every response carries CSP
+`default-src 'self'`, `nosniff`, `no-referrer`; uvicorn runs with the access log off. New
+dependencies (approved 29 Oct): `fastapi`, `uvicorn`; `httpx` for tests. Docs: ADR 0007, README
+"Review in the browser", threat model "Local web UI", failure-matrix rows 31 to 38, roadmap,
+firm-deployment checklist. The review found one defect (a store error on sign-off reached
+uvicorn's error log as a 500 with the client id in the path; now a constant 409) and one bug
+(a repeated code in a bulk request applied twice); both fixed with tests.
+
+**Tests.** `main` before: `1145 passed`. This branch: `1220 passed`, coverage 100%. The
+JavaScript has no automated tests (stated in the log); Zeina clicks through after the merge.
+
+**Start the UI on the synthetic fixture:**
+```
+uv run auditor-ai serve data/synthetic/tb_small_usd.csv --client demo --reviewer "Zeina" --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD
+```
+(`--currency USD` is needed: the fixture has no currency column. `--no-browser` only prints
+the URL; `--export out/signed.xlsx` exports at sign-off.)
+
+**How to review a TB in the browser (6 lines):**
+1. Run the command above; the browser opens `http://127.0.0.1:8765/#token=...` (the token is the key; keep the URL to yourself).
+2. The landing tab is **needs_review**; the counts on the tabs add up to the account total. Move with the arrow keys, `/` filters.
+3. **A** approves, **R** rejects, **E** opens the correction: pick a line (violations are greyed with the reason), type a note, save.
+4. Shift+arrow selects several rows; the bar at the bottom approves or rejects them together, or copies them as TSV.
+5. **Release** shows every gate PASS/FAIL with details and the year-over-year moves to acknowledge; fix what fails and come back.
+6. Type your name exactly, tick the box, sign off: the mappings, statements and sign-off record are saved under `data/private/` and the page locks.
+
+**Routes and their two checks** (T = token test, O = origin test; both parametrised over the
+list, and `test_the_route_list_covers_every_api_route` proves the list is the whole `/api`
+surface):
+
+| Route | T | O |
+|---|---|---|
+| `GET /api/engagement` | yes | yes |
+| `GET /api/queue` | yes | yes |
+| `GET /api/accounts/{code}` | yes | yes |
+| `GET /api/accounts/{code}/lines?q=` | yes | yes |
+| `POST /api/accounts/{code}/decision` | yes | yes |
+| `POST /api/decisions/bulk` | yes | yes |
+| `GET /api/release` | yes | yes |
+| `POST /api/release/acknowledge` | yes | yes |
+| `POST /api/sign-off` | yes | yes |
+| `GET /api/events` | yes | yes |
+| `GET /`, `GET /static/{name}` | no (by design: the page loads before the fragment is read) | no |
+
+**What Zeina must do herself:**
+- Open and read the PRs in order (B was #32; this is C), then the 10-minute click-through of
+  week-plan Step B4 on the synthetic fixture; findings go back as `inc5(fix)` commits.
+- Confirm the dependency bump in the lockfile: `uv.lock` gains `fastapi==0.162.0`,
+  `starlette==1.10.0`, `uvicorn==0.54.0`, `httpx==0.28.1` and their transitive packages;
+  `pyproject.toml` changes only in STEP 14's commit.
+- Answer QUESTION-1 to QUESTION-3 above (display threshold, approving hard-flagged proposals,
+  write order at sign-off).

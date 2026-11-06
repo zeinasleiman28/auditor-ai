@@ -805,6 +805,19 @@ def test_serve_runs_uvicorn_on_loopback_with_the_access_log_off(
     assert "No saved mappings for client 'sample_sal'." in out
 
 
+def test_serve_exits_0_when_the_browser_session_signed_off(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda state: states.append(state) or object())
+
+    def signs_off(app: Any, **kwargs: Any) -> None:
+        states[0].signed = object()  # what a successful POST /api/sign-off leaves behind
+
+    code = main([*SERVE_ARGS, "--no-browser"], out=io.StringIO(), runner=signs_off)
+    assert code == EXIT_READY
+
+
 def test_serve_no_browser_prints_the_url_only(
     private_dir: Path, no_real_browser: list[str]
 ) -> None:

@@ -32,9 +32,10 @@ def test_for_code_filters() -> None:
 def test_readers_get_copies_and_the_log_is_append_only() -> None:
     log = EventLog()
     log.append(event("701"))
-    everything = list(log.all())
-    everything.clear()
-    assert len(log.all()) == 1
+    snapshot = log.all()
+    log.append(event("758"))
+    assert len(snapshot) == 1  # a reader's copy does not grow with the log
+    assert len(log.all()) == 2
     assert not hasattr(log, "remove")
     assert not hasattr(log, "clear")
     assert isinstance(log.all(), tuple)

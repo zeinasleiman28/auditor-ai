@@ -276,6 +276,17 @@ def test_bulk_with_one_unknown_code_applies_nothing(client: TestClient) -> None:
     assert good.status_code == 200
     assert good.json()["applied"] == 2
     assert good.json()["counts"]["approved"] == before["approved"] + 2
+    events = client.get("/api/events").json()
+    assert [(e["action"], e["code"]) for e in events] == [("approve", "411"), ("approve", "401")]
+
+
+def test_bulk_applies_a_repeated_code_once(client: TestClient) -> None:
+    reply = client.post("/api/decisions/bulk", json={"codes": ["411", "411"], "action": "approve"})
+    assert reply.status_code == 200
+    assert reply.json()["applied"] == 1
+    assert len(client.get("/api/events").json()) == 1
+    row = client.get("/api/accounts/411").json()["row"]
+    assert row["rationale"].count("[approved by Zeina]") == 1
 
 
 def approve_everything(client: TestClient) -> None:
@@ -325,6 +336,9 @@ def test_release_with_a_prior_year_lists_moves_until_all_are_acknowledged(
     after_one = client.post("/api/release/acknowledge", json={"line_id": first}).json()
     assert [m["acknowledged"] for m in after_one["moves"]].count(True) == 1
     assert after_one["ready"] is False
+    last = client.get("/api/events").json()[-1]
+    assert last["action"] == "acknowledge"
+    assert (last["old_line_id"], last["new_line_id"]) == (first, first)
     for move in after_one["moves"][1:]:
         client.post("/api/release/acknowledge", json={"line_id": move["line_id"]})
     final = client.get("/api/release").json()
@@ -373,6 +387,28 @@ def test_sign_off_checks_name_and_confirm_then_writes_and_locks(
     assert client.get("/api/events").json()[-1]["action"] == "sign-off"
 
 
+def test_a_store_that_refuses_the_save_is_409_without_the_path(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    """A mappings file for the period already exists (an earlier sign-off): the store raises
+    ``SavedMappingsError`` naming the path, which holds the client id. The route must turn it
+    into a 409 with a constant message, so nothing reaches uvicorn's error log or the page."""
+    state = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path)
+    existing = state.store.path_for("sample_sal", sample_tb.period_end)
+    existing.parent.mkdir(parents=True)
+    existing.write_text("client_id: sample_sal", encoding="utf-8")
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    approve_everything(client)
+    reply = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert reply.status_code == 409
+    assert reply.json()["detail"] == "the release could not be saved: a file for this period exists"
+    assert "sample_sal" not in reply.text
+    assert str(tmp_path) not in reply.text
+    assert state.signed is None
+    assert client.get("/api/engagement").json()["signed"] is False
+    assert not (tmp_path / "private" / "releases").exists()  # refused before any release write
+
+
 def _walk(node: Any, path: str = "") -> list[tuple[str, Any]]:
     if isinstance(node, dict):
         return [p for k, v in node.items() for p in _walk(v, f"{path}.{k}")]
@@ -418,6 +454,8 @@ def test_unknown_action_and_extra_fields_are_422(client: TestClient) -> None:
     )
     assert client.post("/api/accounts/999/decision", json={"action": "approve"}).status_code == 404
     assert client.get("/api/accounts/999/lines").status_code == 404
+    too_long = {"action": "correct", "line_id": "pl.revenue", "note": "x" * 501}
+    assert client.post("/api/accounts/411/decision", json=too_long).status_code == 422
     assert MappingStatus.APPROVED.value == "approved"  # the wire status strings are the domain's
 
 
