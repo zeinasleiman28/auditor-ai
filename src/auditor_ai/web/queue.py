@@ -141,6 +141,32 @@ def counts(rows: Iterable[QueueRow]) -> dict[QueueStatus, int]:
     return result
 
 
+def empty_queue_reason(
+    rows: Iterable[QueueRow], *, agent_ran: bool, saved_found: bool
+) -> str | None:
+    """Why there is nothing to review when no account has a proposal, or None otherwise.
+
+    An empty "needs review" tab on a first run is the normal state of a session started
+    without ``--agent`` and without saved mappings; the page must say so and name the flag
+    rather than show an empty card (Codex audit, item 5).
+    """
+    rows = list(rows)
+    if not rows or any(r.status is not QueueStatus.UNPROPOSED for r in rows):
+        return None
+    why = []
+    if not saved_found:
+        why.append("this client has no saved mappings from an earlier period")
+    why.append(
+        "the agent proposed nothing"
+        if agent_ran
+        else "the agent did not run (start auditor-ai serve with --agent)"
+    )
+    return (
+        f"Nothing was proposed: {'; '.join(why)}. Every account is under Unproposed: "
+        "map each one by hand with E, or restart with the agent."
+    )
+
+
 def line_options(
     session: ReviewSession, rules: ChartRules, code: str, q: str = ""
 ) -> list[LineOption]:

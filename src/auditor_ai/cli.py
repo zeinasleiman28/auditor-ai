@@ -320,6 +320,8 @@ class Proposed:
     decisions: list[MappingDecision]
     abstained: dict[str, str]
     metrics: RunMetrics | None
+    saved_found: bool = False
+    """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
 
 
 def _propose(
@@ -355,7 +357,7 @@ def _propose(
     if args.agent and remaining:
         proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
         decisions += proposed
-    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics)
+    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
 
 
 def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: TextIO) -> None:
@@ -538,7 +540,7 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
             runner=runner,
             session=session,
             summary=summary.getvalue(),
-            metrics=proposed.metrics,
+            proposed=proposed,
         )
     finally:
         _report_metrics(args, proposed.metrics, err)
@@ -553,7 +555,7 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
     runner: Callable[..., Any] | None,
     session: ReviewSession,
     summary: str,
-    metrics: RunMetrics | None,
+    proposed: Proposed,
 ) -> int:
     state = AppState(
         session=session,
@@ -567,7 +569,9 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
         notes=tuple(result.notes),
         export_path=args.export,
         propose_summary=summary.strip(),
-        metrics=metrics,
+        metrics=proposed.metrics,
+        agent_ran=proposed.metrics is not None,
+        saved_found=proposed.saved_found,
     )
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     url = server.start_url(config, state.token)

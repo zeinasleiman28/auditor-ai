@@ -126,3 +126,9 @@ def test_the_three_files_ship_in_the_wheel(tmp_path: Path) -> None:
     names = set(zipfile.ZipFile(wheels[0]).namelist())
     for name in FILES:
         assert f"auditor_ai/web/static/{name}" in names
+
+
+def test_the_empty_state_shows_the_engagement_reason() -> None:
+    render = js_function("render")
+    assert "empty-state" in render
+    assert "S.engagement.empty_reason" in render

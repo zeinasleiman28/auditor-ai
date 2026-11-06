@@ -1124,6 +1124,19 @@ def test_serve_hands_the_run_metrics_to_the_app(
     assert states[1].metrics is None
 
 
+def test_serve_tells_the_app_whether_the_agent_ran_and_saved_mappings_were_found(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's empty-queue message depends on both (Codex audit, item 5)."""
+    fake_backend(monkeypatch, GuessingAdapter())
+    states: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda state: states.append(state) or object())
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
+    assert (states[0].agent_ran, states[0].saved_found) == (False, False)
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
+    assert (states[1].agent_ran, states[1].saved_found) == (True, False)
+
+
 def test_a_metrics_file_that_cannot_be_written_is_reported_not_raised(
     private_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

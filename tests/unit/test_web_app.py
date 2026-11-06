@@ -521,6 +521,23 @@ def test_a_failed_export_still_signs_off_and_a_second_post_retries_the_export(
     assert actions[-1] == "export"
 
 
+def test_engagement_carries_the_empty_queue_reason_only_when_nothing_was_proposed(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    proposed = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path)
+    with_proposals = TestClient(create_app(proposed), headers={TOKEN_HEADER: proposed.token})
+    assert with_proposals.get("/api/engagement").json()["empty_reason"] is None
+    bare = ReviewSession(sample_tb, [], ifrs, reviewer="Zeina", client_id="sample_sal")
+    state = make_state(bare, ifrs, tmp_path)
+    assert (state.agent_ran, state.saved_found) == (False, False)  # the defaults
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    engagement = client.get("/api/engagement").json()
+    assert engagement["counts"]["needs_review"] == 0
+    assert engagement["counts"]["unproposed"] == 19
+    assert "--agent" in engagement["empty_reason"]
+    assert "no saved mappings" in engagement["empty_reason"]
+
+
 def test_a_store_that_refuses_the_save_is_409_without_the_path(
     sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
 ) -> None:

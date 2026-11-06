@@ -159,7 +159,8 @@
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
-      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>Nothing here</h2><p>No account has status "${esc(S.tab.replace("_", " "))}"${S.filter ? " matching the filter" : ""}.</p></div></div>`;
+      const why = S.engagement && S.engagement.empty_reason && !S.filter ? `<p>${esc(S.engagement.empty_reason)}</p>` : "";
+      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>Nothing here</h2><p>No account has status "${esc(S.tab.replace("_", " "))}"${S.filter ? " matching the filter" : ""}.</p>${why}</div></div>`;
     }
     renderStatus(visible);
     renderSelbar();

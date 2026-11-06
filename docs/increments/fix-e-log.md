@@ -177,3 +177,25 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
   `warning:` line on stderr and exits 0; `app.js` shows the error and an "Export again" button.
   Failure-matrix row 43.
 - Green: `1271 passed in 15.75s`; `poe check`: `1271 passed in 30.58s`, coverage 100%.
+
+### STEP 5 (6 Nov 2026): fix(5): the empty queue says why and names --agent
+- Red: `tests/unit/test_web_queue.py` collection: `ImportError: cannot import name
+  'empty_queue_reason'` (`1 error in 3.89s`); the route, page and CLI tests behind it.
+- Fix: `web/queue.py::empty_queue_reason(rows, *, agent_ran, saved_found)` (None once any row
+  has a proposal or there are no rows; otherwise the reasons that apply and what to do);
+  `AppState.agent_ran` / `saved_found`, `EngagementOut.empty_reason`; `cli.Proposed.saved_found`
+  and `_serve_rest` wires both; `app.js` adds the reason to the "Nothing here" card when no
+  filter is active.
+- Green: `1277 passed in 17.13s` after one slip in the static test (it read one line of the
+  markup; it now reads the `render` function); `poe check` below.
+
+### STEP 5 (6 Nov 2026): fix(5): the empty queue says why and names --agent
+- Red: `tests/unit/test_web_queue.py` collection: `ImportError: cannot import name
+  'empty_queue_reason'` (`1 error in 3.89s`); the route, page and CLI tests behind it.
+- Fix: `web/queue.py::empty_queue_reason(rows, *, agent_ran, saved_found)` (None once any row
+  has a proposal or there are no rows; otherwise the reasons that apply and what to do);
+  `AppState.agent_ran` / `saved_found`, `EngagementOut.empty_reason`; `cli.Proposed.saved_found`
+  and `_serve_rest` wires both; `app.js` adds the reason to the "Nothing here" card when no
+  filter is active.
+- Green: `1277 passed` after one slip in the static test (it read one line of the markup; it
+  now reads the `render` function); `poe check`: see the DONE line of Phase 1 below.

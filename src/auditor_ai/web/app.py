@@ -45,6 +45,7 @@ from auditor_ai.web.queue import (
     QueueStatus,
     build_queue,
     counts,
+    empty_queue_reason,
     line_options,
     sort_rows,
 )
@@ -81,6 +82,9 @@ class AppState:
     """Year-over-year moves seen so far, by line id, so acknowledged ones keep their text."""
     metrics: RunMetrics | None = None
     """The agent run that proposed this session's mappings; None when the agent did not run."""
+    agent_ran: bool = False
+    saved_found: bool = False
+    """Whether the agent ran and whether saved mappings existed: the empty queue says why."""
     lock: threading.Lock = field(default_factory=threading.Lock)
     """Held for the whole of every mutating request (decision, bulk, acknowledge, sign-off).
 
@@ -140,6 +144,8 @@ class EngagementOut(BaseModel):
     counts: dict[str, int]
     propose_summary: str
     signed: bool
+    empty_reason: str | None
+    """Why no account has a proposal (and what to do), or None once anything was proposed."""
 
 
 class QueueOut(BaseModel):
@@ -325,6 +331,9 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             counts=tally(),
             propose_summary=state.propose_summary,
             signed=state.signed is not None,
+            empty_reason=empty_queue_reason(
+                rows(), agent_ran=state.agent_ran, saved_found=state.saved_found
+            ),
         )
 
     @api.get("/queue")
