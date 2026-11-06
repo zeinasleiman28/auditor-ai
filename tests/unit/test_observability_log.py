@@ -3,11 +3,10 @@ keys are always there, the handler is installed once, and the web layer installs
 
 import json
 import logging
+from pathlib import Path
 
 import pytest
 
-import auditor_ai.web.app
-import auditor_ai.web.server  # noqa: F401
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.observability import ALLOWED_KEYS, get_logger
 from auditor_ai.observability.log import HEADER_KEYS, LOGGER_NAME, JsonFormatter, StderrHandler
@@ -66,21 +65,26 @@ def test_allowed_keys_are_exactly_the_header_and_the_metrics_fields() -> None:
 def test_get_logger_installs_one_stderr_handler_at_the_settings_level(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    logger = get_logger()
-    again = get_logger()
-    assert again is logger
-    assert [type(h) for h in logger.handlers].count(StderrHandler) == 1
-    assert logger.propagate is False
-    assert logger.level == logging.WARNING  # the default: an ordinary run logs nothing
-    logger.info("run_summary", extra={"trace_id": "t" * 32})
-    assert capsys.readouterr().err == ""
-    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+    monkeypatch.delenv("AUDITOR_AI_LOG_LEVEL", raising=False)  # not a developer's .env value
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
     get_settings.cache_clear()
+    before = logging.getLogger(LOGGER_NAME).level
     try:
+        logger = get_logger()
+        again = get_logger()
+        assert again is logger
+        assert [type(h) for h in logger.handlers].count(StderrHandler) == 1
+        assert logger.propagate is False
+        assert logger.level == logging.WARNING  # the default: an ordinary run logs nothing
+        logger.info("run_summary", extra={"trace_id": "t" * 32})
+        assert capsys.readouterr().err == ""
+        monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+        get_settings.cache_clear()
         logger = get_logger()
         logger.info("run_summary", extra={"trace_id": "t" * 32, "tool_failures": 0})
     finally:
         get_settings.cache_clear()
+        logging.getLogger(LOGGER_NAME).setLevel(before)
     err = capsys.readouterr().err
     assert err.count("\n") == 1
     data = json.loads(err)
@@ -91,8 +95,15 @@ def test_the_default_log_level_is_warning() -> None:
     assert Settings(_env_file=None).log_level == "WARNING"
 
 
-def test_the_web_layer_installs_no_handler() -> None:
+def test_the_web_layer_never_touches_the_logger() -> None:
+    """Static: no module under ``web/`` names ``get_logger`` or ``logging``, so it cannot install
+    a handler or emit a record, at import or in a route. (A runtime check would prove nothing:
+    a route is never executed by importing the module.)"""
+    web = Path(__file__).parents[2] / "src" / "auditor_ai" / "web"
+    sources = {p.name: p.read_text(encoding="utf-8") for p in web.glob("*.py")}
+    assert {"app.py", "server.py", "queue.py", "events.py"} <= set(sources)
+    for name, text in sources.items():
+        assert "get_logger" not in text, name
+        assert "logging" not in text, name
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         assert logging.getLogger(name).handlers == []
-    installed = [h for h in logging.getLogger(LOGGER_NAME).handlers if isinstance(h, StderrHandler)]
-    assert len(installed) <= 1  # only get_logger() ever adds one, and only one

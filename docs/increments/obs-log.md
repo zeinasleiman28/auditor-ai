@@ -255,6 +255,51 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   `observability/`, README "What a run measures".
 - Docs only; `poe check`: `1256 passed in 30.30s`, coverage 100%.
 
+### REVIEW (6 Nov 2026): fresh-context subagent, `git diff main...inc5c-observability`
+1. **Can an account field reach stderr or the metrics file?** Through this branch: none. The two
+   logger calls are `agent._measure` (`extra=asdict(record)`, a `BatchMetrics` built from
+   `len(batch)`, usage ints, the outcome, the backend, the model name and `PROMPT_VERSION`) and
+   `cli._report_metrics` (`extra=` the `RunMetrics.summary()` ints, two floats and the cost
+   text); the `event` message is always a literal; `json.dumps(default=str)` is never exercised;
+   no `exc_info` anywhere, and the formatter never reads it. The stderr prints are the summary
+   line and the metrics-out notices. The metrics file and `/api/metrics` are `to_dict()`, which
+   has no field for an account. Pre-existing and unchanged: `main` prints `IngestError` and
+   `error:` messages to stderr, and an ingest error names the row's code or amount (QUESTION-1);
+   the new module docstring overstated this and was reworded.
+2. **Any float in cost?** None. `cost_usd` multiplies int token counts by `Decimal` prices;
+   `RunMetrics.cost` is `Decimal | None` accumulated from `Decimal(0)`; `summary()` writes
+   `str(cost)`; `_dollars` and `print_summary` format a `Decimal` with `:.4f`; the eval report's
+   `_money_text` is `str`. The only floats are the latency properties and `seconds`; tokens are
+   ints.
+3. **Hollow tests:** `test_the_web_layer_installs_no_handler` proved nothing (uvicorn configures
+   logging only in `uvicorn.run`; a `get_logger()` call at import or in a route would have
+   passed). Replaced by a static check that no module under `web/` names `get_logger` or
+   `logging`. `test_get_logger_installs_one_stderr_handler_at_the_settings_level` depended on
+   the developer's `.env` and left the global logger at INFO; it now clears the env and the
+   env file and restores the level. The latency was never proven to be measured (a constant
+   `0.0` passed every test); `test_latency_is_the_wall_clock_around_each_request` patches
+   `perf_counter` and asserts `[1.5, 0.5]`. `test_no_field_can_hold_an_account` now asserts the
+   set of text-typed fields exactly. The CLI "at the end" tests now assert the summary is the
+   last stderr line. Left as noted: the metrics-route and eval tests restate hand-built data in
+   places but each has a non-hollow assertion (404 detail, `cost == "0"`, `p50 is not None`,
+   `tool_failures == requests`).
+
+Other observations and what was done: a `--metrics-out` path that cannot be written raised a
+traceback out of `main` and lost the run's exit code (fixed: `OSError` is caught and reported
+as `metrics: could not write PATH: <reason>`; the exit code is the run's, FINDING-2);
+`get_logger()` resets the level on every call (harmless; the install check is check-then-act,
+single-threaded today); the runner's whole-run `RunMetrics` has an empty trace id (never
+printed; noted); `BatchMetrics.model` is the local server's text, unbounded (QUESTION-2);
+`observability/` imports nothing from `mapping/` (no cycle); `test_amounts_never_reach_the_model`
+is byte-for-byte unchanged.
+
+### REVIEW FIXES (6 Nov 2026)
+- `obs(review): report an unwritable metrics file instead of raising; prove the latency is
+  measured; static web-logger check; the logger test owns its state`. Red:
+  `test_a_metrics_file_that_cannot_be_written_is_reported_not_raised` (`FileNotFoundError`):
+  `3 failed, 3 passed` (two of the three were slips in the new tests). Green: see the line below.
+- `poe check`: `1258 passed in 36.39s`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three
@@ -291,9 +336,80 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   Both now check the text fields by name (`outcome`, `backend`, `model`, `prompt_version`, and
   the log header) and that the ids are hex; the CLI test already used quoted codes for the file
   and word boundaries for stderr.
+- FINDING-2 (6 Nov, review): `--metrics-out` pointing into a missing folder raised
+  `FileNotFoundError` out of `main` (a traceback, and the run's exit code lost) although the run
+  itself had finished. `_report_metrics` now catches `OSError` and prints
+  `metrics: could not write PATH: <reason>` to stderr; the exit code is the run's.
 
 ## QUESTIONS FOR ZEINA
 
+- QUESTION-1: pre-existing and unchanged: `main` prints `IngestError` and `error:` messages to
+  stderr, and an ingest error can name a row's account code or amount (`duplicate account code
+  ...`, the unbalanced totals). That is the operator's own terminal, not a log, and it predates
+  this increment; the new module docstring now says so. Keep it (the operator needs the row), or
+  move those messages to stdout with the report?
+- QUESTION-2: `BatchMetrics.model` is the model name the local server returns, unbounded text
+  that reaches the log, the metrics file and `/api/metrics`. Not account data. Cap it (say 100
+  characters) in `LocalClient`, or leave it?
+
 ## COMMANDS FOR ZEINA
 
+The summary line on the synthetic fixture with the local model (Ollama running,
+`AUDITOR_AI_LOCAL_LLM_MODEL` in `.env`), plus the metrics file:
+```
+AUDITOR_AI_LLM_BACKEND=local uv run auditor-ai run data/synthetic/tb_small_usd.csv --client demo --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --agent --metrics-out out/metrics.json
+```
+Prefix `AUDITOR_AI_LOG_LEVEL=INFO` to also see the `batch` and `run_summary` JSON records. In the
+browser: `serve ... --agent`, then
+`curl -H "X-Review-Token: <token from the URL>" http://127.0.0.1:8765/api/metrics`.
+
 ## PR TEXT
+
+**Observability: per-batch latency, tokens, tool failures and structured run log** (PR D,
+`inc5c-observability` into `main`).
+
+**What changed.** The course asks for logs and traces across model interactions and for
+latency, token, cost, tool-failure and retry metrics; the evals had them, production runs did
+not. Now `src/auditor_ai/observability/` (standard library only, ADR 0008) holds one
+`BatchMetrics` per model request (latency, tokens charged, outcome, retries, backend, model,
+prompt version, span id) under one trace id per agent run, and a `RunMetrics` that derives
+p50/p95 latency, token totals, tool failures and cost in `Decimal`. The mapping agent records
+them; `run`, `review` and `serve` end with one summary line on stderr and write `--metrics-out
+PATH` as JSON when asked; the `auditor_ai` JSON logger emits one `batch` and one `run_summary`
+record at INFO (default level WARNING, so an ordinary run logs nothing); the eval report and
+summary gain p50/p95 latency and tool failures from the same records (no second measurement);
+`GET /api/metrics` returns the run's metrics behind the token and origin guard. The token price
+table moved from `evals/clients.py` to `observability/pricing.py` (re-exported, tests unchanged)
+so production never imports `evals`.
+
+**The rule this increment is about.** No account code, name, amount, rationale, client id or
+file name can reach stderr, the metrics file, the eval report or the route. Two mechanisms,
+both tested: the metrics dataclasses have no field that could hold one, and the log formatter
+emits only keys in `ALLOWED_KEYS` (built from those dataclasses), dropping everything else
+(`test_the_formatter_drops_every_key_that_is_not_allowed`: a record with `code`, `name`,
+`debit`, `client_id`, `reason` loses all five). The CLI test reads stderr and the metrics file
+and asserts none of the fixture's 19 codes, its entity, an amount, the client id or the file
+name appears. `test_amounts_never_reach_the_model` is unchanged. Failure-matrix rows 39 and 40.
+
+**Tests.** `main` before: `1220 passed`. This branch: `1258 passed`, coverage 100%.
+No new dependency.
+
+**Try it on the synthetic fixture** (the agent needs a backend; with Ollama running and
+`AUDITOR_AI_LOCAL_LLM_MODEL` set in `.env`):
+```
+AUDITOR_AI_LLM_BACKEND=local uv run auditor-ai run data/synthetic/tb_small_usd.csv --client demo --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --agent --metrics-out out/metrics.json
+```
+The last stderr line is the summary (`agent: 19 accounts, ... trace <id>`); add
+`AUDITOR_AI_LOG_LEVEL=INFO` to see the JSON records; `out/metrics.json` carries the same trace id.
+With `serve ... --agent`, `curl -H "X-Review-Token: <token>" http://127.0.0.1:8765/api/metrics`
+returns the same JSON.
+
+**Docs.** `docs/observability.md`, ADR 0008 (why stdlib now; the Langfuse/OTel hook point is a
+second handler on the logger or a callback after `AgentProposer._measure`), failure-matrix rows
+39 and 40, roadmap step 10 and increment 5c, CLAUDE.md Layout line, README "What a run measures".
+
+**What Zeina must do herself.** Read `observability/log.py` line by line (`ALLOWED_KEYS` and
+`JsonFormatter.format` are the answer to "how do you know a trace never leaks an account"); run
+the summary line once with `--agent` on the local model and keep the output for the poster
+(Ollama was not running during this build, so no live line is in the log); answer
+ASSUMPTION-1 to ASSUMPTION-8 in `docs/increments/obs-log.md` if any is wrong.

@@ -989,6 +989,7 @@ def test_serve_and_review_print_the_summary_line_at_the_end(
     fake_backend(monkeypatch, GuessingAdapter())
     _, _, err = serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
     assert len(summary_lines(err)) == 1
+    assert err.rstrip().splitlines()[-1].startswith("agent: ")  # at the end, after the server
 
     class Stops:
         def __init__(self, session: Any, read: Any, out: Any) -> None:
@@ -1001,6 +1002,7 @@ def test_serve_and_review_print_the_summary_line_at_the_end(
     _, out, err = review([], *REVIEW_ARGS, "--reviewer", "Zeina", "--agent")
     assert "Review stopped; nothing was saved." in out
     assert len(summary_lines(err)) == 1
+    assert err.rstrip().splitlines()[-1].startswith("agent: ")
 
 
 def test_the_run_summary_is_logged_as_json_at_info(
@@ -1031,3 +1033,15 @@ def test_serve_hands_the_run_metrics_to_the_app(
     assert states[0].metrics.total_accounts == 19
     serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
     assert states[1].metrics is None
+
+
+def test_a_metrics_file_that_cannot_be_written_is_reported_not_raised(
+    private_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_backend(monkeypatch, GuessingAdapter())
+    target = tmp_path / "no_such_dir" / "metrics.json"
+    code, _, err = run(*AGENT_RUN, "--metrics-out", str(target))
+    assert code == EXIT_BLOCKED  # the run's own outcome, not a crash
+    assert len(summary_lines(err)) == 1
+    assert f"metrics: could not write {target}" in err
+    assert not target.exists()

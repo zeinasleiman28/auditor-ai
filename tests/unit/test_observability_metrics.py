@@ -14,6 +14,7 @@ from auditor_ai.observability import (
     BATCH_FIELDS,
     RUN_FIELDS,
     BatchMetrics,
+    Outcome,
     RunMetrics,
     outcome_of,
     percentile,
@@ -176,7 +177,10 @@ def test_no_field_can_hold_an_account() -> None:
     so an account code, name or amount has no place to land; the fixture's codes prove it."""
     truth = load_truth(FIXTURES / f"tb_small_usd{TRUTH_SUFFIX}")
     text = json.dumps(run(batch(0, 1.0, accounts=len(truth.mappings))).to_dict())
+    fields_by_name = {f.name: f for f in fields(BatchMetrics)}
     assert not any(f'"{code}"' in text for code in truth.mappings)
     assert {f.name for f in fields(BatchMetrics)} == set(BATCH_FIELDS)
-    for name in BATCH_FIELDS:
-        assert name not in ("code", "name", "debit", "credit", "amount", "client_id", "rationale")
+    texts = {f.name for f in fields(BatchMetrics) if f.type in (str, Outcome)}
+    assert texts == {"trace_id", "span_id", "outcome", "backend", "model", "prompt_version"}
+    numbers = set(BATCH_FIELDS) - texts
+    assert all(fields_by_name[n].type in (int, float, int | None) for n in numbers)

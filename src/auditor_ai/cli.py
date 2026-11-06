@@ -26,9 +26,11 @@ Four commands:
 When the agent ran, every command ends with one summary line on stderr (accounts,
 proposals, abstentions, unproposed, p50/p95 latency, tokens, tool failures, cost, trace id)
 and writes the run's metrics as JSON to ``--metrics-out`` when asked; the same numbers go to
-the ``auditor_ai`` JSON log at INFO. Nothing about an account is ever printed to stderr or
-logged (``docs/observability.md``). Exit codes: 0 ready or signed, 1 blocked by the gates or
-not signed, 2 the file could not be read, 3 a usage or configuration problem.
+the ``auditor_ai`` JSON log at INFO. Nothing about an account is ever logged or written to the
+metrics file (``docs/observability.md``); stderr otherwise carries only error messages, and an
+ingest error names the offending row as it always has. Exit codes: 0 ready or signed, 1
+blocked by the gates or not signed, 2 the file could not be read, 3 a usage or configuration
+problem.
 """
 
 import argparse
@@ -365,7 +367,10 @@ def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: T
     print(metrics.summary_line(), file=err)
     get_logger().info("run_summary", extra={"trace_id": metrics.trace_id, **metrics.summary()})
     if args.metrics_out is not None:
-        args.metrics_out.write_text(json.dumps(metrics.to_dict(), indent=2), encoding="utf-8")
+        try:
+            args.metrics_out.write_text(json.dumps(metrics.to_dict(), indent=2), encoding="utf-8")
+        except OSError as exc:  # the run itself succeeded; say so and keep its exit code
+            print(f"metrics: could not write {args.metrics_out}: {exc.strerror}", file=err)
 
 
 def _prior_year(

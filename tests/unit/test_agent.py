@@ -38,6 +38,7 @@ from auditor_ai.mapping import (
     triage,
     user_message,
 )
+from auditor_ai.mapping import agent as agent_module
 from auditor_ai.mapping.prompts import default_prompt
 from auditor_ai.statements import gate_mapping_coverage, gate_mappings_final, triage_all
 from auditor_ai.taxonomy import Taxonomy, load_framework
@@ -710,3 +711,13 @@ def test_each_batch_is_logged_as_json_without_account_data(
         assert set(texts) == header | {"outcome", "backend", "model", "prompt_version"}
         for value in ("512", "12345", "Beirut", "Bank"):
             assert not any(value in v for v in texts.values()), value
+
+
+def test_latency_is_the_wall_clock_around_each_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    ticks = iter([10.0, 11.5, 20.0, 20.5])  # start, end for each of two requests
+    monkeypatch.setattr(agent_module.time, "perf_counter", lambda: next(ticks))
+    client = FakeClient([LLMError(LLMErrorKind.TIMEOUT)])
+    trial_balance = tb(row("1", debit="1"), row("2", debit="1"))
+    result = proposer(client, batch_size=1).propose_accounts(trial_balance, ["1", "2"])
+    assert [m.latency_s for m in result.metrics] == [1.5, 0.5]
+    assert [m.outcome for m in result.metrics] == ["timeout", "ok"]
