@@ -16,6 +16,4 @@ ingest:
   currency: "USD"
 outcome: "ingest_error"
 expected_errors:
-  - >-
-    row 21: totals row shows debit 228500.00 and credit 228500.00, but the
-    account rows sum to debit 228500.00 and credit 103000.00 (truncated export?)
+  - "row 21: totals row does not equal the sum of the account rows (truncated export?)"

@@ -13,4 +13,4 @@ ingest:
   currency: "USD"
 outcome: "ingest_error"
 expected_errors:
-  - "row 4: duplicate account code 512 in USD (first on row 3)"
+  - "row 4: duplicate account code in USD (first on row 3)"

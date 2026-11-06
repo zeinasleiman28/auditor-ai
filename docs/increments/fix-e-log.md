@@ -120,3 +120,19 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
 - Green, with the real `.env` (backend local, model set) in the repo root: `1259 passed in
   14.97s`; the three tests of FINDING-3 no longer reach the model. `poe check`: `1259 passed in
   28.26s`, coverage 100%, ruff and mypy clean.
+
+### STEP 1 (6 Nov 2026): fix(1): ingest errors name the row and the category only
+- Red: `tests/unit/test_cli.py::test_ingest_errors_never_echo_a_code_name_or_amount` (4 cases:
+  row errors and an unbalanced file, each through `ingest` and `serve`): `assert '999123' not in
+  '5 problem(s...'` with the duplicate, the three-decimal amount, the subtotal label, the parent
+  balances and the totals all echoed; `4 failed`.
+- Fix: `ingest/amounts.py` (every `AmountError` without the cell), `ingest/loader.py` (code
+  type errors, duplicate code, parent mismatch, totals mismatch, subtotal row without the label;
+  `_check_balanced` names the currency only and runs only on a file with no row error),
+  `cli._load_hand_mappings` (entry positions instead of codes; pydantic locations without the
+  input). Notes unchanged (stdout, the reviewer's report).
+- Assertions moved to the new exact text (same form): `test_ingest_loader.py` (7 tests, the
+  subtotal test now also asserts the label is absent), `test_ingest_amounts.py` (3 `match=`),
+  `test_cli.py::test_unknown_code_in_hand_mappings_is_a_usage_error` (also asserts the code is
+  absent), and the four `expected_errors` truth files. Failure-matrix row 41.
+- Green: `1263 passed in 15.42s`; `poe check`: `1263 passed in 29.05s`, coverage 100%.

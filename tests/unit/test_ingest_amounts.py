@@ -87,13 +87,13 @@ def test_french_formats(raw: str, fmt: NumberFormat, expected: str) -> None:
     ],
 )
 def test_text_that_is_not_an_amount_is_rejected(raw: str, fmt: NumberFormat) -> None:
-    with pytest.raises(AmountError, match="is not an amount in format"):
+    with pytest.raises(AmountError, match="not an amount in format"):
         parse_amount(raw, number_format=fmt, minor_unit=2)
 
 
 @pytest.mark.parametrize("raw", [True, False, [1], object(), b"100"])
 def test_non_amount_types_are_rejected(raw: object) -> None:
-    with pytest.raises(AmountError, match="is not an amount"):
+    with pytest.raises(AmountError, match="not an amount"):
         parse_amount(raw, minor_unit=2)
 
 
@@ -101,7 +101,7 @@ def test_non_amount_types_are_rejected(raw: object) -> None:
     "raw", [float("nan"), float("inf"), float("-inf"), D("NaN"), D("Infinity")]
 )
 def test_non_finite_numbers_are_rejected(raw: object) -> None:
-    with pytest.raises(AmountError, match="is not a finite amount"):
+    with pytest.raises(AmountError, match="not a finite amount"):
         parse_amount(raw, minor_unit=2)
 
 

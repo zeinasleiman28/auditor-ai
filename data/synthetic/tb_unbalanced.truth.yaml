@@ -18,5 +18,4 @@ mappings:
   "512": "sofp.cash_and_cash_equivalents"
 outcome: "ingest_error"
 expected_errors:
-  - "trial balance does not balance"
-  - "USD: debit 50100.00 != credit 50000.00 (difference 100.00)"
+  - "trial balance does not balance: USD (debits and credits differ)"

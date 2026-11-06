@@ -254,14 +254,20 @@ def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[
         # rejects duplicate keys, so only plain data types are constructed.
         data = yaml.load(text, Loader=UniqueKeySafeLoader)  # noqa: S506
         pairs = _HAND_MAPPINGS.validate_python(data)
-    except (OSError, yaml.YAMLError, ValidationError) as exc:
+    except ValidationError as exc:  # its str would echo the entries; keep the locations only
+        where = "; ".join(
+            ".".join(str(part) for part in e["loc"]) + ": " + e["msg"]
+            for e in exc.errors(include_input=False, include_url=False)
+        )
+        raise UsageError(f"cannot read mappings file {path}: {where}") from exc
+    except (OSError, yaml.YAMLError) as exc:
         raise UsageError(f"cannot read mappings file {path}: {exc}") from exc
     names = {r.account_code: r.account_name for r in tb.rows}
-    unknown = sorted(set(pairs) - set(names))
+    unknown = [i + 1 for i, code in enumerate(pairs) if code not in names]
     if unknown:
         raise UsageError(
-            f"mappings file names {len(unknown)} code(s) not in the trial balance: "
-            f"{', '.join(unknown)}"
+            f"mappings file names {len(unknown)} code(s) not in the trial balance "
+            f"(entries {', '.join(map(str, unknown))})"
         )
     return [
         MappingDecision(

@@ -31,6 +31,10 @@ Row handling:
 * A negative debit is moved to the credit column (and vice versa), with a note.
 * The currency comes from a currency column or the ``currency`` option. If
   both are present, every row must agree with the option.
+
+Error messages (``IngestError``, printed on the operator's stderr) name the row,
+the column and the kind of problem, never an account code, a name or an amount.
+Notes carry values: they are the reviewer's report, printed with it.
 """
 
 import unicodedata
@@ -225,18 +229,18 @@ def _account_code(value: object, state: _State, row: int) -> str:
     if _is_blank(value):
         raise _CellError("account code is missing")
     if isinstance(value, bool):
-        raise _CellError(f"account code {value!r} is not text or a whole number")
+        raise _CellError("account code is a boolean, not text or a whole number")
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
         if not value.is_integer():
-            raise _CellError(f"account code {value!r} is not a whole number")
+            raise _CellError("account code is a number with a fraction, not a whole number")
         code = str(int(value))
         state.note(row, f"account code read from a number ({value!r} -> {code!r})")
         return code
     if isinstance(value, str):
         return value.strip()
-    raise _CellError(f"account code {value!r} is not text or a whole number")
+    raise _CellError(f"account code is a {type(value).__name__}, not text or a whole number")
 
 
 def _account_name(value: object, state: _State, row: int) -> str:
@@ -375,7 +379,7 @@ def _parse_row(state: _State, raw: RawRow) -> None:
     key = (row.account_code, row.currency)
     if key in state.first_seen:
         state.errors.append(
-            f"row {n}: duplicate account code {row.account_code} in {row.currency} "
+            f"row {n}: duplicate account code in {row.currency} "
             f"(first on row {state.first_seen[key]})"
         )
         return
@@ -413,10 +417,10 @@ def _check_parent(state: _State, parent: TrialBalanceRow, leaves: list[TrialBala
         state.note(n, f"parent account {code} skipped: {message}")
         return
     state.errors.append(
-        f"row {n}: account {code} has {len(leaves)} sub-account(s) but its balance "
-        f"(debit - credit = {net}) differs from their sum ({total}); is it a summary row "
-        "that does not add up, or a posting account? If the chart has posting accounts "
-        "with sub-accounts, set detect_parent_accounts=False"
+        f"row {n}: a parent account with {len(leaves)} sub-account(s) whose net balance "
+        "differs from their sum; is it a summary row that does not add up, or a posting "
+        "account? If the chart has posting accounts with sub-accounts, set "
+        "detect_parent_accounts=False"
     )
 
 
@@ -462,8 +466,8 @@ def _check_totals(state: _State) -> None:
     sum_credit = sum((r.credit for r in state.rows), Decimal(0))
     if (debit, credit) != (sum_debit, sum_credit):
         state.errors.append(
-            f"row {totals.row}: totals row shows debit {debit} and credit {credit}, but the "
-            f"account rows sum to debit {sum_debit} and credit {sum_credit} (truncated export?)"
+            f"row {totals.row}: totals row does not equal the sum of the account rows "
+            "(truncated export?)"
         )
         return
     state.note(totals.row, "totals row skipped; it matches the sum of the account rows")
@@ -477,10 +481,10 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
             state.totals.append(
                 _Totals(raw.number, state.cell(raw, "debit"), state.cell(raw, "credit"))
             )
-        elif (label := _subtotal_label(state, raw)) is not None:
+        elif _subtotal_label(state, raw) is not None:
             state.errors.append(
-                f"row {raw.number}: looks like a subtotal row ({label!r}); subtotal rows are "
-                "not supported yet: export without them or remove them"
+                f"row {raw.number}: looks like a subtotal row; subtotal rows are not "
+                "supported yet: export without them or remove them"
             )
         else:
             _parse_row(state, raw)
@@ -491,6 +495,24 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
     if state.rows:
         _skip_parent_accounts(state)
         _check_totals(state)
+    if not state.errors:
+        _check_balanced(state)
+
+
+def _check_balanced(state: _State) -> None:
+    """The ``TrialBalance`` invariant, checked here so the message names the currency only
+    (the model's own message would echo the totals). Only once every row was read: a row
+    that failed is missing from the sum, so its imbalance would be noise."""
+    debits: dict[str, Decimal] = {}
+    credits: dict[str, Decimal] = {}
+    for row in state.rows:
+        debits[row.currency] = debits.get(row.currency, Decimal(0)) + row.debit
+        credits[row.currency] = credits.get(row.currency, Decimal(0)) + row.credit
+    for currency in sorted(debits):
+        if debits[currency] != credits[currency]:
+            state.errors.append(
+                f"trial balance does not balance: {currency} (debits and credits differ)"
+            )
 
 
 # --- Entry point ------------------------------------------------------------------

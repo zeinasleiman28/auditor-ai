@@ -109,6 +109,68 @@ def test_missing_file_is_exit_2(tmp_path: Path) -> None:
     assert "file not found" in err
 
 
+SENTINELS = ("999123", "999124", "9991", "SENTINELNAME", "987654")
+"""Account codes, a name and an amount that must never appear in an error message."""
+ROW_ERRORS = (
+    "account code,account name,debit,credit\n"
+    "999123,SENTINELNAME one,10,0\n"
+    "999123,SENTINELNAME two,0,10\n"
+    "999124,SENTINELNAME three,987654.321,0\n"
+    "9991,SENTINELNAME parent,1,0\n"
+    "Total SENTINELNAME,,5,5\n"
+    "Total,,1,1\n"
+)
+"""A duplicate code, three decimals, a parent that does not add up, a subtotal row, a totals row
+that does not match: every row-level message that once echoed a value."""
+UNBALANCED = (
+    "account code,account name,debit,credit\n"
+    "999123,SENTINELNAME,987654.32,0\n"
+    "999124,SENTINELNAME two,0,1\n"
+)
+"""Clean rows, so the failure is the trial balance validator: it once echoed the totals."""
+
+
+@pytest.mark.parametrize(
+    ("text", "categories"),
+    [
+        (
+            ROW_ERRORS,
+            (
+                "row 3: duplicate account code",
+                "row 4: debit: more than 2 decimal place(s)",
+                "row 5: a parent account with 1 sub-account(s)",
+                "row 6: looks like a subtotal row",
+                "row 7: totals row does not equal the sum of the account rows",
+            ),
+        ),
+        (UNBALANCED, ("trial balance does not balance: USD",)),
+    ],
+    ids=["row-errors", "unbalanced"],
+)
+@pytest.mark.parametrize("command", ["ingest", "serve"])
+def test_ingest_errors_never_echo_a_code_name_or_amount(
+    tmp_path: Path, private_dir: Path, command: str, text: str, categories: tuple[str, ...]
+) -> None:
+    """stderr names the row and the kind of problem, never the cell (Codex audit item 1)."""
+    path = tmp_path / "sentinels.csv"
+    path.write_text(text, encoding="utf-8")
+    serve_only = ["--client", "demo", "--reviewer", "Zeina", "--no-browser"]
+    extra = serve_only if command == "serve" else []
+    out, err = io.StringIO(), io.StringIO()
+    runner = RecordingRunner()
+    code = main(
+        [command, str(path), *COMMON, "--currency", "USD", *extra], out=out, err=err, runner=runner
+    )
+    assert code == EXIT_INGEST
+    assert runner.calls == []  # serve never started
+    assert out.getvalue() == ""
+    text_err = err.getvalue()
+    for sentinel in SENTINELS:
+        assert sentinel not in text_err, text_err
+    for category in categories:
+        assert category in text_err, text_err
+
+
 def test_parser_options_map_to_ingest_options() -> None:
     args = build_parser().parse_args(
         [
@@ -334,7 +396,8 @@ def test_unknown_code_in_hand_mappings_is_a_usage_error(private_dir: Path, tmp_p
         "Z",
     )
     assert code == EXIT_USAGE
-    assert "1 code(s) not in the trial balance: 999" in err
+    assert "1 code(s) not in the trial balance (entries 1)" in err
+    assert "999" not in err  # the stray code is never echoed
 
 
 @pytest.mark.parametrize(
