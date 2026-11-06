@@ -15,6 +15,6 @@ ingest:
   currency: "USD"
 outcome: "ingest_error"
 expected_errors:
-  - "row 3: looks like a subtotal row ('Total classe 1')"
-  - "row 5: looks like a subtotal row ('Total classe 5')"
+  - "row 3: looks like a subtotal row"
+  - "row 5: looks like a subtotal row"
   - "subtotal rows are not supported yet: export without them or remove them"

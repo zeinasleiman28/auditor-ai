@@ -254,14 +254,20 @@ def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[
         # rejects duplicate keys, so only plain data types are constructed.
         data = yaml.load(text, Loader=UniqueKeySafeLoader)  # noqa: S506
         pairs = _HAND_MAPPINGS.validate_python(data)
-    except (OSError, yaml.YAMLError, ValidationError) as exc:
+    except ValidationError as exc:  # its str would echo the entries; keep the locations only
+        where = "; ".join(
+            ".".join(str(part) for part in e["loc"]) + ": " + e["msg"]
+            for e in exc.errors(include_input=False, include_url=False)
+        )
+        raise UsageError(f"cannot read mappings file {path}: {where}") from exc
+    except (OSError, yaml.YAMLError) as exc:
         raise UsageError(f"cannot read mappings file {path}: {exc}") from exc
     names = {r.account_code: r.account_name for r in tb.rows}
-    unknown = sorted(set(pairs) - set(names))
+    unknown = [i + 1 for i, code in enumerate(pairs) if code not in names]
     if unknown:
         raise UsageError(
-            f"mappings file names {len(unknown)} code(s) not in the trial balance: "
-            f"{', '.join(unknown)}"
+            f"mappings file names {len(unknown)} code(s) not in the trial balance "
+            f"(entries {', '.join(map(str, unknown))})"
         )
     return [
         MappingDecision(
@@ -314,6 +320,8 @@ class Proposed:
     decisions: list[MappingDecision]
     abstained: dict[str, str]
     metrics: RunMetrics | None
+    saved_found: bool = False
+    """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
 
 
 def _propose(
@@ -349,7 +357,7 @@ def _propose(
     if args.agent and remaining:
         proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
         decisions += proposed
-    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics)
+    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
 
 
 def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: TextIO) -> None:
@@ -443,17 +451,18 @@ def _review(  # noqa: PLR0913 (the four original inputs plus stderr and the read
         abstained=proposed.abstained,
     )
     try:
-        return _review_rest(args, result, ctx, out, read=read, session=session)
+        return _review_rest(args, result, ctx, out, err=err, read=read, session=session)
     finally:
         _report_metrics(args, proposed.metrics, err)
 
 
-def _review_rest(  # noqa: PLR0913 (the review inputs plus the session)
+def _review_rest(  # noqa: PLR0913 (the review inputs plus stderr and the session)
     args: argparse.Namespace,
     result: IngestResult,
     ctx: RunContext,
     out: TextIO,
     *,
+    err: TextIO,
     read: Callable[[str], str],
     session: ReviewSession,
 ) -> int:
@@ -482,7 +491,13 @@ def _review_rest(  # noqa: PLR0913 (the review inputs plus the session)
     print(f"Signed off by {args.reviewer}; mapping version {signed.mappings_version}.", file=out)
     for path in (signed.mappings_path, signed.statements_path, signed.signoff_path):
         print(f"Saved {path}", file=out)
-    if signed.export_path is not None:
+    if signed.export_error is not None:
+        print(
+            f"warning: the signed workbook was not written ({signed.export_error}); the "
+            "mappings, the statements and the sign-off are saved",
+            file=err,
+        )
+    elif signed.export_path is not None:
         print(f"Exported {signed.export_path}", file=out)
     return EXIT_READY
 
@@ -525,7 +540,7 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
             runner=runner,
             session=session,
             summary=summary.getvalue(),
-            metrics=proposed.metrics,
+            proposed=proposed,
         )
     finally:
         _report_metrics(args, proposed.metrics, err)
@@ -540,7 +555,7 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
     runner: Callable[..., Any] | None,
     session: ReviewSession,
     summary: str,
-    metrics: RunMetrics | None,
+    proposed: Proposed,
 ) -> int:
     state = AppState(
         session=session,
@@ -554,7 +569,9 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
         notes=tuple(result.notes),
         export_path=args.export,
         propose_summary=summary.strip(),
-        metrics=metrics,
+        metrics=proposed.metrics,
+        agent_ran=proposed.metrics is not None,
+        saved_found=proposed.saved_found,
     )
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     url = server.start_url(config, state.token)

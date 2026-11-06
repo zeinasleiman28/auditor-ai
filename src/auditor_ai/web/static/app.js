@@ -159,7 +159,8 @@
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
-      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>Nothing here</h2><p>No account has status "${esc(S.tab.replace("_", " "))}"${S.filter ? " matching the filter" : ""}.</p></div></div>`;
+      const why = S.engagement && S.engagement.empty_reason && !S.filter ? `<p>${esc(S.engagement.empty_reason)}</p>` : "";
+      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>Nothing here</h2><p>No account has status "${esc(S.tab.replace("_", " "))}"${S.filter ? " matching the filter" : ""}.</p>${why}</div></div>`;
     }
     renderStatus(visible);
     renderSelbar();
@@ -228,10 +229,20 @@
       <div class="change"><div class="l">On save · audit event</div><div><b>${esc(S.engagement.reviewer)}</b> · CORRECT · <span class="old">${esc(r.line_title || "no proposal")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
   }
 
+  let linesSeq = 0;
+  async function fetchLines(code, q) {
+    // Searches overlap while the reviewer types; only the newest reply may be shown.
+    const seq = ++linesSeq;
+    const options = await api("GET", `/api/accounts/${encodeURIComponent(code)}/lines?q=${encodeURIComponent(q || "")}`);
+    return seq === linesSeq ? options : null;
+  }
+
   async function openEdit(q) {
     const r = rowByCode(S.focus);
     if (!r || S.signed) return;
-    S.options = await api("GET", `/api/accounts/${encodeURIComponent(r.code)}/lines?q=${encodeURIComponent(q || "")}`);
+    const options = await fetchLines(r.code, q);
+    if (options === null) return; // a newer search replaced this one
+    S.options = options;
     if (S.chosen === null || !S.options.some((o) => o.line_id === S.chosen)) {
       const first = S.options.find((o) => o.violates.length === 0) || S.options[0];
       S.chosen = first ? first.line_id : null;
@@ -246,6 +257,19 @@
   function closeEdit() {
     S.editing = false; S.options = []; S.chosen = null;
     renderPanel();
+  }
+
+  async function rerenderEdit(focusNote) {
+    // Re-draw the picker without losing the note already typed or the search text (B4 item 4:
+    // choosing a line after typing the note used to blank the note).
+    const note = $("edit-note") ? $("edit-note").value : "";
+    const q = $("pick-q") ? $("pick-q").value : "";
+    await renderPanel();
+    if ($("edit-note")) $("edit-note").value = note;
+    const input = $("pick-q");
+    if (input) input.value = q;
+    if (focusNote && $("edit-note")) $("edit-note").focus();
+    else if (input) { input.focus(); input.setSelectionRange(q.length, q.length); }
   }
 
   // ---------- decisions ----------
@@ -290,8 +314,9 @@
   }
 
   async function copyTsv() {
+    // Three columns, code / name / proposed line, so a paste into a sheet lines up (B4 item 6).
     const lines = [...S.selected].map(rowByCode).filter(Boolean)
-      .map((r) => [r.code, r.name, r.line_title || "", r.status].join("\t"));
+      .map((r) => [r.code, r.name, r.line_title || ""].join("\t"));
     const text = lines.join("\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -305,12 +330,13 @@
   function moveFocus(delta, extend) {
     const visible = visibleRows();
     if (!visible.length) return;
-    let i = visible.findIndex((r) => r.code === S.focus);
-    i = Math.min(visible.length - 1, Math.max(0, (i < 0 ? 0 : i) + delta));
+    const from = visible.findIndex((r) => r.code === S.focus);
+    const i = Math.min(visible.length - 1, Math.max(0, (from < 0 ? 0 : from) + delta));
     const code = visible[i].code;
     if (extend) {
-      if (S.anchor === null) S.anchor = S.focus;
-      const a = visible.findIndex((r) => r.code === S.anchor);
+      // An anchor the filter or a tab change removed from view restarts at the focused row.
+      let a = S.anchor === null ? -1 : visible.findIndex((r) => r.code === S.anchor);
+      if (a < 0) { a = from < 0 ? i : from; S.anchor = visible[a].code; }
       const [lo, hi] = [Math.min(a, i), Math.max(a, i)];
       S.selected.clear();
       for (let k = lo; k <= hi; k++) S.selected.add(visible[k].code);
@@ -351,8 +377,11 @@
     $("nav-dot").classList.toggle("ready", rel.ready);
     const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "PASS" : "FAIL"}</span><div><div>${esc(g.gate)}</div>${g.details.length ? `<div class="details">${esc(g.details.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
     const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.detail)}</span>${m.acknowledged ? '<span class="chip st-approved">acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large year-over-year moves, or no signed prior period.</div>';
+    const exportAgain = S.exportError
+      ? `<div class="paths">export failed: ${esc(S.exportError)}</div><div><button class="btn btn-accent" id="so-retry" type="button">Export again</button> <span class="note">The release is saved; only the workbook is missing.</span></div>`
+      : "";
     const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. The mappings, the statements and the sign-off record are saved; this session is read only.</div>${S.signedPaths ? `<div class="paths">${esc(S.signedPaths)}</div>` : ""}`
+      ? `<div class="locked">Signed off. The mappings, the statements and the sign-off record are saved; this session is read only.</div>${S.signedPaths ? `<div class="paths">${esc(S.signedPaths)}</div>` : ""}${exportAgain}`
       : `<div class="signoff">
           <label>Type your name exactly as the session knows it: <input id="so-name" type="text" autocomplete="off" placeholder="${esc(S.engagement.reviewer)}"></label>
           <label><input id="so-confirm" type="checkbox"> I have reviewed every mapping and the gates above; release these statements.</label>
@@ -368,11 +397,23 @@
     if (!confirm) { toast("tick the confirmation first"); return; }
     const reply = await api("POST", "/api/sign-off", { reviewer: name, confirm: true });
     S.signed = true;
-    S.signedPaths = ["mappings:   " + reply.mappings_path, "statements: " + reply.statements_path, "sign-off:   " + reply.signoff_path, reply.export_path ? "export:     " + reply.export_path : ""].filter(Boolean).join("\n");
-    toast(`signed off; mapping version ${reply.mappings_version}`, true);
+    S.signedAs = name;
+    S.signedPaths = ["mappings:   " + reply.mappings_path, "statements: " + reply.statements_path, "sign-off:   " + reply.signoff_path, reply.export_path && !reply.export_error ? "export:     " + reply.export_path : ""].filter(Boolean).join("\n");
+    S.exportError = reply.export_error || null;
+    if (S.exportError) toast(`signed off, but the workbook was not written: ${S.exportError}`);
+    else toast(`signed off; mapping version ${reply.mappings_version}`, true);
     await loadRelease();
     await loadQueue();
     $("sb-right").textContent = "Signed off · locked";
+  }
+
+  async function exportAgain() {
+    // The release is saved; a second sign-off request retries the workbook alone.
+    const reply = await api("POST", "/api/sign-off", { reviewer: S.signedAs, confirm: true });
+    S.exportError = reply.export_error || null;
+    if (S.exportError) { toast(`the workbook was not written: ${S.exportError}`); }
+    else { S.signedPaths += "\nexport:     " + reply.export_path; toast("workbook written", true); }
+    renderRelease();
   }
 
   // ---------- events ----------
@@ -386,9 +427,10 @@
     if (t.id === "sel-copy") return copyTsv();
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
+    if (t.id === "so-retry") return exportAgain();
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
-    if (t.dataset.line) { S.chosen = t.dataset.line; return renderPanel().then(() => { const n = $("edit-note"); if (n) n.focus(); }); }
+    if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
     if (t.dataset.act) {
       const act_ = t.dataset.act;
       if (act_ === "edit") return openEdit("");
@@ -406,12 +448,14 @@
     }
   }));
 
-  $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; render(); });
+  $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.anchor = null; render(); });
 
   document.addEventListener("input", guarded(async (ev) => {
     if (ev.target.id === "pick-q") {
       const q = ev.target.value;
-      S.options = await api("GET", `/api/accounts/${encodeURIComponent(S.focus)}/lines?q=${encodeURIComponent(q)}`);
+      const options = await fetchLines(S.focus, q);
+      if (options === null) return; // a newer keystroke's search replaced this one
+      S.options = options;
       if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.violates.length === 0) || S.options[0]; S.chosen = first ? first.line_id : null; }
       const note = $("edit-note") ? $("edit-note").value : "";
       await renderPanel();
@@ -434,7 +478,7 @@
         ev.preventDefault();
         const i = S.options.findIndex((o) => o.line_id === S.chosen);
         const j = Math.min(S.options.length - 1, Math.max(0, i + (ev.key === "ArrowDown" ? 1 : -1)));
-        if (S.options[j]) { S.chosen = S.options[j].line_id; const q = ev.target.value; await renderPanel(); const inp = $("pick-q"); if (inp) { inp.value = q; inp.focus(); } }
+        if (S.options[j]) { S.chosen = S.options[j].line_id; await rerenderEdit(false); }
       }
       if (ev.target.id === "edit-note" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); return saveEdit(); }
       return;

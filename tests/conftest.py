@@ -1,6 +1,7 @@
 """Shared fixtures. All data here is synthetic."""
 
 import os
+from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -8,6 +9,7 @@ from typing import Any
 import pytest
 from hypothesis import settings
 
+from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import (
     AccountRef,
     MappingDecision,
@@ -23,6 +25,22 @@ from auditor_ai.taxonomy import Taxonomy, load_framework
 settings.register_profile("dev", max_examples=10, deadline=None)
 settings.register_profile("ci", max_examples=200, deadline=None)
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "dev"))
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test reads the developer's ``.env`` or inherits an ``AUDITOR_AI_*`` variable.
+
+    A ``.env`` selecting the local backend once made three tests build a real client and send
+    the fixture's account names to the model (FINDING-3, obs-log). Tests that want a setting
+    set it themselves with ``monkeypatch.setenv`` or ``Settings(...)``.
+    """
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    for name in [n for n in os.environ if n.startswith("AUDITOR_AI_")]:
+        monkeypatch.delenv(name)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture

@@ -340,6 +340,17 @@ is byte-for-byte unchanged.
   `FileNotFoundError` out of `main` (a traceback, and the run's exit code lost) although the run
   itself had finished. `_report_metrics` now catches `OSError` and prints
   `metrics: could not write PATH: <reason>` to stderr; the exit code is the run's.
+- FINDING-3 (6 Nov, local-model run): the test suite reads the developer's `.env`. With
+  `AUDITOR_AI_LLM_BACKEND=local` and a model tag set there, three tests that expect the default
+  backend (`test_cli.py::test_backend_none_names_the_variable`,
+  `test_cli.py::test_backend_local_without_a_model_names_the_variable`,
+  `test_evals.py::test_local_without_any_model_exits_3`) build a real `LocalClient` and send the
+  fixture's account names to the model on 127.0.0.1:11434 (ten requests of about 394 s each
+  from the eval test alone). CI has no `.env`, so it never saw this. Not fixed in this commit
+  (docs only): the fix belongs in PR E as a conftest fixture that clears the `AUDITOR_AI_`
+  environment and sets `env_file` to `None` for every test, with a regression test that a
+  `.env` selecting the local backend changes nothing. Until then, run `uv run poe check` with
+  `.env` moved aside.
 
 ## QUESTIONS FOR ZEINA
 
@@ -418,7 +429,16 @@ ASSUMPTION-1 to ASSUMPTION-8 in `docs/increments/obs-log.md` if any is wrong.
 
 1. PRs merged: PR B #32 (increment 4, 1145 tests on main), PR C #36 (increment 5, 1220), PR D #37 (observability, 1258).
 2. Serve: `uv run auditor-ai serve data/synthetic/tb_small_usd.csv --client demo --reviewer "Zeina" --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD` (prints `Review queue: http://127.0.0.1:8765/#token=...`).
-3. Summary line with backend local on the synthetic fixture: Ollama not running, skipped (the command is under COMMANDS FOR ZEINA; the shape is `agent: 19 accounts, P proposed, A abstained, U unproposed, p50 Xs, p95 Ys, tokens I/O, tool failures F, cost 0.0000, trace <id>`).
+3. Summary line with backend local on the synthetic fixture: done on 6 Nov, see 7 (the command is under COMMANDS FOR ZEINA; the shape is `agent: 19 accounts, P proposed, A abstained, U unproposed, p50 Xs, p95 Ys, tokens I/O, tool failures F, cost 0.0000, trace <id>`).
 4. Zeina: the 10-minute click-through of week-plan Step B4 on the synthetic fixture (findings back as `inc5(fix)` commits).
 5. Zeina: Audit B (Step B5) and Audit C (Step B9) prompts; read `observability/log.py` line by line before the demo.
 6. Zeina: the poster (Step C1), with one real summary line from a local `--agent` run as the AgentOps screenshot.
+7. Poster evidence line (6 Nov 2026; qwen2.5:7b-instruct through Ollama 0.23.2 on 127.0.0.1:11434;
+   CPU, 32 GB RAM, no GPU; `.env` from `.env.example` with backend `local` and that model tag):
+   `agent: 19 accounts, 19 proposed, 0 abstained, 0 unproposed, p50 394.05s, p95 394.05s, tokens 2005/1170, tool failures 0, cost 0.0000, trace 6c1f4d60aac74612bcad8aebeb933790`
+   One request for the 19 accounts; the model runs at about 8 output tokens/s here, so the run
+   needed `AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS=560` on the command line (the 300 s default timed
+   out: `outcome timeout, tool failures 1`). An earlier attempt failed with `outcome connection`
+   because the Ollama server was not started (`ollama list` reads the model store without it;
+   `ollama ps` starts it). Exit code 1 is expected: all 19 mappings are `needs_review`, so the
+   `mappings_final` gate blocks the draft until the review.

@@ -30,6 +30,7 @@ uv run poe check     # lint, format check, mypy --strict, tests + coverage
 | `uv run poe typecheck` | `mypy --strict` on `src/` |
 | `uv run poe test` | `pytest` with coverage (fails under 95%) |
 | `uv run poe check` | all of the above (what CI runs) |
+| `uv run pytest -m browser tests/browser -q` | the Step B4 click-through in a real browser (playwright, chromium); not part of `poe check` or CI. Once: `uv run playwright install chromium` |
 
 The same checks run on every commit (pre-commit, plus a gitleaks secret scan)
 and on every push/PR (GitHub Actions, which also runs a Semgrep security scan).

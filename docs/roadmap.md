@@ -414,6 +414,19 @@ reference is never copied without review.
     and API failures.
   - Every row in `docs/failure-matrix.md` names a test.
   - The eval gate runs in CI.
+- **Audit B of 6 Nov 2026 (`docs/increments/inc5-audit.md`, verdict PASS), five L items,
+  each with the proving test it needs:**
+  1. `GET /api/release` writes `state.move_details` outside the session lock: hold the lock or
+     make the route read-only (test: a thread holding the lock delays the reply).
+  2. `ingest/loader.py` still passes `TrialBalance` validator text through as a last resort
+     (unreachable today, the loader's own checks raise first): map it to category text (test: a
+     stub validator raising a sentinel; the `IngestError` text has no sentinel).
+  3. Strengthen `test_the_app_module_never_logs`: also forbid `get_logger` and
+     `observability.log` in `web/`, and drive every route under `caplog` asserting no record.
+  4. Turn the two source-grep static tests (filter resets the anchor; the empty-state reason)
+     into node runs like `moveFocus` and `fetchLines`.
+  5. One threat-model sentence on DNS rebinding: the origin check derives from `Host`, so the
+     fragment token is the real defence.
 
 ## Increments after step 9
 

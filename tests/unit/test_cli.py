@@ -109,6 +109,68 @@ def test_missing_file_is_exit_2(tmp_path: Path) -> None:
     assert "file not found" in err
 
 
+SENTINELS = ("999123", "999124", "9991", "SENTINELNAME", "987654")
+"""Account codes, a name and an amount that must never appear in an error message."""
+ROW_ERRORS = (
+    "account code,account name,debit,credit\n"
+    "999123,SENTINELNAME one,10,0\n"
+    "999123,SENTINELNAME two,0,10\n"
+    "999124,SENTINELNAME three,987654.321,0\n"
+    "9991,SENTINELNAME parent,1,0\n"
+    "Total SENTINELNAME,,5,5\n"
+    "Total,,1,1\n"
+)
+"""A duplicate code, three decimals, a parent that does not add up, a subtotal row, a totals row
+that does not match: every row-level message that once echoed a value."""
+UNBALANCED = (
+    "account code,account name,debit,credit\n"
+    "999123,SENTINELNAME,987654.32,0\n"
+    "999124,SENTINELNAME two,0,1\n"
+)
+"""Clean rows, so the failure is the trial balance validator: it once echoed the totals."""
+
+
+@pytest.mark.parametrize(
+    ("text", "categories"),
+    [
+        (
+            ROW_ERRORS,
+            (
+                "row 3: duplicate account code",
+                "row 4: debit: more than 2 decimal place(s)",
+                "row 5: a parent account with 1 sub-account(s)",
+                "row 6: looks like a subtotal row",
+                "row 7: totals row does not equal the sum of the account rows",
+            ),
+        ),
+        (UNBALANCED, ("trial balance does not balance: USD",)),
+    ],
+    ids=["row-errors", "unbalanced"],
+)
+@pytest.mark.parametrize("command", ["ingest", "serve"])
+def test_ingest_errors_never_echo_a_code_name_or_amount(
+    tmp_path: Path, private_dir: Path, command: str, text: str, categories: tuple[str, ...]
+) -> None:
+    """stderr names the row and the kind of problem, never the cell (Codex audit item 1)."""
+    path = tmp_path / "sentinels.csv"
+    path.write_text(text, encoding="utf-8")
+    serve_only = ["--client", "demo", "--reviewer", "Zeina", "--no-browser"]
+    extra = serve_only if command == "serve" else []
+    out, err = io.StringIO(), io.StringIO()
+    runner = RecordingRunner()
+    code = main(
+        [command, str(path), *COMMON, "--currency", "USD", *extra], out=out, err=err, runner=runner
+    )
+    assert code == EXIT_INGEST
+    assert runner.calls == []  # serve never started
+    assert out.getvalue() == ""
+    text_err = err.getvalue()
+    for sentinel in SENTINELS:
+        assert sentinel not in text_err, text_err
+    for category in categories:
+        assert category in text_err, text_err
+
+
 def test_parser_options_map_to_ingest_options() -> None:
     args = build_parser().parse_args(
         [
@@ -271,6 +333,32 @@ def test_review_second_period_reuses_mappings_and_compares_with_the_signed_year(
     ]
 
 
+def test_review_with_a_failed_export_is_signed_and_warns(
+    private_dir: Path, truth_file: Path, tmp_path: Path
+) -> None:
+    """The three files are saved and the exit code says signed; the missing workbook is a
+    warning on stderr, not a failed sign-off (Codex audit item 3)."""
+    export = tmp_path / "missing" / "signed.xlsx"
+    code, out, err = review(
+        ["y"],
+        *REVIEW_ARGS,
+        "--reviewer",
+        "Zeina",
+        "--mappings",
+        str(truth_file),
+        "--export",
+        str(export),
+    )
+    assert code == EXIT_READY, err
+    assert "Signed off by Zeina" in out
+    assert "Exported" not in out
+    assert not export.exists()
+    assert "warning: the signed workbook was not written" in err
+    assert "signed.xlsx" in err
+    assert "Traceback" not in err
+    assert ReleaseStore.from_settings().periods("sample_sal") == [date(2025, 12, 31)]
+
+
 def test_review_quit_saves_nothing(private_dir: Path) -> None:
     code, out, _ = review(["q"], *REVIEW_ARGS, "--reviewer", "Zeina")
     assert code == EXIT_BLOCKED
@@ -334,7 +422,8 @@ def test_unknown_code_in_hand_mappings_is_a_usage_error(private_dir: Path, tmp_p
         "Z",
     )
     assert code == EXIT_USAGE
-    assert "1 code(s) not in the trial balance: 999" in err
+    assert "1 code(s) not in the trial balance (entries 1)" in err
+    assert "999" not in err  # the stray code is never echoed
 
 
 @pytest.mark.parametrize(
@@ -1033,6 +1122,19 @@ def test_serve_hands_the_run_metrics_to_the_app(
     assert states[0].metrics.total_accounts == 19
     serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
     assert states[1].metrics is None
+
+
+def test_serve_tells_the_app_whether_the_agent_ran_and_saved_mappings_were_found(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page's empty-queue message depends on both (Codex audit, item 5)."""
+    fake_backend(monkeypatch, GuessingAdapter())
+    states: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda state: states.append(state) or object())
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
+    assert (states[0].agent_ran, states[0].saved_found) == (False, False)
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
+    assert (states[1].agent_ran, states[1].saved_found) == (True, False)
 
 
 def test_a_metrics_file_that_cannot_be_written_is_reported_not_raised(

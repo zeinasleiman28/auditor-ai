@@ -249,10 +249,7 @@ def test_totals_row_named_in_the_name_column(tmp_path: Path) -> None:
 
 def test_mismatched_totals_row_is_an_error(tmp_path: Path) -> None:
     text = HEADER + "512,Bank,100,\n101,Cap,,100\nTotal,,150,150\n"
-    expected = (
-        "row 4: totals row shows debit 150 and credit 150, but the account rows sum to debit "
-        "100 and credit 100 (truncated export?)"
-    )
+    expected = "row 4: totals row does not equal the sum of the account rows (truncated export?)"
     assert errors_of(write_csv(tmp_path, text)) == (expected,)
 
 
@@ -283,21 +280,24 @@ def test_totals_row_in_a_two_currency_file_is_an_error(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("row", "label"),
+    "row",
     [
-        ("Total classe 5,Total classe 5,100,", "Total classe 5"),
-        (",Sous-total classe 5,100,", "Sous-total classe 5"),
-        (",مجموع الصنف 5,100,", "مجموع الصنف 5"),
-        ("Subtotal 51,,100,", "Subtotal 51"),
+        "Total classe 5,Total classe 5,100,",
+        ",Sous-total classe 5,100,",
+        ",مجموع الصنف 5,100,",
+        "Subtotal 51,,100,",
     ],
 )
-def test_subtotal_row_is_an_error(tmp_path: Path, row: str, label: str) -> None:
+def test_subtotal_row_is_an_error(tmp_path: Path, row: str) -> None:
     text = HEADER + f"512,Bank,100,\n{row}\n101,Cap,,100\n"
     expected = (
-        f"row 3: looks like a subtotal row ({label!r}); subtotal rows are not supported "
+        "row 3: looks like a subtotal row; subtotal rows are not supported "
         "yet: export without them or remove them"
     )
-    assert errors_of(write_csv(tmp_path, text)) == (expected,)
+    errors = errors_of(write_csv(tmp_path, text))
+    assert errors == (expected,)
+    assert "classe" not in errors[0]  # the label is never echoed
+    assert "51" not in errors[0]
 
 
 def test_account_named_total_with_a_code_is_an_account(tmp_path: Path) -> None:
@@ -381,10 +381,9 @@ def test_parent_heading_without_a_balance_is_skipped_with_a_note(tmp_path: Path)
 def test_parent_that_does_not_equal_its_sub_accounts_is_an_error(tmp_path: Path) -> None:
     text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1900,\n101,Cap,,1000\n"
     expected = (
-        "row 2: account 40 has 1 sub-account(s) but its balance (debit - credit = -900) "
-        "differs from their sum (-1000); is it a summary row that does not add up, or a "
-        "posting account? If the chart has posting accounts with sub-accounts, set "
-        "detect_parent_accounts=False"
+        "row 2: a parent account with 1 sub-account(s) whose net balance differs from their "
+        "sum; is it a summary row that does not add up, or a posting account? If the chart "
+        "has posting accounts with sub-accounts, set detect_parent_accounts=False"
     )
     assert errors_of(write_csv(tmp_path, text)) == (expected,)
 
@@ -450,10 +449,7 @@ def test_unsupported_currency_is_an_error(tmp_path: Path) -> None:
 
 def test_amount_with_more_decimals_than_the_currency_allows(tmp_path: Path) -> None:
     errors = errors_of(write_csv(tmp_path, HEADER + "512,Bank,1.005,\n101,Cap,,1.005\n"))
-    assert (
-        errors[0]
-        == "row 2: debit: '1.005' has more than 2 decimal place(s), the currency's minor unit"
-    )
+    assert errors[0] == "row 2: debit: more than 2 decimal place(s), the currency's minor unit"
     assert load(write_csv(tmp_path, HEADER + "512,Bank,1.005,\n101,Cap,,1.005\n"), currency="KWD")
 
 
@@ -472,13 +468,13 @@ def test_several_problems_on_one_row_are_all_reported(tmp_path: Path) -> None:
     assert errors == (
         "row 2: account code is missing",
         "row 2: account name is missing",
-        "row 2: debit: 'abc' is not an amount in format 1,234.50",
+        "row 2: debit: not an amount in format 1,234.50",
     )
 
 
 def test_duplicate_codes_name_both_rows(tmp_path: Path) -> None:
     errors = errors_of(write_csv(tmp_path, HEADER + "512,Bank,100,\n512,Bank 2,,100\n"))
-    assert errors == ("row 3: duplicate account code 512 in USD (first on row 2)",)
+    assert errors == ("row 3: duplicate account code in USD (first on row 2)",)
 
 
 def test_overlong_name_is_rejected_not_truncated(tmp_path: Path) -> None:
@@ -490,7 +486,7 @@ def test_overlong_name_is_rejected_not_truncated(tmp_path: Path) -> None:
 
 def test_unbalanced_tb_is_an_error(tmp_path: Path) -> None:
     errors = errors_of(write_csv(tmp_path, HEADER + "512,Bank,100,\n101,Cap,,99\n"))
-    assert "trial balance does not balance" in errors[0]
+    assert errors == ("trial balance does not balance: USD (debits and credits differ)",)
 
 
 def test_invalid_period_is_an_error(tmp_path: Path) -> None:
@@ -648,9 +644,9 @@ def test_excel_cell_types_that_are_not_codes_or_names(tmp_path: Path) -> None:
     _, path = xlsx(tmp_path, rows)
     errors = errors_of(path)
     assert errors == (
-        "row 2: account code True is not text or a whole number",
-        "row 3: account code 12.5 is not a whole number",
-        "row 4: account code datetime.datetime(2025, 1, 1, 0, 0) is not text or a whole number",
+        "row 2: account code is a boolean, not text or a whole number",
+        "row 3: account code is a number with a fraction, not a whole number",
+        "row 4: account code is a datetime, not text or a whole number",
     )
 
 

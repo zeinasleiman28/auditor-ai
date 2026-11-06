@@ -15,7 +15,7 @@ is the only path that writes one, and only the review screens call it.
 
 from auditor_ai.review.models import ReviewAction, SignOff, statements_digest
 from auditor_ai.review.session import ReviewError, ReviewItem, ReviewSession, final_decisions
-from auditor_ai.review.signoff import SignOffResult, finalize_sign_off
+from auditor_ai.review.signoff import SignOffResult, finalize_sign_off, retry_export
 from auditor_ai.review.store import Release, ReleaseStore, ReleaseStoreError
 from auditor_ai.review.terminal import TerminalReview, read_from
 
@@ -33,5 +33,6 @@ __all__ = [
     "final_decisions",
     "finalize_sign_off",
     "read_from",
+    "retry_export",
     "statements_digest",
 ]

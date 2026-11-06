@@ -129,3 +129,20 @@ def test_unknown_backend_is_rejected(
     monkeypatch.setenv(name, value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_a_dotenv_selecting_the_local_backend_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The suite never reads the developer's ``.env``: with one in the working directory that
+    selects the local backend and a model, the settings are still the defaults (FINDING-3 of
+    obs-log: three tests once built a real client from it and sent the fixture to the model)."""
+    (tmp_path / ".env").write_text(
+        "AUDITOR_AI_LLM_BACKEND=local\nAUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    get_settings.cache_clear()
+    assert get_settings().llm_backend == "none"
+    assert get_settings().local_llm_model is None
+    assert Settings().llm_backend == "none"

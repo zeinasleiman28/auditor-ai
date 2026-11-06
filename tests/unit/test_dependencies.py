@@ -40,3 +40,12 @@ def test_httpx_is_a_dev_dependency_only() -> None:
     runtime = {_name(r) for r in data["project"]["dependencies"]}
     assert "httpx" in dev
     assert "httpx" not in runtime
+
+
+def test_playwright_is_a_dev_dependency_only() -> None:
+    """The browser click-through tests need it; the application never does."""
+    data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    dev = {_name(r) for r in data["dependency-groups"]["dev"]}
+    runtime = {_name(r) for r in data["project"]["dependencies"]}
+    assert "playwright" in dev
+    assert "playwright" not in runtime

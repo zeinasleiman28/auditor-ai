@@ -16,6 +16,10 @@ Nothing is guessed and nothing changes silently:
 
 The sign is returned as parsed; moving a negative debit to the credit column
 is the loader's job, and it records a note when it does.
+
+Error messages name the kind of problem and never the cell's value: they end up on
+the operator's stderr, and a value is client data. Notes may carry the value (they
+are the reviewer's report).
 """
 
 import math
@@ -38,7 +42,10 @@ extra decimal (e.g. ``100.005`` in USD) is always an error, at any magnitude."""
 
 
 class AmountError(ValueError):
-    """A cell cannot be read as an amount; the message says why."""
+    """A cell cannot be read as an amount; the message says why, never what the cell held."""
+
+
+_TOO_MANY_PLACES = "more than {} decimal place(s), the currency's minor unit"
 
 
 @dataclass(frozen=True)
@@ -73,11 +80,9 @@ def _decimal_places(value: Decimal) -> int:
     return max(0, -exponent) if isinstance(exponent, int) else 0
 
 
-def _check_places(value: Decimal, minor_unit: int, raw: object) -> Decimal:
+def _check_places(value: Decimal, minor_unit: int) -> Decimal:
     if _decimal_places(value) > minor_unit:
-        raise AmountError(
-            f"{raw!r} has more than {minor_unit} decimal place(s), the currency's minor unit"
-        )
+        raise AmountError(_TOO_MANY_PLACES.format(minor_unit))
     return value
 
 
@@ -91,7 +96,7 @@ def _parse_text(text: str, fmt: NumberFormat) -> Decimal:
     pattern = _PATTERNS.get(fmt) or _pattern(fmt)
     match = pattern.match(body)
     if match is None:
-        raise AmountError(f"{text!r} is not an amount in format {fmt.name}")
+        raise AmountError(f"not an amount in format {fmt.name}")
     integer = body[: match.start(1) - len(fmt.decimal)] if match.group(1) else body
     for sep in fmt.thousands:
         integer = integer.replace(sep, "")
@@ -121,14 +126,12 @@ def _parse_float(value: float, minor_unit: int) -> tuple[Decimal, list[str]]:
     tolerance = float_tolerance(clean, minor_unit)
     if Decimal(math.ulp(value)) > tolerance:
         raise AmountError(
-            f"{value!r} is too large to hold {minor_unit} decimal place(s) exactly as a "
-            "binary number; export amounts as text"
+            f"too large to hold {minor_unit} decimal place(s) exactly as a binary number; "
+            "export amounts as text"
         )
     if abs(exact - clean) <= tolerance:
         return clean, [f"Excel value {value!r} rounded to {clean} (binary floating-point artefact)"]
-    raise AmountError(
-        f"{value!r} has more than {minor_unit} decimal place(s), the currency's minor unit"
-    )
+    raise AmountError(_TOO_MANY_PLACES.format(minor_unit))
 
 
 def parse_amount(
@@ -138,20 +141,20 @@ def parse_amount(
     if raw is None:
         return Decimal(0), []
     if isinstance(raw, bool):
-        raise AmountError(f"{raw!r} is not an amount")
+        raise AmountError("a boolean is not an amount")
     if isinstance(raw, float):
         if not math.isfinite(raw):
-            raise AmountError(f"{raw!r} is not a finite amount")
+            raise AmountError("not a finite amount")
         return _parse_float(raw, minor_unit)
     if isinstance(raw, int):
         return Decimal(raw), []
     if isinstance(raw, Decimal):
         if not raw.is_finite():
-            raise AmountError(f"{raw!r} is not a finite amount")
-        return _check_places(raw, minor_unit, raw), []
+            raise AmountError("not a finite amount")
+        return _check_places(raw, minor_unit), []
     if isinstance(raw, str):
         if raw.strip() in ("", "-"):
             return Decimal(0), []
         # The pattern admits digits only, so Decimal() below cannot fail.
-        return _check_places(_parse_text(raw, number_format), minor_unit, raw), []
-    raise AmountError(f"{raw!r} ({type(raw).__name__}) is not an amount")
+        return _check_places(_parse_text(raw, number_format), minor_unit), []
+    raise AmountError(f"a {type(raw).__name__} value is not an amount")

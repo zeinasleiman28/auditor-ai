@@ -1,6 +1,7 @@
 """Unit tests for the review package: sign-off model, release store, session and terminal."""
 
 import io
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +38,7 @@ from auditor_ai.review import (
     final_decisions,
     finalize_sign_off,
     read_from,
+    retry_export,
     statements_digest,
 )
 from auditor_ai.statements import PriorYear, build_statements, triage_all
@@ -561,6 +563,61 @@ def test_finalize_refuses_when_gates_failed_and_writes_nothing(
             export_path=tmp_path / "never.xlsx",
         )
     assert [p for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+def test_a_failed_export_leaves_a_signed_release_that_can_be_exported_again(
+    session: ReviewSession, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    """The export comes last and may fail (a missing folder here). The mappings and the release
+    pair are already on disk, so the sign-off stands: the result says the export failed, and
+    ``retry_export`` writes the workbook later without touching the three saved files."""
+    approve_all(session, sample_truth)
+    released = session.release()
+    store, releases = stores(tmp_path)
+    export = tmp_path / "missing" / "signed.xlsx"
+    result = finalize_sign_off(
+        session,
+        released,
+        taxonomy=ifrs,
+        store=store,
+        releases=releases,
+        now=NOW,
+        export_path=export,
+        notes=((3, "a note"),),
+    )
+    assert result.export_path == export
+    assert result.export_error is not None
+    assert "signed.xlsx" in result.export_error  # the operator's own path, no account
+    assert not export.exists()
+    saved_files = [result.mappings_path, result.statements_path, result.signoff_path]
+    assert all(p.is_file() for p in saved_files)
+    before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in saved_files]
+    assert releases.load("sample_sal", date(2025, 12, 31)).signoff == result.signoff
+    export.parent.mkdir()
+    again = retry_export(result, session, released, taxonomy=ifrs, notes=((3, "a note"),))
+    assert again.export_error is None
+    assert again.export_path == export
+    assert load_workbook(export)["Cover"]["B6"].value.startswith("Signed off by Zeina on 2026")
+    assert [(p.read_bytes(), p.stat().st_mtime_ns) for p in saved_files] == before
+    assert (again.mappings_version, again.signoff) == (result.mappings_version, result.signoff)
+
+
+def test_retry_export_without_a_failure_or_without_a_path_changes_nothing(
+    session: ReviewSession, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    approve_all(session, sample_truth)
+    released = session.release()
+    store, releases = stores(tmp_path)
+    result = finalize_sign_off(
+        session, released, taxonomy=ifrs, store=store, releases=releases, now=NOW
+    )
+    assert result.export_error is None
+    assert retry_export(result, session, released, taxonomy=ifrs) == result
+    assert not list(tmp_path.glob("*.xlsx"))
+    failed = replace(result, export_error="disk full", export_path=tmp_path / "x.xlsx")
+    with pytest.raises(ReviewError, match="no statements"):
+        retry_export(failed, session, replace(released, statements=None), taxonomy=ifrs)
+    assert not list(tmp_path.glob("*.xlsx"))
 
 
 # --- Corrections with a note (increment 5) --------------------------------------------------

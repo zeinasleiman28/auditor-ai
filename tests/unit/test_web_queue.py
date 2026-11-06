@@ -25,6 +25,7 @@ from auditor_ai.web.queue import (
     QueueStatus,
     build_queue,
     counts,
+    empty_queue_reason,
     line_options,
     sort_rows,
 )
@@ -236,3 +237,50 @@ def test_line_options_mark_violating_targets_and_offer_leaves_only(
     assert options["sofp.cash_and_cash_equivalents"].violates[0].startswith("class 7 account")
     narrowed = line_options(session, rules, "701", "revenue")
     assert [o.line_id for o in narrowed] == ["pl.revenue"]
+
+
+# --- The empty queue says why (Codex audit, item 5) -----------------------------------------
+
+
+def unproposed_session(sample_tb: TrialBalance, ifrs: Taxonomy) -> ReviewSession:
+    return ReviewSession(sample_tb, [], ifrs, reviewer="Zeina", client_id="sample_sal")
+
+
+def test_empty_queue_reason_names_the_agent_flag_and_the_missing_saved_mappings(
+    sample_tb: TrialBalance, ifrs: Taxonomy, rules: ChartRules
+) -> None:
+    rows = build_queue(unproposed_session(sample_tb, ifrs), rules)
+    assert counts(rows)[QueueStatus.NEEDS_REVIEW] == 0
+    reason = empty_queue_reason(rows, agent_ran=False, saved_found=False)
+    assert reason is not None
+    assert "--agent" in reason
+    assert "did not run" in reason
+    assert "no saved mappings" in reason
+    assert "E" in reason  # how to proceed by hand
+
+
+def test_empty_queue_reason_fits_what_actually_happened(
+    sample_tb: TrialBalance, ifrs: Taxonomy, rules: ChartRules
+) -> None:
+    rows = build_queue(unproposed_session(sample_tb, ifrs), rules)
+    only_agent = empty_queue_reason(rows, agent_ran=False, saved_found=True)
+    assert only_agent is not None
+    assert "--agent" in only_agent
+    assert "no saved mappings" not in only_agent
+    ran = empty_queue_reason(rows, agent_ran=True, saved_found=False)
+    assert ran is not None
+    assert "--agent" not in ran
+    assert "proposed nothing" in ran
+    assert "no saved mappings" in ran
+    both = empty_queue_reason(rows, agent_ran=True, saved_found=True)
+    assert both is not None
+    assert "proposed nothing" in both
+    assert "--agent" not in both
+
+
+def test_empty_queue_reason_is_none_once_anything_was_proposed(
+    session: ReviewSession, rules: ChartRules
+) -> None:
+    rows = build_queue(session, rules)
+    assert empty_queue_reason(rows, agent_ran=False, saved_found=False) is None
+    assert empty_queue_reason([], agent_ran=False, saved_found=False) is None  # no accounts
