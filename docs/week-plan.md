@@ -24,7 +24,7 @@ Update a step's row when it finishes.
 | B5 | Audit B | Done (6 Nov; `docs/increments/inc5-audit.md`, PASS, five L items on the roadmap) |
 | B6 | PR C | Done (5 Nov; PR #36 merged, 1220 tests on main) |
 | B7–B8 | Observability-lite, PR D | Done (5 Nov; PR #37 merged, 1258 tests on main) |
-| B9 | Audit C (full mid-week) | Planned |
+| B9 | Audit C (full mid-week) | Done (6 Nov; `AUDIT-week.md`, untracked like the earlier audits; its Top 5 feeds Step C3) |
 | C1 | Poster draft | Planned |
 | C2–C3 | Demo-hardening fixes from Audit C | Planned |
 | C4 | Company A end to end | Planned |
