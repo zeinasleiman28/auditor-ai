@@ -216,7 +216,9 @@ class _UnauthorizedError(Exception):
 
 
 def _own_origin(request: Request) -> str:
-    return f"http://{request.headers.get('host', '')}"
+    """The server's own origin, compared with the ``Origin`` header; never sent to a client."""
+    host: str = request.headers.get("host", "")
+    return "http://" + host
 
 
 def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per route)
