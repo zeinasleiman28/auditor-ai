@@ -259,6 +259,19 @@
     renderPanel();
   }
 
+  async function rerenderEdit(focusNote) {
+    // Re-draw the picker without losing the note already typed or the search text (B4 item 4:
+    // choosing a line after typing the note used to blank the note).
+    const note = $("edit-note") ? $("edit-note").value : "";
+    const q = $("pick-q") ? $("pick-q").value : "";
+    await renderPanel();
+    if ($("edit-note")) $("edit-note").value = note;
+    const input = $("pick-q");
+    if (input) input.value = q;
+    if (focusNote && $("edit-note")) $("edit-note").focus();
+    else if (input) { input.focus(); input.setSelectionRange(q.length, q.length); }
+  }
+
   // ---------- decisions ----------
   async function decide(code, action, extra) {
     const body = Object.assign({ action }, extra || {});
@@ -417,7 +430,7 @@
     if (t.id === "so-retry") return exportAgain();
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
-    if (t.dataset.line) { S.chosen = t.dataset.line; return renderPanel().then(() => { const n = $("edit-note"); if (n) n.focus(); }); }
+    if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
     if (t.dataset.act) {
       const act_ = t.dataset.act;
       if (act_ === "edit") return openEdit("");
@@ -465,7 +478,7 @@
         ev.preventDefault();
         const i = S.options.findIndex((o) => o.line_id === S.chosen);
         const j = Math.min(S.options.length - 1, Math.max(0, i + (ev.key === "ArrowDown" ? 1 : -1)));
-        if (S.options[j]) { S.chosen = S.options[j].line_id; const q = ev.target.value; await renderPanel(); const inp = $("pick-q"); if (inp) { inp.value = q; inp.focus(); } }
+        if (S.options[j]) { S.chosen = S.options[j].line_id; await rerenderEdit(false); }
       }
       if (ev.target.id === "edit-note" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); return saveEdit(); }
       return;
