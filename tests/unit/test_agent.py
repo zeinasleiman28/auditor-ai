@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from auditor_ai.config import Settings
+from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import (
     MappingDecision,
     MappingSource,
@@ -681,3 +681,23 @@ def test_metrics_never_carry_an_account() -> None:
     assert "512" not in text
     assert "12345" not in text
     assert "Beirut" not in text
+
+
+def test_each_batch_is_logged_as_json_without_account_data(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+    get_settings.cache_clear()
+    try:
+        client = FakeClient([LLMError(LLMErrorKind.TIMEOUT)])
+        trial_balance = tb(row("512", debit="12345.67", name="Bank of Beirut current account"))
+        proposer(client).propose_accounts(trial_balance, ["512"])
+        proposer(client).propose_accounts(trial_balance, ["512"])
+    finally:
+        get_settings.cache_clear()
+    err = capsys.readouterr().err
+    records = [json.loads(line) for line in err.splitlines()]
+    assert [(r["event"], r["outcome"]) for r in records] == [("batch", "timeout"), ("batch", "ok")]
+    assert all(len(r["trace_id"]) == 32 and len(r["span_id"]) == 32 for r in records)
+    for value in ("512", "12345", "Beirut", "Bank"):
+        assert value not in err

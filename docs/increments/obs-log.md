@@ -177,6 +177,26 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   file touches no existing test): `1 passed in 0.13s`.
 - `poe check`: `1238 passed`, coverage 100%.
 
+### STEP 3 (6 Nov 2026): obs(step 3): the JSON log with an allow-list of keys
+- `src/auditor_ai/observability/log.py`: `ALLOWED_KEYS` (header keys plus `BATCH_FIELDS` and
+  `RUN_FIELDS`, built from the dataclasses), `JsonFormatter` (header keys first, then only the
+  allowed record attributes), `StderrHandler` (resolves `sys.stderr` at emit time),
+  `get_logger()` (one handler, `propagate` off, level from the settings). `config.py`:
+  `log_level` default `INFO` becomes `WARNING` (ASSUMPTION-5). `mapping/agent.py`: `_measure`
+  logs each record as one `batch` event at INFO. `observability/__init__.py` exports the log.
+- Red (module absent): `1 error in 0.35s`. Green: `26 passed in 1.07s` for
+  `tests/unit/test_observability_log.py`, the new agent test and `test_config.py`:
+  **the redaction test** (`test_the_formatter_drops_every_key_that_is_not_allowed`: a record
+  with `code`, `name`, `debit`, `client_id`, `reason` loses all five and keeps `trace_id`);
+  one JSON object per line with the five header keys first; `ALLOWED_KEYS` is exactly the
+  header plus the metrics fields and holds no account key; `get_logger()` twice installs one
+  handler at WARNING, logs nothing at INFO until `AUDITOR_AI_LOG_LEVEL=INFO`; the default is
+  WARNING; **the web layer installs no handler** (uvicorn loggers empty after importing
+  `web.app` and `web.server`); `test_agent.py::test_each_batch_is_logged_as_json_without_account_data`
+  (a timeout batch and an ok batch give two `batch` records with 32-char ids and none of the
+  account's code, name or amount on stderr). `test_the_app_module_never_logs` unchanged.
+- `poe check`: `1245 passed in 29.11s`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three

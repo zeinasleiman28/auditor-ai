@@ -13,6 +13,7 @@ The mapping agent records the metrics; the CLI prints the summary line, logs the
 ``--metrics-out``; the eval runner and ``GET /api/metrics`` reuse the same ``RunMetrics``.
 """
 
+from auditor_ai.observability.log import ALLOWED_KEYS, JsonFormatter, get_logger
 from auditor_ai.observability.metrics import (
     BATCH_FIELDS,
     RUN_FIELDS,
@@ -25,15 +26,18 @@ from auditor_ai.observability.metrics import (
 from auditor_ai.observability.pricing import LOCAL_PRICE_KEY, PRICES_PER_MILLION, Price, cost_usd
 
 __all__ = [
+    "ALLOWED_KEYS",
     "BATCH_FIELDS",
     "LOCAL_PRICE_KEY",
     "PRICES_PER_MILLION",
     "RUN_FIELDS",
     "BatchMetrics",
+    "JsonFormatter",
     "Outcome",
     "Price",
     "RunMetrics",
     "cost_usd",
+    "get_logger",
     "outcome_of",
     "percentile",
 ]

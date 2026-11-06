@@ -44,7 +44,7 @@ import json
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -72,6 +72,7 @@ from auditor_ai.mapping.llm import (
 from auditor_ai.mapping.prompts import PromptSpec, default_prompt
 from auditor_ai.mapping.rules import ChartRules
 from auditor_ai.mapping.saved import balance_side
+from auditor_ai.observability.log import get_logger
 from auditor_ai.observability.metrics import BatchMetrics, Outcome, outcome_of
 from auditor_ai.taxonomy import Taxonomy
 
@@ -456,8 +457,9 @@ class AgentProposer:
         abstained: int = 0,
     ) -> BatchMetrics:
         """One batch's record: the tokens are what the batch was charged (reported or the worst
-        case); None when the request never left the process. Nothing about the accounts."""
-        return BatchMetrics(
+        case); None when the request never left the process. Nothing about the accounts. Also
+        logged as one ``batch`` record at INFO (the formatter admits only these fields)."""
+        record = BatchMetrics(
             trace_id=trace_id,
             span_id=uuid4().hex,
             batch_index=index,
@@ -475,6 +477,8 @@ class AgentProposer:
             tokens_cache_read=None if charged is None else charged.cache_read_tokens,
             tokens_cache_write=None if charged is None else charged.cache_write_tokens,
         )
+        get_logger().info("batch", extra=asdict(record))
+        return record
 
     def _charge(self, exc: LLMError, request: LLMRequest) -> LLMUsage:
         """What a failed request cost: as reported, else the worst case, else nothing."""
