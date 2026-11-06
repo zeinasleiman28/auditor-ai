@@ -246,3 +246,17 @@ Its three questions for Zeina are at the end of the audit file.
   before and the two after were `11 passed`. Not reproduced alone; the browser suite is not
   safe to run twice at once on one checkout (roadmap question 3 of the audit: a `tmp_path`
   store would remove the shared folder).
+
+## PHASE 4 (6 Nov 2026): 7B versus 14B
+
+- `ollama pull qwen2.5:14b-instruct`: 9.0 GB, interrupted once at 17% by a session restart,
+  resumed, `success`.
+- Settings as the inc4 row (`AUDITOR_AI_LLM_BATCH_SIZE=10`, timeout 900 s, machine "CPU, 32 GB
+  RAM, no GPU"), one `auditor-ai-eval --client local --model <tag>` per tag under
+  `timeout 2400`, reports to `evals/results/local-<tag>-fixe.json` (gitignored). No code
+  change: the runner already takes `--model`.
+- 7B: `accuracy 89.9% (98/109)`, rare 100%, `undetected errors 0`, `abstained 1.8% (2/109)`,
+  `unproposed 0`, `latency per batch p50 110.56s / p95 236.92s, tool failures 0`, 1,522 s.
+- 14B: `exit=124 elapsed=2400s`, killed at the cap after 9 of 14 batches (p50 247 s, max 462 s;
+  69 of 70 accounts proposed, 1 abstained, 0 tool failures). Recorded as "14b: not run" in
+  `docs/eval-results.md`, with the partial latency as the reason.
