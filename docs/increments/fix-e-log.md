@@ -199,3 +199,29 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
   filter is active.
 - Green: `1277 passed` after one slip in the static test (it read one line of the markup; it
   now reads the `render` function); `poe check`: see the DONE line of Phase 1 below.
+
+## PHASE 2 (6 Nov 2026): the click-through as browser tests
+
+- Dependency: `uv add --dev playwright` (playwright 1.64.1, greenlet, pyee; dev group only,
+  `tests/unit/test_dependencies.py::test_playwright_is_a_dev_dependency_only`);
+  `uv run playwright install chromium` (chromium 1248). Marker `browser` registered;
+  `-m "not browser"` in the default `addopts`, so `poe check` and CI deselect the folder
+  (`1278 passed, 11 deselected`); README row for the command.
+- Harness: `tests/browser/conftest.py` (`cli_server`: `auditor-ai serve` on the synthetic
+  fixture, `--currency USD --no-browser`, no agent, through a `uvicorn.Server` runner stopped
+  with `should_exit`; `seeded_server`: `create_app` over a `ReviewSession` with 18 agent
+  proposals, stores under `data/private/` for client `browser-demo`, removed at teardown;
+  chromium headless, a fresh context per test with clipboard permissions).
+  `tests/browser/test_click_through.py`: the ten B4 items in order, one session.
+- First run: `6 failed, 5 passed`. Harness slips (not UI bugs): a toast read before the next
+  one replaced it (now `wait_toast` waits for the text and reports the toast it found), chip
+  text read through CSS `text-transform` (now `text_content`), the Windows clipboard's CR, a
+  wait for a hidden element to become visible, and a note typed in the millisecond window
+  between a line click and the panel's re-render (the tests now type the note first, as a
+  person does, and assert it survives).
+- UI bugs found, each its own `inc5(fix)` commit:
+  1. Item 6: Copy as TSV copied four columns (status included); three now (code, name, line).
+  2. Item 4: choosing a line after typing the note blanked the note (the option click and the
+     picker's arrow keys re-rendered the panel without keeping it; `openEdit` and the search
+     box already did). `rerenderEdit` keeps the note and the search text.
+- Final browser run: `11 passed in 13.45s` (item 1 runs on both servers).
