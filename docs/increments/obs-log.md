@@ -215,6 +215,20 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
 - `test_review_signs_off_saves_and_exports` and the `Agent:` line tests pass unchanged.
 - `poe check`: `1250 passed in 29.23s`, coverage 100%.
 
+### STEP 5 (6 Nov 2026): obs(step 5): the eval runner reuses RunMetrics
+- `evals/runner.py`: `Harness.backend` (the client name) goes to `AgentProposer`; `run_fixture`
+  no longer wraps the client in `Timed` (kept for `--smoke`): `FixtureRun.seconds` is the sum of
+  the batches' `latency_s` and `FixtureRun.batches` holds the records; `_report` builds one
+  `RunMetrics` over every fixture's batches for `EvalReport.p50_latency_s`, `p95_latency_s`,
+  `tool_failures`; `print_summary` gains `latency per batch   p50 X / p95 Y, tool failures F`.
+  The columns of `docs/eval-results.md` are unchanged.
+- Red: `2 failed, 58 deselected in 3.58s`. Green: `2 passed` in `tests/unit/test_evals.py`: the
+  oracle report has `tool_failures == 0`, p50 <= p95, one batch record per request, `seconds`
+  equal to the batches' latency, every record `ok` with backend `oracle`, the JSON and the summary
+  line; a timing-out client gives `tool_failures == requests`, every account unproposed, every
+  record `timeout` with `retries == 0`. The existing report, cost and summary tests pass unchanged.
+- `poe check`: `1252 passed in 30.12s`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three

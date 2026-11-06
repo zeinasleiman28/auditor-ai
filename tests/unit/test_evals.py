@@ -890,3 +890,41 @@ def test_prior_year_row_is_reproducible(tmp_path: Path) -> None:
     assert a["fixtures"][0]["requests"] == 0
     assert a["prompt_version"] == "none"
     assert "Eval: prior-year (prior-year)" in out
+
+
+# --- Observability: the report reuses the agent's RunMetrics (no second measurement) -----------
+
+
+def test_the_report_takes_latency_and_tool_failures_from_the_batch_records() -> None:
+    report = run_evals(oracle_per_fixture, "oracle", "oracle", Settings(_env_file=None))
+    assert report.tool_failures == 0
+    assert report.p50_latency_s is not None
+    assert report.p95_latency_s is not None
+    assert 0 <= report.p50_latency_s <= report.p95_latency_s
+    for fixture in report.fixtures:
+        assert len(fixture.batches) == fixture.requests
+        assert fixture.seconds == sum(b.latency_s for b in fixture.batches)
+        assert all(b.outcome == "ok" and b.backend == "oracle" for b in fixture.batches)
+    data = report.to_dict()
+    assert data["tool_failures"] == 0
+    assert data["fixtures"][0]["batches"][0]["outcome"] == "ok"
+    json.dumps(data)
+    out = io.StringIO()
+    print_summary(report, out)
+    assert "  latency per batch   p50 " in out.getvalue()
+    assert ", tool failures 0" in out.getvalue()
+
+
+def test_a_timing_out_client_is_counted_as_tool_failures_and_unproposed() -> None:
+    class TimesOut:
+        def complete(self, request: LLMRequest) -> LLMReply:
+            raise LLMError(LLMErrorKind.TIMEOUT)
+
+    report = run_evals(same_client(TimesOut()), "fake", "slow", Settings(_env_file=None))
+    requests = sum(f.requests for f in report.fixtures)
+    assert requests > 0
+    assert report.tool_failures == requests
+    assert report.totals.unproposed == report.totals.accounts
+    records = [b for f in report.fixtures for b in f.batches]
+    assert all(b.outcome == "timeout" and b.retries == 0 for b in records)
+    assert all(f.failures == ("timeout",) * f.requests for f in report.fixtures)
