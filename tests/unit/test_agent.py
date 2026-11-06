@@ -1,7 +1,7 @@
 """Unit tests for the LLM mapping agent, driven by a fake client."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -21,6 +21,7 @@ from auditor_ai.domain import (
 from auditor_ai.domain.text import Rationale
 from auditor_ai.mapping import (
     FIRST_SIGHT_FLAG,
+    PROMPT_VERSION,
     AgentAbstention,
     AgentFailure,
     AgentProposer,
@@ -606,3 +607,77 @@ def test_an_unexpected_key_is_not_echoed_in_the_failure_detail() -> None:
     assert failure.kind is LLMErrorKind.SCHEMA
     assert failure.detail == "field error(s): mapping (extra_forbidden)"
     assert "approve" not in failure.detail
+
+
+# --- Observability: one BatchMetrics per batch ------------------------------------------------
+
+
+def test_an_ok_batch_is_measured_with_its_tokens_one_span_and_the_runs_trace() -> None:
+    client = FakeClient()
+    trial_balance = tb(*(row(str(n), debit="1") for n in range(1, 6)))
+    result = proposer(client, batch_size=2).propose_accounts(
+        trial_balance, [str(n) for n in range(1, 6)]
+    )
+    assert len(result.metrics) == 3
+    assert len(result.trace_id) == 32
+    assert {m.trace_id for m in result.metrics} == {result.trace_id}
+    assert len({m.span_id for m in result.metrics}) == 3
+    assert [m.batch_index for m in result.metrics] == [0, 1, 2]
+    first = result.metrics[0]
+    assert first.outcome == "ok"
+    assert (first.accounts, first.proposed, first.abstained) == (2, 2, 0)
+    assert (first.tokens_in, first.tokens_out) == (USAGE.input_tokens, USAGE.output_tokens)
+    assert first.tokens_cache_read == USAGE.cache_read_tokens
+    assert first.latency_s >= 0
+    assert (first.retries, first.model, first.prompt_version) == (0, "fake", PROMPT_VERSION)
+    assert sum(m.tokens_in or 0 for m in result.metrics) == result.usage.input_tokens
+
+
+def test_a_timeout_batch_is_measured_as_a_tool_failure_with_the_worst_case_charge() -> None:
+    client = FakeClient([LLMError(LLMErrorKind.TIMEOUT)])
+    result = proposer(client).propose_accounts(ONE, ["512"])
+    assert len(client.requests) == 1  # exactly one request, no retry
+    (m,) = result.metrics
+    assert m.outcome == "timeout"
+    assert m.retries == 0
+    assert (m.accounts, m.proposed, m.abstained) == (1, 0, 0)
+    assert m.tokens_in == result.usage.input_tokens  # the worst-case charge, as the usage
+    assert m.tokens_out == result.usage.output_tokens
+    assert m.model == ""  # the fake client has no model attribute
+
+
+def test_a_truncated_batch_keeps_the_usage_the_error_carried() -> None:
+    carried = LLMUsage(input_tokens=55, output_tokens=8000)
+    client = FakeClient([LLMError(LLMErrorKind.TRUNCATED, "cut", usage=carried)])
+    result = proposer(client).propose_accounts(ONE, ["512"])
+    (m,) = result.metrics
+    assert m.outcome == "truncated"
+    assert (m.tokens_in, m.tokens_out) == (55, 8000)
+
+
+def test_a_disabled_batch_has_no_tokens_and_an_unreadable_answer_is_schema_rejected() -> None:
+    client = FakeClient([LLMError(LLMErrorKind.DISABLED), "not json", '{"mappings": []}'])
+    trial_balance = tb(row("1", debit="1"), row("2", debit="1"), row("3", debit="1"))
+    result = proposer(client, batch_size=1).propose_accounts(trial_balance, ["1", "2", "3"])
+    assert [m.outcome for m in result.metrics] == ["disabled", "invalid_json", "schema_rejected"]
+    assert (result.metrics[0].tokens_in, result.metrics[0].tokens_out) == (None, None)
+    assert result.metrics[1].tokens_in == USAGE.input_tokens  # the reply's usage is kept
+    assert result.metrics[2].model == "fake"
+
+
+def test_create_records_the_backend_from_the_settings() -> None:
+    settings = Settings(_env_file=None, llm_backend="local")
+    p = AgentProposer.create(FakeClient(), IFRS, RULES, settings)
+    assert p.backend == "local"
+    (m,) = p.propose_accounts(ONE, ["512"]).metrics
+    assert m.backend == "local"
+
+
+def test_metrics_never_carry_an_account() -> None:
+    client = FakeClient()
+    trial_balance = tb(row("512", debit="12345.67", name="Bank of Beirut current account"))
+    result = proposer(client).propose_accounts(trial_balance, ["512"])
+    text = json.dumps([asdict(m) for m in result.metrics])
+    assert "512" not in text
+    assert "12345" not in text
+    assert "Beirut" not in text

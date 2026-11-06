@@ -145,6 +145,38 @@ performed); per-account timing; logging from `web/`; a metrics file under `evals
 
 Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
 
+### STEP 1 (6 Nov 2026): obs(step 1): run metrics (BatchMetrics, RunMetrics) and the price table in observability
+- `src/auditor_ai/observability/metrics.py` (`Outcome`, `outcome_of`, `BatchMetrics`,
+  `percentile`, `RunMetrics` with `summary`, `summary_line`, `to_dict`), `pricing.py` (the
+  `Price` table and `cost_usd`, moved from `evals/clients.py`, which re-exports them; the price
+  reader is a `Protocol`, so `observability/` imports nothing from `mapping/`, ASSUMPTION-8),
+  `__init__.py` (the placeholder docstring replaced). Cache tokens on the batch record
+  (ASSUMPTION-7).
+- Red (module absent): `1 error in 0.30s`. Green: `12 passed in 0.44s` in
+  `tests/unit/test_observability_metrics.py` (nearest-rank p50/p95 for 1, 2 and 7 batches; no
+  batches gives `None` and `n/a`; `tool_failures` and `unproposed`; every `LLMErrorKind` has an
+  outcome; cost `Decimal(0)` and `"0"` for local, `"6.10"` for the opus table row, `None` for an
+  unknown model; `to_dict` keys exactly `RUN_FIELDS` plus ids, batches, `started_at`; the
+  summary line verbatim; no field can hold an account).
+  `tests/unit/test_evals.py` and `test_synthetic_isolation.py` pass unchanged with the move.
+- `poe check`: `1232 passed`, coverage 100%. (This entry was committed with STEP 2.)
+
+### STEP 2 (6 Nov 2026): obs(step 2): the agent records one BatchMetrics per batch
+- `mapping/agent.py`: `AgentResult.metrics` and `.trace_id`; `AgentProposer.backend` (filled by
+  `create` from `Settings.llm_backend`); `propose_accounts` times each `client.complete`,
+  records `ok` or `outcome_of(kind)`, the tokens charged (reported, or the worst case; `None`
+  for `DISABLED`), the model from the reply or the client's `model` attribute, `retries=0`,
+  `PROMPT_VERSION`, one span id per batch under one trace id (`_measure`).
+- Red: `6 failed, 52 deselected in 0.50s` (no `metrics` attribute). Green: `6 passed` in
+  `tests/unit/test_agent.py`: an ok batch (counts, tokens equal the fake usage, one trace, one
+  span per batch, batch indexes, sums match `result.usage`); a `TIMEOUT` batch (outcome, retries
+  0, exactly one request, worst-case tokens, model `""`); a `TRUNCATED` batch keeps the usage the
+  error carried; `DISABLED` has `None` tokens and a non-JSON answer is `invalid_json`, an empty
+  mapping list `schema_rejected`; `create` records the backend; `test_metrics_never_carry_an_account`.
+- `tests/unit/test_agent.py::test_amounts_never_reach_the_model` **unchanged** (`git diff` on the
+  file touches no existing test): `1 passed in 0.13s`.
+- `poe check`: `1238 passed`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three

@@ -34,14 +34,20 @@ Every request that left the process is charged to ``AgentResult.usage``: the
 usage the provider reported, recorded before the answer is parsed or judged, or
 the worst case (the output limit plus a generous input estimate) when nothing
 came back. Only ``DISABLED``, which never leaves the process, is charged nothing.
+
+Every request is also measured: one ``BatchMetrics`` per batch (latency, the tokens
+charged, how it ended, the backend, model and prompt version) under one trace id per
+run, on ``AgentResult.metrics``. Counts and ids only; no account reaches them.
 """
 
 import json
 import re
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -66,6 +72,7 @@ from auditor_ai.mapping.llm import (
 from auditor_ai.mapping.prompts import PromptSpec, default_prompt
 from auditor_ai.mapping.rules import ChartRules
 from auditor_ai.mapping.saved import balance_side
+from auditor_ai.observability.metrics import BatchMetrics, Outcome, outcome_of
 from auditor_ai.taxonomy import Taxonomy
 
 FIRST_SIGHT_FLAG = "first sight: no saved mapping for this account"
@@ -294,6 +301,10 @@ class AgentResult:
     abstained: tuple[AgentAbstention, ...] = ()
     """Accounts with no decision because the model abstained. They stay unmapped, so
     gate ``mapping_coverage`` blocks release until the accountant maps them."""
+    metrics: tuple[BatchMetrics, ...] = ()
+    """One record per request, in order; what the run's summary line and metrics file hold."""
+    trace_id: str = ""
+    """The run's id (uuid4 hex), shared by every record in ``metrics``."""
 
     @property
     def unproposed(self) -> int:
@@ -316,6 +327,8 @@ class AgentProposer:
     """The output limit the client sends; what a request that returned nothing is charged."""
     prompt: PromptSpec | None = None
     """The prompt content; ``None`` reads the default file on each call to ``propose_accounts``."""
+    backend: str = ""
+    """``Settings.llm_backend`` (or the eval's client name), recorded on every metrics record."""
 
     @classmethod
     def create(
@@ -328,7 +341,15 @@ class AgentProposer:
         """Read the prompt file once, from ``settings``, so a bad file fails here."""
         s = settings or get_settings()
         prompt = default_prompt(taxonomy, s)
-        return cls(client, taxonomy, rules, s.llm_batch_size, s.llm_max_output_tokens, prompt)
+        return cls(
+            client,
+            taxonomy,
+            rules,
+            s.llm_batch_size,
+            s.llm_max_output_tokens,
+            prompt,
+            backend=s.llm_backend,
+        )
 
     def propose(self, tb: TrialBalance) -> Sequence[MappingDecision]:
         """Proposals for every account of the TB (the ``MappingProposer`` contract)."""
@@ -345,9 +366,11 @@ class AgentProposer:
         decisions: list[MappingDecision] = []
         abstained: list[AgentAbstention] = []
         failures: list[AgentFailure] = []
+        metrics: list[BatchMetrics] = []
         usage = LLMUsage()
         requests = 0
-        for start in range(0, len(accounts), self.batch_size):
+        trace_id = uuid4().hex
+        for index, start in enumerate(range(0, len(accounts), self.batch_size)):
             batch = accounts[start : start + self.batch_size]
             request = LLMRequest(
                 system=system,
@@ -355,21 +378,103 @@ class AgentProposer:
                 schema=response_schema([a["code"] for a in batch], leaf_ids),
             )
             requests += 1
+            started = time.perf_counter()
             try:
                 reply = self.client.complete(request)
             except LLMError as exc:
+                latency = time.perf_counter() - started
                 failures.append(AgentFailure(kind=exc.kind, accounts=len(batch), detail=exc.detail))
-                usage += self._charge(exc, request)
+                charged = self._charge(exc, request)
+                usage += charged
+                left_process = exc.kind is not LLMErrorKind.DISABLED
+                metrics.append(
+                    self._measure(
+                        trace_id=trace_id,
+                        index=index,
+                        accounts=len(batch),
+                        latency=latency,
+                        outcome=outcome_of(exc.kind.value),
+                        charged=charged if left_process else None,
+                        model=getattr(self.client, "model", ""),
+                    )
+                )
                 continue
+            latency = time.perf_counter() - started
             usage += reply.usage  # recorded before the answer is read, once per reply
             try:
                 proposed, declined = self._parse(reply.text, batch)
             except LLMError as exc:
                 failures.append(AgentFailure(kind=exc.kind, accounts=len(batch), detail=exc.detail))
+                metrics.append(
+                    self._measure(
+                        trace_id=trace_id,
+                        index=index,
+                        accounts=len(batch),
+                        latency=latency,
+                        outcome=outcome_of(exc.kind.value),
+                        charged=reply.usage,
+                        model=reply.model,
+                    )
+                )
                 continue
             decisions += proposed
             abstained += declined
-        return AgentResult(tuple(decisions), tuple(failures), usage, requests, tuple(abstained))
+            metrics.append(
+                self._measure(
+                    trace_id=trace_id,
+                    index=index,
+                    accounts=len(batch),
+                    latency=latency,
+                    outcome="ok",
+                    charged=reply.usage,
+                    model=reply.model,
+                    proposed=len(proposed),
+                    abstained=len(declined),
+                )
+            )
+        return AgentResult(
+            tuple(decisions),
+            tuple(failures),
+            usage,
+            requests,
+            tuple(abstained),
+            tuple(metrics),
+            trace_id,
+        )
+
+    def _measure(  # noqa: PLR0913 (one record, every field named)
+        self,
+        *,
+        trace_id: str,
+        index: int,
+        accounts: int,
+        latency: float,
+        outcome: Outcome,
+        charged: LLMUsage | None,
+        model: str,
+        proposed: int = 0,
+        abstained: int = 0,
+    ) -> BatchMetrics:
+        """One batch's record: the tokens are what the batch was charged (reported or the worst
+        case); None when the request never left the process. Nothing about the accounts."""
+        return BatchMetrics(
+            trace_id=trace_id,
+            span_id=uuid4().hex,
+            batch_index=index,
+            accounts=accounts,
+            proposed=proposed,
+            abstained=abstained,
+            latency_s=latency,
+            tokens_in=None if charged is None else charged.input_tokens,
+            tokens_out=None if charged is None else charged.output_tokens,
+            outcome=outcome,
+            retries=0,
+            backend=self.backend,
+            model=str(model),
+            prompt_version=PROMPT_VERSION,
+            tokens_cache_read=None if charged is None else charged.cache_read_tokens,
+            tokens_cache_write=None if charged is None else charged.cache_write_tokens,
+        )
 
     def _charge(self, exc: LLMError, request: LLMRequest) -> LLMUsage:
         """What a failed request cost: as reported, else the worst case, else nothing."""
