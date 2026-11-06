@@ -225,3 +225,15 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
      picker's arrow keys re-rendered the panel without keeping it; `openEdit` and the search
      box already did). `rerenderEdit` keeps the note and the search text.
 - Final browser run: `11 passed in 13.45s` (item 1 runs on both servers).
+
+## PHASE 3 (6 Nov 2026): Audit B on the branch
+
+Fresh-context, read-only subagent with the Step B5 prompt against `fix/codex-audit` vs `main`;
+output `docs/increments/inc5-audit.md` (177 lines). Verdict **PASS, no FAIL item**: every
+`/api` route behind the one guard (the route list is pinned by a test), the lock held by the
+four mutating routes, no number amounts, no float in the money path, no logging in `web/`,
+`access_log=False` asserted, mutation 8 (origin check removed) failed exactly the 11 origin
+cases and was reverted, `test_review_signs_off_saves_and_exports` and
+`test_amounts_never_reach_the_model` byte-identical to `main`, browser suite `11 passed`.
+No H or M fix, so no `fix(audit-b)` commit; the five L items are on the roadmap (section 11).
+Its three questions for Zeina are at the end of the audit file.
