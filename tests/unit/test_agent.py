@@ -677,10 +677,15 @@ def test_metrics_never_carry_an_account() -> None:
     client = FakeClient()
     trial_balance = tb(row("512", debit="12345.67", name="Bank of Beirut current account"))
     result = proposer(client).propose_accounts(trial_balance, ["512"])
-    text = json.dumps([asdict(m) for m in result.metrics])
-    assert "512" not in text
-    assert "12345" not in text
-    assert "Beirut" not in text
+    (m,) = result.metrics
+    record = asdict(m)
+    # The ids are random hex and may contain any digits; every other text field is checked.
+    assert all(c in "0123456789abcdef" for c in m.trace_id + m.span_id)
+    texts = {k: v for k, v in record.items() if isinstance(v, str) and not k.endswith("_id")}
+    assert set(texts) == {"outcome", "backend", "model", "prompt_version"}
+    for needle in ("512", "12345", "Beirut", "Bank"):
+        assert not any(needle in v for v in texts.values()), needle
+    assert json.dumps(record)  # serialisable; nothing else in the record is text
 
 
 def test_each_batch_is_logged_as_json_without_account_data(
@@ -699,5 +704,9 @@ def test_each_batch_is_logged_as_json_without_account_data(
     records = [json.loads(line) for line in err.splitlines()]
     assert [(r["event"], r["outcome"]) for r in records] == [("batch", "timeout"), ("batch", "ok")]
     assert all(len(r["trace_id"]) == 32 and len(r["span_id"]) == 32 for r in records)
-    for value in ("512", "12345", "Beirut", "Bank"):
-        assert value not in err
+    for r in records:
+        texts = {k: v for k, v in r.items() if isinstance(v, str) and not k.endswith("_id")}
+        header = {"ts", "level", "event"}
+        assert set(texts) == header | {"outcome", "backend", "model", "prompt_version"}
+        for value in ("512", "12345", "Beirut", "Bank"):
+            assert not any(value in v for v in texts.values()), value

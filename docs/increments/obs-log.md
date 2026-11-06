@@ -229,6 +229,23 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   record `timeout` with `retries == 0`. The existing report, cost and summary tests pass unchanged.
 - `poe check`: `1252 passed in 30.12s`, coverage 100%.
 
+### STEP 6 (6 Nov 2026): obs(step 6): GET /api/metrics
+- `web/app.py`: `AppState.metrics: RunMetrics | None`; `GET /api/metrics` returns
+  `RunMetrics.to_dict()` or 404 `the agent did not run in this session`. Behind the same `guard`
+  as every `/api` route; added to `ROUTES`, so `test_every_api_route_needs_the_token` and
+  `test_every_api_route_refuses_a_foreign_origin` cover it and
+  `test_the_route_list_covers_every_api_route` proves the list is still complete. `cli.py`:
+  `_serve_rest` hands the run's metrics to the state. The page is not changed.
+- Red: `4 failed, 2 passed, 83 deselected in 4.03s` (the route list, the two guard tests for the
+  new route, the two new tests). Green: `6 passed`:
+  `test_web_app.py::test_metrics_route_serves_the_run_as_text_amounts_and_404_without_a_run`
+  (404 and its detail without a run; with a run the body's `cost` is the string `"0"`, no leaf is
+  `debit`/`credit`/`amount`, the only floats are the three latency keys, none of the fixture's
+  codes is quoted, `Cache-Control: no-store`), the token and origin tests for `/api/metrics`,
+  and `test_cli.py::test_serve_hands_the_run_metrics_to_the_app` (19 accounts with `--agent`,
+  `None` without). `test_the_app_module_never_logs` passes unchanged.
+- `poe check`: `1256 passed in 30.86s`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three
@@ -258,6 +275,13 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   `--metrics-out` and no agent run, stderr says the file was not written.
 
 ## FINDINGS
+
+- FINDING-1 (6 Nov, step 6): `test_metrics_never_carry_an_account` and
+  `test_each_batch_is_logged_as_json_without_account_data` asserted that `"512"` was absent from
+  the whole JSON text, and a random hex trace id contained `512` once in the full run (flaky).
+  Both now check the text fields by name (`outcome`, `backend`, `model`, `prompt_version`, and
+  the log header) and that the ids are hex; the CLI test already used quoted codes for the file
+  and word boundaries for stderr.
 
 ## QUESTIONS FOR ZEINA
 

@@ -2,7 +2,7 @@
 sign-off, and the rule that no amount is ever a JSON number."""
 
 import secrets
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ from auditor_ai.domain import (
 )
 from auditor_ai.ingest import IngestNote
 from auditor_ai.mapping import FIRST_SIGHT_FLAG, ChartRules, MappingStore
+from auditor_ai.observability import BatchMetrics, RunMetrics
 from auditor_ai.review import ReleaseStore, ReviewSession
 from auditor_ai.statements import PriorYear, build_statements, triage_all
 from auditor_ai.taxonomy import Taxonomy
@@ -70,6 +71,25 @@ def make_session(
     )
 
 
+RECORD = BatchMetrics(
+    trace_id="t" * 32,
+    span_id="s" * 32,
+    batch_index=0,
+    accounts=19,
+    proposed=18,
+    abstained=1,
+    latency_s=0.25,
+    tokens_in=700,
+    tokens_out=120,
+    outcome="ok",
+    retries=0,
+    backend="local",
+    model="qwen2.5:7b-instruct",
+    prompt_version="3",
+)
+"""One agent batch, as the state's metrics: the metrics route answers 200 with the token."""
+
+
 def make_state(
     session: ReviewSession, ifrs: Taxonomy, tmp_path: Path, export: Path | None = None
 ) -> AppState:
@@ -85,6 +105,7 @@ def make_state(
         notes=(IngestNote(row=23, message="totals row skipped"),),
         export_path=export,
         propose_summary="No saved mappings for client 'sample_sal'.",
+        metrics=RunMetrics("t" * 32, datetime(2026, 11, 6, 9, 0, tzinfo=UTC), (RECORD,)),
     )
 
 
@@ -112,6 +133,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/release/acknowledge", {"line_id": "pl.revenue"}),
     ("POST", "/api/sign-off", {"reviewer": "Zeina", "confirm": True}),
     ("GET", "/api/events", None),
+    ("GET", "/api/metrics", None),
 ]
 
 
@@ -478,3 +500,28 @@ def test_the_page_and_its_assets_need_no_token_and_nothing_else_is_served(state:
         assert bare.get(f"/static/{name}").status_code == 404, name
     assert bare.get("/docs").status_code == 404
     assert bare.get("/openapi.json").status_code == 404
+
+
+def test_metrics_route_serves_the_run_as_text_amounts_and_404_without_a_run(
+    state: AppState, sample_truth: dict[str, str]
+) -> None:
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    with_run = state.metrics
+    state.metrics = None
+    assert client.get("/api/metrics").status_code == 404
+    assert client.get("/api/metrics").json()["detail"] == "the agent did not run in this session"
+    state.metrics = with_run
+    reply = client.get("/api/metrics")
+    assert reply.status_code == 200
+    body = reply.json()
+    assert body["trace_id"] == "t" * 32
+    assert body["cost"] == "0"
+    assert isinstance(body["cost"], str)
+    for path, value in _walk(body):
+        leaf = path.rsplit(".", 1)[-1]
+        assert leaf not in ("debit", "credit", "amount")
+        if isinstance(value, float):
+            assert leaf in ("latency_s", "p50_latency_s", "p95_latency_s"), path
+    text = reply.text
+    assert not any(f'"{code}"' in text for code in sample_truth)
+    assert reply.headers["Cache-Control"] == "no-store"

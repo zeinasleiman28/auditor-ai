@@ -19,13 +19,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from auditor_ai.ingest import IngestNote
 from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
+from auditor_ai.observability.metrics import RunMetrics
 from auditor_ai.review import (
     ReleaseStore,
     ReviewAction,
@@ -76,6 +77,8 @@ class AppState:
     signed: SignOffResult | None = None
     move_details: dict[str, str] = field(default_factory=dict)
     """Year-over-year moves seen so far, by line id, so acknowledged ones keep their text."""
+    metrics: RunMetrics | None = None
+    """The agent run that proposed this session's mappings; None when the agent did not run."""
 
 
 # --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
@@ -442,6 +445,14 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
     @api.get("/events")
     def events() -> tuple[EventOut, ...]:
         return tuple(EventOut.model_validate(e) for e in state.events.all())
+
+    @api.get("/metrics")
+    def metrics() -> dict[str, Any]:
+        """The agent run's metrics (``RunMetrics.to_dict``): counts, seconds, tokens, cost as
+        text, ids. For the demo and for curl; the page does not read it (week plan B7)."""
+        if state.metrics is None:
+            raise HTTPException(404, "the agent did not run in this session")
+        return state.metrics.to_dict()
 
     app.include_router(api)
     return app

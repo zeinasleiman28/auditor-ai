@@ -513,7 +513,14 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
     )
     try:
         return _serve_rest(
-            args, result, ctx, out, runner=runner, session=session, summary=summary.getvalue()
+            args,
+            result,
+            ctx,
+            out,
+            runner=runner,
+            session=session,
+            summary=summary.getvalue(),
+            metrics=proposed.metrics,
         )
     finally:
         _report_metrics(args, proposed.metrics, err)
@@ -528,6 +535,7 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
     runner: Callable[..., Any] | None,
     session: ReviewSession,
     summary: str,
+    metrics: RunMetrics | None,
 ) -> int:
     state = AppState(
         session=session,
@@ -541,6 +549,7 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
         notes=tuple(result.notes),
         export_path=args.export,
         propose_summary=summary.strip(),
+        metrics=metrics,
     )
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     url = server.start_url(config, state.token)

@@ -1018,3 +1018,16 @@ def test_the_run_summary_is_logged_as_json_at_info(
     assert (summary["total_accounts"], summary["tool_failures"], summary["cost"]) == (19, 0, None)
     assert summary["trace_id"] == logged[0]["trace_id"] == summary_lines(err)[0].rsplit(" ", 1)[1]
     assert set(summary) <= ALLOWED_KEYS
+
+
+def test_serve_hands_the_run_metrics_to_the_app(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_backend(monkeypatch, GuessingAdapter())
+    states: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda state: states.append(state) or object())
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
+    assert states[0].metrics is not None
+    assert states[0].metrics.total_accounts == 19
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
+    assert states[1].metrics is None
