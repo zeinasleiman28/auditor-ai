@@ -23,12 +23,19 @@ Four commands:
   statements and the sign-off record for next period, and exports the signed
   workbook when ``--export`` is given.
 
-Nothing is logged. Exit codes: 0 ready or signed, 1 blocked by the gates or
-not signed, 2 the file could not be read, 3 a usage or configuration problem.
+When the agent ran, every command ends with one summary line on stderr (accounts,
+proposals, abstentions, unproposed, p50/p95 latency, tokens, tool failures, cost, trace id)
+and writes the run's metrics as JSON to ``--metrics-out`` when asked; the same numbers go to
+the ``auditor_ai`` JSON log at INFO. Nothing about an account is ever logged or written to the
+metrics file (``docs/observability.md``); stderr otherwise carries only error messages, and an
+ingest error names the offending row as it always has. Exit codes: 0 ready or signed, 1
+blocked by the gates or not signed, 2 the file could not be read, 3 a usage or configuration
+problem.
 """
 
 import argparse
 import io
+import json
 import secrets
 import sys
 import webbrowser
@@ -73,6 +80,7 @@ from auditor_ai.mapping import (
 )
 from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
+from auditor_ai.observability import RunMetrics, get_logger
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
@@ -137,6 +145,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub.add_argument(
             "--export", type=Path, metavar="OUT.xlsx", help="write the statements when ready"
+        )
+        sub.add_argument(
+            "--metrics-out", type=Path, metavar="PATH", help="write the agent run's metrics as JSON"
         )
 
     run = commands.add_parser("run", help="ingest, map, triage, gate, and report (no sign-off)")
@@ -267,13 +278,15 @@ def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[
 
 def _agent_decisions(
     tb: TrialBalance, codes: Sequence[str], ctx: RunContext, out: TextIO
-) -> tuple[list[MappingDecision], dict[str, str]]:
-    """The agent's proposals, and its reason for each account it abstained on."""
+) -> tuple[list[MappingDecision], dict[str, str], RunMetrics]:
+    """The agent's proposals, its reason for each account it abstained on, and the run's metrics."""
     try:
         client = make_llm_client()
     except LLMError as exc:
         raise UsageError(f"the agent cannot run: {exc}") from exc
+    started = datetime.now(UTC)
     result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(tb, codes)
+    metrics = RunMetrics(result.trace_id, started, result.metrics)
     estimated = result.usage.estimated_requests
     charged = f" ({estimated} request(s) charged at the worst case)" if estimated else ""
     print(
@@ -290,12 +303,22 @@ def _agent_decisions(
             f"{detail}",
             file=out,
         )
-    return list(result.decisions), {a.code: a.reason for a in result.abstained}
+    return list(result.decisions), {a.code: a.reason for a in result.abstained}, metrics
+
+
+@dataclass(frozen=True)
+class Proposed:
+    """What ``_propose`` gives back: the triaged decisions, the agent's abstention reasons,
+    and the agent run's metrics (None when the agent did not run)."""
+
+    decisions: list[MappingDecision]
+    abstained: dict[str, str]
+    metrics: RunMetrics | None
 
 
 def _propose(
     args: argparse.Namespace, tb: TrialBalance, approver: str | None, ctx: RunContext, out: TextIO
-) -> tuple[list[MappingDecision], dict[str, str]]:
+) -> Proposed:
     """Saved mappings, then the hand-written file, then the agent; triaged.
 
     Also returns the agent's reason for each account it abstained on, so the review
@@ -322,10 +345,32 @@ def _propose(
         decisions = [d for d in decisions if d.account.code not in covered] + hand
     remaining = unproposed_codes(tb, decisions)
     abstained: dict[str, str] = {}
+    metrics: RunMetrics | None = None
     if args.agent and remaining:
-        proposed, abstained = _agent_decisions(tb, remaining, ctx, out)
+        proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
         decisions += proposed
-    return triage_all(tb, decisions, ctx.rules), abstained
+    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics)
+
+
+def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: TextIO) -> None:
+    """The one summary line, the ``run_summary`` log record and the metrics file.
+
+    Only when the agent ran: without it there is nothing to measure (ASSUMPTION-6). The
+    line and the file hold counts, seconds, tokens, cost and ids, never an account.
+    """
+    if metrics is None:
+        if args.metrics_out is not None:
+            print(
+                f"metrics: the agent did not run; nothing written to {args.metrics_out}", file=err
+            )
+        return
+    print(metrics.summary_line(), file=err)
+    get_logger().info("run_summary", extra={"trace_id": metrics.trace_id, **metrics.summary()})
+    if args.metrics_out is not None:
+        try:
+            args.metrics_out.write_text(json.dumps(metrics.to_dict(), indent=2), encoding="utf-8")
+        except OSError as exc:  # the run itself succeeded; say so and keep its exit code
+            print(f"metrics: could not write {args.metrics_out}: {exc.strerror}", file=err)
 
 
 def _prior_year(
@@ -345,9 +390,25 @@ def _prior_year(
     return PriorYear(release.statements)
 
 
-def _run(args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: TextIO) -> int:
+def _run(
+    args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: TextIO, err: TextIO
+) -> int:
     tb = result.trial_balance
-    decisions, _ = _propose(args, tb, args.approved_by, ctx, out)
+    proposed = _propose(args, tb, args.approved_by, ctx, out)
+    try:
+        return _run_rest(args, result, ctx, out, proposed.decisions)
+    finally:
+        _report_metrics(args, proposed.metrics, err)
+
+
+def _run_rest(
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+    decisions: list[MappingDecision],
+) -> int:
+    tb = result.trial_balance
     _report_mappings(decisions, tb, out)
     released = try_release(tb, decisions, ctx.taxonomy, _prior_year(args, tb, ctx, out))
     _report_release(released, out)
@@ -361,24 +422,41 @@ def _run(args: argparse.Namespace, result: IngestResult, ctx: RunContext, out: T
     return EXIT_READY
 
 
-def _review(
+def _review(  # noqa: PLR0913 (the four original inputs plus stderr and the reader)
     args: argparse.Namespace,
     result: IngestResult,
     ctx: RunContext,
     out: TextIO,
+    *,
+    err: TextIO,
     read: Callable[[str], str],
 ) -> int:
     tb = result.trial_balance
-    decisions, abstained = _propose(args, tb, args.reviewer, ctx, out)
+    proposed = _propose(args, tb, args.reviewer, ctx, out)
     session = ReviewSession(
         tb=tb,
-        decisions=decisions,
+        decisions=proposed.decisions,
         taxonomy=ctx.taxonomy,
         reviewer=args.reviewer,
         client_id=args.client,
         prior=_prior_year(args, tb, ctx, out),
-        abstained=abstained,
+        abstained=proposed.abstained,
     )
+    try:
+        return _review_rest(args, result, ctx, out, read=read, session=session)
+    finally:
+        _report_metrics(args, proposed.metrics, err)
+
+
+def _review_rest(  # noqa: PLR0913 (the review inputs plus the session)
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+    *,
+    read: Callable[[str], str],
+    session: ReviewSession,
+) -> int:
     screen = TerminalReview(session, read, out)
     if not screen.review_mappings():
         print("Review stopped; nothing was saved.", file=out)
@@ -409,11 +487,13 @@ def _review(
     return EXIT_READY
 
 
-def _serve(
+def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runner)
     args: argparse.Namespace,
     result: IngestResult,
     ctx: RunContext,
     out: TextIO,
+    *,
+    err: TextIO,
     runner: Callable[..., Any] | None,
 ) -> int:
     """The pipeline up to the session, then the browser review queue on loopback."""
@@ -424,18 +504,44 @@ def _serve(
         )
     tb = result.trial_balance
     summary = io.StringIO()
-    decisions, abstained = _propose(args, tb, args.reviewer, ctx, summary)
+    proposed = _propose(args, tb, args.reviewer, ctx, summary)
     prior = _prior_year(args, tb, ctx, summary)
     out.write(summary.getvalue())
     session = ReviewSession(
         tb=tb,
-        decisions=decisions,
+        decisions=proposed.decisions,
         taxonomy=ctx.taxonomy,
         reviewer=args.reviewer,
         client_id=args.client,
         prior=prior,
-        abstained=abstained,
+        abstained=proposed.abstained,
     )
+    try:
+        return _serve_rest(
+            args,
+            result,
+            ctx,
+            out,
+            runner=runner,
+            session=session,
+            summary=summary.getvalue(),
+            metrics=proposed.metrics,
+        )
+    finally:
+        _report_metrics(args, proposed.metrics, err)
+
+
+def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its summary)
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+    *,
+    runner: Callable[..., Any] | None,
+    session: ReviewSession,
+    summary: str,
+    metrics: RunMetrics | None,
+) -> int:
     state = AppState(
         session=session,
         rules=ctx.rules,
@@ -447,7 +553,8 @@ def _serve(
         file_name=args.file.name,
         notes=tuple(result.notes),
         export_path=args.export,
-        propose_summary=summary.getvalue().strip(),
+        propose_summary=summary.strip(),
+        metrics=metrics,
     )
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     url = server.start_url(config, state.token)
@@ -494,10 +601,10 @@ def main(
         return EXIT_READY
     try:
         if args.command == "review":
-            return _review(args, result, _context(), out, read)
+            return _review(args, result, _context(), out, err=err, read=read)
         if args.command == "serve":
-            return _serve(args, result, _context(), out, runner)
-        return _run(args, result, _context(), out)
+            return _serve(args, result, _context(), out, err=err, runner=runner)
+        return _run(args, result, _context(), out, err)
     except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
         print(f"error: {exc}", file=err)
         return EXIT_USAGE

@@ -115,8 +115,13 @@ Run `uv run poe check` before declaring any change done.
   shared by the terminal and the browser; the only path that writes a release.
 - `src/auditor_ai/cli.py`: the `auditor-ai` command (`ingest`, `run`, `review`, `serve`). Only
   `review` signs off and saves; `run` reports and exports a DRAFT.
-- `src/auditor_ai/observability/`: docstring stub
-  describing each module's responsibility. Do not add fake implementations.
+- `src/auditor_ai/observability/`: stdlib only (ADR 0008). `metrics.py` (`BatchMetrics` per
+  model request, `RunMetrics` per agent run: p50/p95 latency, tokens, tool failures, cost in
+  `Decimal`), `log.py` (`get_logger()`, the `auditor_ai` JSON logger; `ALLOWED_KEYS` is the whole
+  vocabulary a line may carry and the formatter drops every other key), `pricing.py` (the token
+  price table). The agent records the metrics; the CLI prints the summary line and writes
+  `--metrics-out`; the eval runner and `GET /api/metrics` reuse them. Never log through anything
+  else, and never add a key that could hold an account (implemented).
 - `taxonomies/`: framework YAML (`ifrs_full.yaml`, status `DRAFT` until an
   accountant reviews it). Full IFRS only; see docs/adr/0003. Chart-of-accounts
   rules live in `taxonomies/charts/<name>.yaml` (`lebanese.yaml` first) and

@@ -116,6 +116,21 @@ amounts never do. The firm's step-by-step page is
 [docs/firm-deployment.md](docs/firm-deployment.md); measured quality per model is
 in [docs/eval-results.md](docs/eval-results.md).
 
+## What a run measures
+
+When the agent ran, every command ends with one line on stderr:
+
+```
+agent: 19 accounts, 18 proposed, 1 abstained, 0 unproposed, p50 0.42s, p95 0.42s, tokens 700/120, tool failures 0, cost 0.0000, trace 3f2a...
+```
+
+`--metrics-out PATH` writes the same run as JSON (one record per model request under the
+trace id); `AUDITOR_AI_LOG_LEVEL=INFO` shows the records as JSON log lines; the eval report
+and `GET /api/metrics` carry the same numbers. No account code, name, amount or client id can
+appear in any of them: the log's keys are allow-listed and the records have no field for one.
+See [docs/observability.md](docs/observability.md) and
+[ADR 0008](docs/adr/0008-observability-without-a-platform.md).
+
 ## Status
 
 **Roadmap steps 1 to 9 done.** Implemented: domain contracts,

@@ -18,10 +18,11 @@ Update a step's row when it finishes.
 | A3–A5 | Increment 4: plan, approve, build | Done (2 Nov; READY FOR PR, local eval row pending) |
 | A6 | Live smoke and eval on Ollama | Done (5 Nov; qwen2.5:7b-instruct, openai shape, 89.9%, 0 undetected, abstention 1.8%, load 100%) |
 | A7–A8 | Audit A and its fixes | A7 done (5 Nov; all 8 items PASS, `docs/increments/inc4-audit.md`); A8 nothing to fix, 3 optional top fixes pending Zeina |
-| A9–A10 | PR B, end of Phase A | Planned |
-| B1–B4 | Increment 5: plan, build, click-through | Planned |
-| B5–B6 | Audit B, fixes, PR C | Planned |
-| B7–B8 | Observability-lite, PR D | Planned |
+| A9–A10 | PR B, end of Phase A | Done (5 Nov; PR #32 merged, 1145 tests on main) |
+| B1–B3 | Increment 5: plan, build, log check | Done (5 Nov; steps 14–22 on `inc5-review-web`) |
+| B4 | Click-through | Pending Zeina (after PR C) |
+| B6 | PR C | Done (5 Nov; PR #36 merged, 1220 tests on main); B5 Audit B pending Zeina |
+| B7–B8 | Observability-lite, PR D | Done (5 Nov; PR #37 merged, 1258 tests on main) |
 | B9 | Audit C (full mid-week) | Planned |
 | C1 | Poster draft | Planned |
 | C2–C3 | Demo-hardening fixes from Audit C | Planned |

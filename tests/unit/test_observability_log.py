@@ -1,0 +1,109 @@
+"""Unit tests for the JSON log: the allow-list drops every key that is not a metric, the header
+keys are always there, the handler is installed once, and the web layer installs none."""
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.observability import ALLOWED_KEYS, get_logger
+from auditor_ai.observability.log import HEADER_KEYS, LOGGER_NAME, JsonFormatter, StderrHandler
+from auditor_ai.observability.metrics import BATCH_FIELDS, RUN_FIELDS
+
+ACCOUNT_KEYS = ("code", "name", "debit", "credit", "client_id", "reason", "rationale", "file_name")
+
+
+def record(**extra: object) -> logging.LogRecord:
+    rec = logging.LogRecord(LOGGER_NAME, logging.INFO, __file__, 1, "batch", None, None)
+    for key, value in extra.items():
+        setattr(rec, key, value)
+    return rec
+
+
+def test_the_formatter_drops_every_key_that_is_not_allowed() -> None:
+    line = JsonFormatter().format(
+        record(
+            trace_id="t" * 32,
+            span_id="s" * 32,
+            latency_s=0.5,
+            code="512",
+            name="Bank",
+            debit="12345.67",
+            client_id="acme",
+            reason="looks like cash",
+        )
+    )
+    data = json.loads(line)
+    assert data["trace_id"] == "t" * 32
+    assert data["latency_s"] == 0.5
+    for key in ("code", "name", "debit", "client_id", "reason"):
+        assert key not in data
+    for value in ("512", "Bank", "12345", "acme", "looks like cash"):
+        assert value not in line
+
+
+def test_a_line_is_one_json_object_with_the_header_keys_first() -> None:
+    line = JsonFormatter().format(record(trace_id="t" * 32))
+    data = json.loads(line)
+    assert list(data)[:5] == list(HEADER_KEYS)
+    assert data["event"] == "batch"
+    assert data["level"] == "INFO"
+    assert data["span_id"] is None  # absent on the record, still a key
+    assert data["ts"].endswith("+00:00")
+    assert set(data) <= ALLOWED_KEYS
+
+
+def test_allowed_keys_are_exactly_the_header_and_the_metrics_fields() -> None:
+    assert frozenset(HEADER_KEYS) | frozenset(BATCH_FIELDS) | frozenset(RUN_FIELDS) == ALLOWED_KEYS
+    assert "batches" not in ALLOWED_KEYS
+    assert "started_at" not in ALLOWED_KEYS
+    assert not set(ACCOUNT_KEYS) & ALLOWED_KEYS
+
+
+def test_get_logger_installs_one_stderr_handler_at_the_settings_level(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("AUDITOR_AI_LOG_LEVEL", raising=False)  # not a developer's .env value
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    get_settings.cache_clear()
+    before = logging.getLogger(LOGGER_NAME).level
+    try:
+        logger = get_logger()
+        again = get_logger()
+        assert again is logger
+        assert [type(h) for h in logger.handlers].count(StderrHandler) == 1
+        assert logger.propagate is False
+        assert logger.level == logging.WARNING  # the default: an ordinary run logs nothing
+        logger.info("run_summary", extra={"trace_id": "t" * 32})
+        assert capsys.readouterr().err == ""
+        monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+        get_settings.cache_clear()
+        logger = get_logger()
+        logger.info("run_summary", extra={"trace_id": "t" * 32, "tool_failures": 0})
+    finally:
+        get_settings.cache_clear()
+        logging.getLogger(LOGGER_NAME).setLevel(before)
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    data = json.loads(err)
+    assert (data["event"], data["tool_failures"]) == ("run_summary", 0)
+
+
+def test_the_default_log_level_is_warning() -> None:
+    assert Settings(_env_file=None).log_level == "WARNING"
+
+
+def test_the_web_layer_never_touches_the_logger() -> None:
+    """Static: no module under ``web/`` names ``get_logger`` or ``logging``, so it cannot install
+    a handler or emit a record, at import or in a route. (A runtime check would prove nothing:
+    a route is never executed by importing the module.)"""
+    web = Path(__file__).parents[2] / "src" / "auditor_ai" / "web"
+    sources = {p.name: p.read_text(encoding="utf-8") for p in web.glob("*.py")}
+    assert {"app.py", "server.py", "queue.py", "events.py"} <= set(sources)
+    for name, text in sources.items():
+        assert "get_logger" not in text, name
+        assert "logging" not in text, name
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        assert logging.getLogger(name).handlers == []

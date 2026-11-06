@@ -56,6 +56,7 @@ from auditor_ai.mapping import (
     system_prompt,
 )
 from auditor_ai.mapping.factory import make_llm_client
+from auditor_ai.observability import BatchMetrics, RunMetrics
 from auditor_ai.statements import triage_all, try_release
 from auditor_ai.synthetic import (
     FixtureTruth,
@@ -96,6 +97,9 @@ class FixtureRun:
     usage: LLMUsage
     cost_usd: Decimal | None
     seconds: float
+    """The sum of the batches' latency: the agent's own measurement, not a second one."""
+    batches: tuple[BatchMetrics, ...] = ()
+    """The agent's record per request (``AgentResult.metrics``)."""
 
 
 @dataclass(frozen=True)
@@ -119,6 +123,10 @@ class EvalReport:
     """The wire shape a local model was asked in; None for every other client."""
     machine: str = "unspecified"
     """``Settings.eval_machine``: free text, so latency figures can be compared."""
+    p50_latency_s: float | None = None
+    p95_latency_s: float | None = None
+    tool_failures: int = 0
+    """From one ``RunMetrics`` over every fixture's batches; None/0 when no request was made."""
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -190,18 +198,20 @@ class Harness:
     """Read once from the run's settings, so every fixture and the report's hash use it."""
     priced_as: str
     """The key in ``PRICES_PER_MILLION``: the model, or ``local`` for a local model."""
+    backend: str = ""
+    """The client's name, recorded on every batch record."""
 
 
 def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Harness) -> FixtureRun:
     tb = _ingest(truth, harness.directory)
-    timed = Timed(client)
     proposer = AgentProposer(
-        timed,
+        client,
         harness.taxonomy,
         harness.rules,
         harness.batch_size,
         harness.max_output_tokens,
         harness.prompt,
+        backend=harness.backend,
     )
     result = proposer.propose_accounts(tb, list(truth.mappings))
     triaged = triage_all(tb, result.decisions, harness.rules)
@@ -222,7 +232,8 @@ def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Har
         failures=tuple(f.kind.value for f in result.failures),
         usage=result.usage,
         cost_usd=cost_usd(harness.priced_as, result.usage),
-        seconds=sum(timed.seconds),
+        seconds=sum(b.latency_s for b in result.metrics),
+        batches=result.metrics,
     )
 
 
@@ -289,6 +300,7 @@ def _report(
     s = corpus.settings
     usage = sum((r.usage for r in runs), LLMUsage())
     costs = [r.cost_usd for r in runs]
+    metrics = RunMetrics("", datetime.now(UTC), tuple(b for r in runs for b in r.batches))
     return EvalReport(
         client=client_name,
         model=model,
@@ -315,6 +327,9 @@ def _report(
         },
         local_llm_api=provenance.local_llm_api,
         machine=s.eval_machine,
+        p50_latency_s=metrics.p50_latency_s,
+        p95_latency_s=metrics.p95_latency_s,
+        tool_failures=metrics.tool_failures,
     )
 
 
@@ -341,6 +356,7 @@ def run_evals(  # noqa: PLR0913 (the five original inputs plus the local client,
         s.llm_max_output_tokens,
         default_prompt(corpus.taxonomy, s),
         model if local is None else LOCAL_PRICE_KEY,
+        backend=client_name,
     )
     system = system_prompt(corpus.taxonomy, corpus.rules, harness.prompt)
     runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
@@ -524,6 +540,12 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
             f"worst case (output limit plus an input estimate)",
             file=out,
         )
+    p50 = "n/a" if report.p50_latency_s is None else f"{report.p50_latency_s:.2f}s"
+    p95 = "n/a" if report.p95_latency_s is None else f"{report.p95_latency_s:.2f}s"
+    print(
+        f"  latency per batch   p50 {p50} / p95 {p95}, tool failures {report.tool_failures}",
+        file=out,
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:

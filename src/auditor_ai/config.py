@@ -30,7 +30,9 @@ class Settings(BaseSettings):
     app_name: str = "Auditor AI"
 
     environment: Literal["dev", "test", "prod"] = "dev"
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "WARNING"
+    """Level of the ``auditor_ai`` JSON log on stderr (``observability.log``). WARNING by
+    default, so a plain run logs nothing; INFO shows one record per batch and the run summary."""
     taxonomy_dir: Path = Path("taxonomies")
     chart_rules: str = "lebanese"
     """Chart-of-accounts rules file, ``<taxonomy_dir>/charts/<chart_rules>.yaml``."""
