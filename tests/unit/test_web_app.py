@@ -483,6 +483,44 @@ def test_a_correction_racing_a_sign_off_leaves_one_release_matching_the_saved_ma
     assert statements_digest(rebuilt) == release.signoff.statements_sha256
 
 
+def test_a_failed_export_still_signs_off_and_a_second_post_retries_the_export(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    """Export into a folder that does not exist: the sign-off is saved and locked, the reply
+    carries ``export_error``; once the folder exists, posting the sign-off again exports and
+    clears the error without rewriting the three files; a third post is 409 as usual."""
+    export = tmp_path / "missing" / "signed.xlsx"
+    state = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path, export)
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    approve_everything(client)
+    signed = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert signed.status_code == 200, signed.text
+    body = signed.json()
+    assert body["export_error"] is not None
+    assert "signed.xlsx" in body["export_error"]
+    assert body["export_path"] == str(export)
+    assert not export.exists()
+    saved = [Path(body[k]) for k in ("mappings_path", "statements_path", "signoff_path")]
+    assert all(p.is_file() for p in saved)
+    before = [p.read_bytes() for p in saved]
+    assert client.get("/api/engagement").json()["signed"] is True
+    assert client.get("/api/release").json()["signed"] is True
+    locked = client.post("/api/accounts/411/decision", json={"action": "approve"})
+    assert locked.status_code == 409
+    export.parent.mkdir()
+    retried = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["export_error"] is None
+    assert retried.json()["mappings_version"] == body["mappings_version"]
+    assert export.is_file()
+    assert [p.read_bytes() for p in saved] == before
+    again = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert again.status_code == 409
+    actions = [e["action"] for e in client.get("/api/events").json()]
+    assert actions.count("sign-off") == 1
+    assert actions[-1] == "export"
+
+
 def test_a_store_that_refuses_the_save_is_409_without_the_path(
     sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
 ) -> None:

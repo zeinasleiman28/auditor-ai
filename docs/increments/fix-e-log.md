@@ -159,4 +159,21 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
   the statements rebuilt from the saved mappings differs from the signed digest; `1 failed`.
 - Fix: `AppState.lock` (`threading.Lock`, one per state) held for the whole of `decide`,
   `bulk`, `acknowledge` and `sign_off` (`sign_off_locked` holds the body). Failure-matrix row 42.
-- Green: `tests/unit/test_web_app.py`: `40 passed in 3.53s`; `poe check` below.
+- Green: `tests/unit/test_web_app.py`: `40 passed in 3.53s`; `poe check`: `1267 passed in
+  29.31s`, coverage 100%.
+
+### STEP 4 (6 Nov 2026): fix(4): a failed export is a warning on a signed release, retried without overwrite
+- Red: `tests/unit/test_review.py` collection: `ImportError: cannot import name 'retry_export'`
+  (`1 error in 3.71s`); `tests/unit/test_web_app.py::test_a_failed_export_still_signs_off_and_
+  a_second_post_retries_the_export` and `tests/unit/test_cli.py::test_review_with_a_failed_
+  export_is_signed_and_warns`: `FileNotFoundError` out of `finalize_sign_off` through starlette
+  and `main` after the three files were written (the audit's "saved release, unsigned UI").
+- Fix: `review/signoff.py`: `SignOffResult.signoff` and `.export_error`; the export runs last
+  under an `OSError` guard; `retry_export(result, session, released, *, taxonomy, notes)`
+  writes the workbook from the saved sign-off and nothing else (unchanged result without a
+  failure; `ReviewError` for a release without statements). `web/app.py`: `SignOffOut.
+  export_error`; a sign-off request on a signed release whose export failed calls
+  `export_again` (event `export`), the lock still held; `cli._review_rest` prints the
+  `warning:` line on stderr and exits 0; `app.js` shows the error and an "Export again" button.
+  Failure-matrix row 43.
+- Green: `1271 passed in 15.75s`; `poe check`: `1271 passed in 30.58s`, coverage 100%.

@@ -449,17 +449,18 @@ def _review(  # noqa: PLR0913 (the four original inputs plus stderr and the read
         abstained=proposed.abstained,
     )
     try:
-        return _review_rest(args, result, ctx, out, read=read, session=session)
+        return _review_rest(args, result, ctx, out, err=err, read=read, session=session)
     finally:
         _report_metrics(args, proposed.metrics, err)
 
 
-def _review_rest(  # noqa: PLR0913 (the review inputs plus the session)
+def _review_rest(  # noqa: PLR0913 (the review inputs plus stderr and the session)
     args: argparse.Namespace,
     result: IngestResult,
     ctx: RunContext,
     out: TextIO,
     *,
+    err: TextIO,
     read: Callable[[str], str],
     session: ReviewSession,
 ) -> int:
@@ -488,7 +489,13 @@ def _review_rest(  # noqa: PLR0913 (the review inputs plus the session)
     print(f"Signed off by {args.reviewer}; mapping version {signed.mappings_version}.", file=out)
     for path in (signed.mappings_path, signed.statements_path, signed.signoff_path):
         print(f"Saved {path}", file=out)
-    if signed.export_path is not None:
+    if signed.export_error is not None:
+        print(
+            f"warning: the signed workbook was not written ({signed.export_error}); the "
+            "mappings, the statements and the sign-off are saved",
+            file=err,
+        )
+    elif signed.export_path is not None:
         print(f"Exported {signed.export_path}", file=out)
     return EXIT_READY
 

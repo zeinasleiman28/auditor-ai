@@ -35,6 +35,7 @@ from auditor_ai.review import (
     ReviewSession,
     SignOffResult,
     finalize_sign_off,
+    retry_export,
 )
 from auditor_ai.statements import ReleaseResult
 from auditor_ai.taxonomy import Taxonomy
@@ -217,6 +218,9 @@ class SignOffOut(BaseModel):
     statements_path: str
     signoff_path: str
     export_path: str | None
+    export_error: str | None
+    """Set when the release is saved but the workbook was not written; posting the sign-off
+    again retries the export alone."""
 
 
 # --- The application -------------------------------------------------------------------------
@@ -419,11 +423,13 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             return sign_off_locked(body)
 
     def sign_off_locked(body: SignOffIn) -> SignOffOut:
-        not_signed()
         if not body.confirm:
             raise HTTPException(422, "confirm must be true")
         if body.reviewer != state.session.reviewer:
             raise HTTPException(403, "the reviewer's name does not match this session")
+        if state.signed is not None and state.signed.export_error is not None:
+            return export_again(state.signed)
+        not_signed()
         released = release()
         if not released.ready_for_sign_off:
             raise HTTPException(409, "the gates have not all passed")
@@ -449,12 +455,29 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             ) from exc
         state.signed = result
         record("sign-off", "", None, None, None)
+        return sign_off_out(result)
+
+    def export_again(signed: SignOffResult) -> SignOffOut:
+        """The release is saved but its workbook is not: write it, nothing else."""
+        result = retry_export(
+            signed,
+            state.session,
+            release(),  # the session is locked once signed, so this is the signed release
+            taxonomy=state.taxonomy,
+            notes=[(n.row, n.message) for n in state.notes],
+        )
+        state.signed = result
+        record("export", "", None, None, result.export_error)
+        return sign_off_out(result)
+
+    def sign_off_out(result: SignOffResult) -> SignOffOut:
         return SignOffOut(
             mappings_version=result.mappings_version,
             mappings_path=str(result.mappings_path),
             statements_path=str(result.statements_path),
             signoff_path=str(result.signoff_path),
             export_path=str(result.export_path) if result.export_path is not None else None,
+            export_error=result.export_error,
         )
 
     @api.get("/events")

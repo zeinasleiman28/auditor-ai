@@ -333,6 +333,32 @@ def test_review_second_period_reuses_mappings_and_compares_with_the_signed_year(
     ]
 
 
+def test_review_with_a_failed_export_is_signed_and_warns(
+    private_dir: Path, truth_file: Path, tmp_path: Path
+) -> None:
+    """The three files are saved and the exit code says signed; the missing workbook is a
+    warning on stderr, not a failed sign-off (Codex audit item 3)."""
+    export = tmp_path / "missing" / "signed.xlsx"
+    code, out, err = review(
+        ["y"],
+        *REVIEW_ARGS,
+        "--reviewer",
+        "Zeina",
+        "--mappings",
+        str(truth_file),
+        "--export",
+        str(export),
+    )
+    assert code == EXIT_READY, err
+    assert "Signed off by Zeina" in out
+    assert "Exported" not in out
+    assert not export.exists()
+    assert "warning: the signed workbook was not written" in err
+    assert "signed.xlsx" in err
+    assert "Traceback" not in err
+    assert ReleaseStore.from_settings().periods("sample_sal") == [date(2025, 12, 31)]
+
+
 def test_review_quit_saves_nothing(private_dir: Path) -> None:
     code, out, _ = review(["q"], *REVIEW_ARGS, "--reviewer", "Zeina")
     assert code == EXIT_BLOCKED

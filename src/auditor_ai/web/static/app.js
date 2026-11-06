@@ -362,8 +362,11 @@
     $("nav-dot").classList.toggle("ready", rel.ready);
     const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "PASS" : "FAIL"}</span><div><div>${esc(g.gate)}</div>${g.details.length ? `<div class="details">${esc(g.details.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
     const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.detail)}</span>${m.acknowledged ? '<span class="chip st-approved">acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large year-over-year moves, or no signed prior period.</div>';
+    const exportAgain = S.exportError
+      ? `<div class="paths">export failed: ${esc(S.exportError)}</div><div><button class="btn btn-accent" id="so-retry" type="button">Export again</button> <span class="note">The release is saved; only the workbook is missing.</span></div>`
+      : "";
     const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. The mappings, the statements and the sign-off record are saved; this session is read only.</div>${S.signedPaths ? `<div class="paths">${esc(S.signedPaths)}</div>` : ""}`
+      ? `<div class="locked">Signed off. The mappings, the statements and the sign-off record are saved; this session is read only.</div>${S.signedPaths ? `<div class="paths">${esc(S.signedPaths)}</div>` : ""}${exportAgain}`
       : `<div class="signoff">
           <label>Type your name exactly as the session knows it: <input id="so-name" type="text" autocomplete="off" placeholder="${esc(S.engagement.reviewer)}"></label>
           <label><input id="so-confirm" type="checkbox"> I have reviewed every mapping and the gates above; release these statements.</label>
@@ -379,11 +382,23 @@
     if (!confirm) { toast("tick the confirmation first"); return; }
     const reply = await api("POST", "/api/sign-off", { reviewer: name, confirm: true });
     S.signed = true;
-    S.signedPaths = ["mappings:   " + reply.mappings_path, "statements: " + reply.statements_path, "sign-off:   " + reply.signoff_path, reply.export_path ? "export:     " + reply.export_path : ""].filter(Boolean).join("\n");
-    toast(`signed off; mapping version ${reply.mappings_version}`, true);
+    S.signedAs = name;
+    S.signedPaths = ["mappings:   " + reply.mappings_path, "statements: " + reply.statements_path, "sign-off:   " + reply.signoff_path, reply.export_path && !reply.export_error ? "export:     " + reply.export_path : ""].filter(Boolean).join("\n");
+    S.exportError = reply.export_error || null;
+    if (S.exportError) toast(`signed off, but the workbook was not written: ${S.exportError}`);
+    else toast(`signed off; mapping version ${reply.mappings_version}`, true);
     await loadRelease();
     await loadQueue();
     $("sb-right").textContent = "Signed off · locked";
+  }
+
+  async function exportAgain() {
+    // The release is saved; a second sign-off request retries the workbook alone.
+    const reply = await api("POST", "/api/sign-off", { reviewer: S.signedAs, confirm: true });
+    S.exportError = reply.export_error || null;
+    if (S.exportError) { toast(`the workbook was not written: ${S.exportError}`); }
+    else { S.signedPaths += "\nexport:     " + reply.export_path; toast("workbook written", true); }
+    renderRelease();
   }
 
   // ---------- events ----------
@@ -397,6 +412,7 @@
     if (t.id === "sel-copy") return copyTsv();
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
+    if (t.id === "so-retry") return exportAgain();
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
     if (t.dataset.line) { S.chosen = t.dataset.line; return renderPanel().then(() => { const n = $("edit-note"); if (n) n.focus(); }); }
