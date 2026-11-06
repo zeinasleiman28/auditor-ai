@@ -64,6 +64,29 @@ year-over-year gate, and `--agent` asks the model about what is left (see
 "Run with a local model"). Exit codes: 0 ready or signed, 1 blocked or not
 signed, 2 the file could not be read, 3 usage.
 
+## Review in the browser
+
+`serve` runs the same pipeline as `review` and then opens the review queue in
+your browser ([ADR 0007](docs/adr/0007-web-review-ui-is-a-thin-layer.md)):
+
+```sh
+uv run auditor-ai serve data/synthetic/tb_small_usd.csv \
+  --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
+  --currency USD --client demo --reviewer "Your Name" --export out/signed.xlsx
+```
+
+It prints one line, `Review queue: http://127.0.0.1:8765/#token=...`, and opens
+it (`--no-browser` to only print it). The token after `#` is this run's key: the
+page sends it with every request, nothing without it is answered, and the server
+listens on this machine only. Keys: ↑ ↓ move, A approve, R reject, E edit (pick a
+line, type a note), S skip, Shift+↑/↓ select several, Esc close. The Release
+view shows every gate, lists large year-over-year moves to acknowledge, and
+enables the sign-off form once everything passes. Signing off saves the
+mappings, the statements and the sign-off record exactly as the terminal
+`review` does, exports the workbook when `--export` was given, and locks the
+session. Stop the server with Ctrl+C; one process serves one trial balance for
+one reviewer.
+
 ## Run with a local model
 
 The agent's production path is a model on this machine or the firm's LAN
@@ -102,9 +125,9 @@ pipeline, fabricated trial balances with validated ground truth in
 [data/synthetic/](data/synthetic/README.md), saved per-client mappings reused
 next period, the LLM mapping agent behind a provider seam with a local model as
 the production path (cloud switch off by default), Excel export, the
-`auditor-ai` command and the review screen with a recorded sign-off. Tested with 100%
+`auditor-ai` command and the review screen, in the terminal and in the browser, with a recorded sign-off. Tested with 100%
 coverage, Hypothesis property tests and mutation testing. Not implemented
-yet: PDF export, a web review screen, observability. Run `uv run poe eval` for the
+yet: PDF export, observability. Run `uv run poe eval` for the
 evaluation harness on the synthetic set. See
 [docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and

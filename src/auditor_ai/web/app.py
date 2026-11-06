@@ -1,0 +1,447 @@
+"""The FastAPI application: JSON routes over one ``ReviewSession`` (ADR 0007).
+
+Every ``/api`` route is behind one guard: the per-run token in ``X-Review-Token``
+(compared with ``secrets.compare_digest``; 401 with an empty body otherwise) and the
+``Origin`` header, which must be the server's own origin when present (403
+otherwise; a request without one is a same-origin fetch from an older browser).
+Every response carries the security headers; every ``/api`` response is
+``Cache-Control: no-store``. Amounts travel only as the strings of ``AmountView``.
+
+Nothing here computes an amount, changes a status except through
+``ReviewSession.apply`` and ``ReviewSession.correct``, releases except through
+``ReviewSession.release``, or writes a file except through ``finalize_sign_off``.
+Nothing here logs: account codes appear in paths, so the access log is off (server.py).
+"""
+
+import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from importlib import resources
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from auditor_ai.ingest import IngestNote
+from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
+from auditor_ai.review import (
+    ReleaseStore,
+    ReviewAction,
+    ReviewError,
+    ReviewSession,
+    SignOffResult,
+    finalize_sign_off,
+)
+from auditor_ai.statements import ReleaseResult
+from auditor_ai.taxonomy import Taxonomy
+from auditor_ai.web.events import EventLog, ReviewEvent
+from auditor_ai.web.queue import (
+    QueueRow,
+    QueueStatus,
+    build_queue,
+    counts,
+    line_options,
+    sort_rows,
+)
+
+TOKEN_HEADER = "X-Review-Token"  # noqa: S105 (a header name, not a secret)
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+YOY_GATE = "yoy_changes"
+STATIC = resources.files("auditor_ai.web") / "static"
+ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
+"""The only two files ``/static/{name}`` serves; anything else is 404 (no path traversal)."""
+
+
+@dataclass
+class AppState:
+    """Everything one served review needs; one process serves one state."""
+
+    session: ReviewSession
+    rules: ChartRules
+    taxonomy: Taxonomy
+    store: MappingStore
+    releases: ReleaseStore
+    events: EventLog
+    token: str
+    file_name: str
+    notes: tuple[IngestNote, ...]
+    export_path: Path | None
+    propose_summary: str
+    signed: SignOffResult | None = None
+    move_details: dict[str, str] = field(default_factory=dict)
+    """Year-over-year moves seen so far, by line id, so acknowledged ones keep their text."""
+
+
+# --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
+
+
+class AmountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    currency: str
+    debit: str
+    credit: str
+
+
+class RowOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    code: str
+    name: str
+    chart_class: str | None
+    balance_side: str
+    amounts: tuple[AmountOut, ...]
+    line_id: str | None
+    line_title: str | None
+    confidence: float | None
+    source: str | None
+    status: QueueStatus
+    flags: tuple[str, ...]
+    hard_flags: int
+    rationale: str | None
+    abstain_reason: str | None
+
+
+class EventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    at: datetime
+    who: str
+    action: str
+    code: str
+    old_line_id: str | None
+    new_line_id: str | None
+    note: str | None
+
+
+class EngagementOut(BaseModel):
+    entity: str
+    period_start: str
+    period_end: str
+    currencies: tuple[str, ...]
+    client_id: str
+    reviewer: str
+    file_name: str
+    counts: dict[str, int]
+    propose_summary: str
+    signed: bool
+
+
+class QueueOut(BaseModel):
+    rows: tuple[RowOut, ...]
+
+
+class AccountOut(BaseModel):
+    row: RowOut
+    events: tuple[EventOut, ...]
+    notes_count: int
+
+
+class LineOptionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    line_id: str
+    title: str
+    violates: tuple[str, ...]
+
+
+class DecisionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["approve", "reject", "correct", "skip"]
+    line_id: str | None = None
+    note: Annotated[str, Field(min_length=1, max_length=500)] | None = None
+
+
+class DecisionOut(BaseModel):
+    row: RowOut
+    counts: dict[str, int]
+
+
+class BulkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    codes: list[str]
+    action: Literal["approve", "reject"]
+
+
+class BulkOut(BaseModel):
+    applied: int
+    counts: dict[str, int]
+
+
+class GateOut(BaseModel):
+    gate: str
+    passed: bool
+    details: tuple[str, ...]
+
+
+class MoveOut(BaseModel):
+    line_id: str
+    detail: str
+    acknowledged: bool
+
+
+class ReleaseOut(BaseModel):
+    gates: tuple[GateOut, ...]
+    moves: tuple[MoveOut, ...]
+    ready: bool
+    signed: bool
+
+
+class AcknowledgeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    line_id: str
+
+
+class SignOffIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reviewer: str
+    confirm: bool
+
+
+class SignOffOut(BaseModel):
+    mappings_version: str
+    mappings_path: str
+    statements_path: str
+    signoff_path: str
+    export_path: str | None
+
+
+# --- The application -------------------------------------------------------------------------
+
+
+class _UnauthorizedError(Exception):
+    """A missing or wrong token: 401 with an empty body, by design."""
+
+
+def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per route)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(_UnauthorizedError)
+    async def unauthorized(request: Request, exc: _UnauthorizedError) -> Response:
+        return Response(status_code=401)
+
+    @app.middleware("http")
+    async def security_headers(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        response = await call_next(request)
+        for name, value in SECURITY_HEADERS.items():
+            response.headers[name] = value
+        if request.url.path.startswith("/api"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def guard(request: Request) -> None:
+        given = request.headers.get(TOKEN_HEADER, "")
+        if not secrets.compare_digest(given.encode("utf-8"), state.token.encode("utf-8")):
+            raise _UnauthorizedError
+        origin = request.headers.get("origin")
+        own = "http://" + request.headers.get("host", "")  # the server's own origin
+        if origin is not None and origin != own:
+            raise HTTPException(403, "forbidden origin")
+
+    api = APIRouter(prefix="/api", dependencies=[Depends(guard)])
+
+    # --- helpers over the session (never over the domain directly) ---
+
+    def rows() -> list[QueueRow]:
+        return sort_rows(build_queue(state.session, state.rules))
+
+    def row_for(code: str) -> QueueRow:
+        for row in rows():
+            if row.code == code:
+                return row
+        raise HTTPException(404, "unknown account")
+
+    def tally() -> dict[str, int]:
+        return {status.value: n for status, n in counts(rows()).items()}
+
+    def not_signed() -> None:
+        if state.signed is not None:
+            raise HTTPException(409, "already signed off")
+
+    def record(action: str, code: str, old: str | None, new: str | None, note: str | None) -> None:
+        state.events.append(
+            ReviewEvent(datetime.now(UTC), state.session.reviewer, action, code, old, new, note)
+        )
+
+    def current_line(code: str) -> str | None:
+        return next(
+            (d.target_line_id for d in state.session.decisions if d.account.code == code), None
+        )
+
+    def release() -> ReleaseResult:
+        released = state.session.release()
+        for result in released.report.failures:
+            if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
+                for detail in result.details:
+                    state.move_details[detail.partition(":")[0]] = detail
+        return released
+
+    # --- the page (no token: the browser needs it before it can read the fragment) ---
+
+    @app.get("/")
+    def index() -> Response:
+        text = (STATIC / "index.html").read_text(encoding="utf-8")
+        return Response(text, media_type="text/html; charset=utf-8")
+
+    @app.get("/static/{name}")
+    def asset(name: str) -> Response:
+        media_type = ASSETS.get(name)
+        if media_type is None:
+            raise HTTPException(404, "no such file")
+        return Response((STATIC / name).read_text(encoding="utf-8"), media_type=media_type)
+
+    # --- routes ---
+
+    @api.get("/engagement")
+    def engagement() -> EngagementOut:
+        tb = state.session.tb
+        return EngagementOut(
+            entity=tb.entity,
+            period_start=tb.period_start.isoformat(),
+            period_end=tb.period_end.isoformat(),
+            currencies=tuple(sorted({r.currency for r in tb.rows})),
+            client_id=state.session.client_id,
+            reviewer=state.session.reviewer,
+            file_name=state.file_name,
+            counts=tally(),
+            propose_summary=state.propose_summary,
+            signed=state.signed is not None,
+        )
+
+    @api.get("/queue")
+    def queue() -> QueueOut:
+        return QueueOut(rows=tuple(RowOut.model_validate(r) for r in rows()))
+
+    @api.get("/accounts/{code}")
+    def account(code: str) -> AccountOut:
+        return AccountOut(
+            row=RowOut.model_validate(row_for(code)),
+            events=tuple(EventOut.model_validate(e) for e in state.events.for_code(code)),
+            notes_count=len(state.notes),
+        )
+
+    @api.get("/accounts/{code}/lines")
+    def lines(code: str, q: str = "") -> list[LineOptionOut]:
+        row_for(code)
+        return [
+            LineOptionOut.model_validate(o)
+            for o in line_options(state.session, state.rules, code, q)
+        ]
+
+    @api.post("/accounts/{code}/decision")
+    def decide(code: str, body: DecisionIn) -> DecisionOut:
+        not_signed()
+        row_for(code)
+        old = current_line(code)
+        try:
+            if body.action == "correct":
+                if body.line_id is None or body.note is None:
+                    raise HTTPException(422, "a correction needs a line_id and a note")
+                state.session.correct(code, body.line_id, body.note)
+            else:
+                state.session.apply(code, ReviewAction(body.action))
+        except ReviewError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        record(body.action, code, old, current_line(code), body.note)
+        return DecisionOut(row=RowOut.model_validate(row_for(code)), counts=tally())
+
+    @api.post("/decisions/bulk")
+    def bulk(body: BulkIn) -> BulkOut:
+        not_signed()
+        known = {r.code for r in rows()}
+        proposed = {d.account.code for d in state.session.decisions}
+        codes = list(dict.fromkeys(body.codes))  # a repeated code is applied once
+        bad = sorted(c for c in codes if c not in known or c not in proposed)
+        if bad:
+            raise HTTPException(400, f"no proposal for: {', '.join(bad)}")
+        for code in codes:
+            old = current_line(code)
+            try:
+                state.session.apply(code, ReviewAction(body.action))
+            except ReviewError as exc:  # pragma: no cover (every code was checked above)
+                raise HTTPException(400, str(exc)) from exc
+            record(body.action, code, old, current_line(code), None)
+        return BulkOut(applied=len(codes), counts=tally())
+
+    @api.get("/release")
+    def release_view() -> ReleaseOut:
+        released = release()
+        pending = {
+            d.partition(":")[0]
+            for r in released.report.results
+            if r.gate == YOY_GATE and not r.passed
+            for d in r.details
+        }
+        return ReleaseOut(
+            gates=tuple(
+                GateOut(gate=r.gate, passed=r.passed, details=r.details)
+                for r in released.report.results
+            ),
+            moves=tuple(
+                MoveOut(line_id=line_id, detail=detail, acknowledged=line_id not in pending)
+                for line_id, detail in state.move_details.items()
+            ),
+            ready=released.ready_for_sign_off,
+            signed=state.signed is not None,
+        )
+
+    @api.post("/release/acknowledge")
+    def acknowledge(body: AcknowledgeIn) -> ReleaseOut:
+        not_signed()
+        try:
+            state.session.acknowledge(body.line_id)
+        except ReviewError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        record("acknowledge", "", body.line_id, body.line_id, None)
+        return release_view()
+
+    @api.post("/sign-off")
+    def sign_off(body: SignOffIn) -> SignOffOut:
+        not_signed()
+        if not body.confirm:
+            raise HTTPException(422, "confirm must be true")
+        if body.reviewer != state.session.reviewer:
+            raise HTTPException(403, "the reviewer's name does not match this session")
+        released = release()
+        if not released.ready_for_sign_off:
+            raise HTTPException(409, "the gates have not all passed")
+        try:
+            result = finalize_sign_off(
+                state.session,
+                released,
+                taxonomy=state.taxonomy,
+                store=state.store,
+                releases=state.releases,
+                now=datetime.now(UTC),
+                export_path=state.export_path,
+                notes=[(n.row, n.message) for n in state.notes],
+            )
+        except ReviewError as exc:  # pragma: no cover (readiness was checked above)
+            raise HTTPException(409, str(exc)) from exc
+        except SavedMappingsError as exc:
+            # The stores refuse to overwrite a period's file (an earlier sign-off). Their
+            # message names the path, which holds the client id, so a constant one goes out;
+            # an unhandled error would reach uvicorn's error log with that path.
+            raise HTTPException(
+                409, "the release could not be saved: a file for this period exists"
+            ) from exc
+        state.signed = result
+        record("sign-off", "", None, None, None)
+        return SignOffOut(
+            mappings_version=result.mappings_version,
+            mappings_path=str(result.mappings_path),
+            statements_path=str(result.statements_path),
+            signoff_path=str(result.signoff_path),
+            export_path=str(result.export_path) if result.export_path is not None else None,
+        )
+
+    @api.get("/events")
+    def events() -> tuple[EventOut, ...]:
+        return tuple(EventOut.model_validate(e) for e in state.events.all())
+
+    app.include_router(api)
+    return app

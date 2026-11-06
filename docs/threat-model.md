@@ -15,6 +15,8 @@ Status: **stub.** To be completed before the first real client TB is processed.
 - Reviewer → mapping store and release store (who may approve and sign). Today
   the reviewer is a name typed on the command line; every decision and the
   sign-off carry it, but nothing authenticates it. Authentication is open.
+- Browser → local review server (increment 5): a per-run token and an origin
+  check, loopback only; see "Local web UI" below.
 
 ## Threats to analyse
 
@@ -44,6 +46,45 @@ Status: **stub.** To be completed before the first real client TB is processed.
 - **Open:** whether the firm accepts any cloud model for client data, or only
   a local one (step 7 measures both); provider data retention; the heuristic
   flag for instruction-like names (failure matrix row 4).
+
+## Local web UI (increment 5)
+
+`auditor-ai serve` runs a FastAPI server on this machine for one trial balance, one
+reviewer and one session, and the reviewer works in a browser. What can go wrong,
+and what each control stops:
+
+- **Attacker in the same browser** (a hostile page in another tab, a phishing
+  link, an extension). It can make the browser send requests to
+  `http://127.0.0.1:8765`. Two controls: it does not know the per-run token
+  (32 random bytes, in the URL fragment, which the browser never sends to a
+  server and which the page sends as a header; 401 without it, failure matrix
+  row 32), and its requests carry its own `Origin`, which the server refuses
+  (403, row 31). `Content-Security-Policy: default-src 'self'; frame-ancestors
+  'none'` stops the page from being framed or from loading anything that is
+  not ours; `Referrer-Policy: no-referrer` keeps the URL (and so the fragment)
+  out of any referrer; `Cache-Control: no-store` keeps API answers out of the
+  disk cache; `X-Content-Type-Options: nosniff` stops type confusion.
+- **Attacker on the LAN.** The server binds loopback only and refuses any
+  other `--host` before it starts (row 33); nothing listens on a LAN address.
+  The local model, if any, is reached by the application, not by the browser,
+  and only on loopback or RFC 1918 addresses (ADR 0006).
+- **Another user of the same machine.** Can connect to loopback but not without
+  the token, which was printed once to the reviewer's terminal. The token is
+  not persisted anywhere.
+- **The log.** Account codes appear in request paths, so the access log is off
+  and the log level is `warning`, asserted by a test (row 37); the app module
+  never logs.
+- **The reviewer's own mistakes.** A correction needs a note (row 34); a
+  sign-off needs the reviewer's name typed exactly and an explicit confirmation,
+  and only happens through `finalize_sign_off`; a second sign-off and any
+  decision after sign-off are refused (rows 35 and 36).
+
+What these controls do **not** stop: a compromised machine (malware with the
+reviewer's privileges can read the terminal, the token and the private data
+folder), a reviewer who shares the printed URL, and anything on the path
+between the browser and a server that is not this one (there is no HTTPS,
+because nothing leaves the loopback interface). Authentication beyond the token
+and HTTPS are deliberately out of scope for this increment (ADR 0007).
 
 ## Existing controls
 
