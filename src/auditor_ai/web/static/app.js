@@ -228,10 +228,20 @@
       <div class="change"><div class="l">On save · audit event</div><div><b>${esc(S.engagement.reviewer)}</b> · CORRECT · <span class="old">${esc(r.line_title || "no proposal")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
   }
 
+  let linesSeq = 0;
+  async function fetchLines(code, q) {
+    // Searches overlap while the reviewer types; only the newest reply may be shown.
+    const seq = ++linesSeq;
+    const options = await api("GET", `/api/accounts/${encodeURIComponent(code)}/lines?q=${encodeURIComponent(q || "")}`);
+    return seq === linesSeq ? options : null;
+  }
+
   async function openEdit(q) {
     const r = rowByCode(S.focus);
     if (!r || S.signed) return;
-    S.options = await api("GET", `/api/accounts/${encodeURIComponent(r.code)}/lines?q=${encodeURIComponent(q || "")}`);
+    const options = await fetchLines(r.code, q);
+    if (options === null) return; // a newer search replaced this one
+    S.options = options;
     if (S.chosen === null || !S.options.some((o) => o.line_id === S.chosen)) {
       const first = S.options.find((o) => o.violates.length === 0) || S.options[0];
       S.chosen = first ? first.line_id : null;
@@ -305,12 +315,13 @@
   function moveFocus(delta, extend) {
     const visible = visibleRows();
     if (!visible.length) return;
-    let i = visible.findIndex((r) => r.code === S.focus);
-    i = Math.min(visible.length - 1, Math.max(0, (i < 0 ? 0 : i) + delta));
+    const from = visible.findIndex((r) => r.code === S.focus);
+    const i = Math.min(visible.length - 1, Math.max(0, (from < 0 ? 0 : from) + delta));
     const code = visible[i].code;
     if (extend) {
-      if (S.anchor === null) S.anchor = S.focus;
-      const a = visible.findIndex((r) => r.code === S.anchor);
+      // An anchor the filter or a tab change removed from view restarts at the focused row.
+      let a = S.anchor === null ? -1 : visible.findIndex((r) => r.code === S.anchor);
+      if (a < 0) { a = from < 0 ? i : from; S.anchor = visible[a].code; }
       const [lo, hi] = [Math.min(a, i), Math.max(a, i)];
       S.selected.clear();
       for (let k = lo; k <= hi; k++) S.selected.add(visible[k].code);
@@ -406,12 +417,14 @@
     }
   }));
 
-  $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; render(); });
+  $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.anchor = null; render(); });
 
   document.addEventListener("input", guarded(async (ev) => {
     if (ev.target.id === "pick-q") {
       const q = ev.target.value;
-      S.options = await api("GET", `/api/accounts/${encodeURIComponent(S.focus)}/lines?q=${encodeURIComponent(q)}`);
+      const options = await fetchLines(S.focus, q);
+      if (options === null) return; // a newer keystroke's search replaced this one
+      S.options = options;
       if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.violates.length === 0) || S.options[0]; S.chosen = first ? first.line_id : null; }
       const note = $("edit-note") ? $("edit-note").value : "";
       await renderPanel();

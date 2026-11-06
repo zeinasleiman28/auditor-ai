@@ -136,3 +136,15 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
   `test_cli.py::test_unknown_code_in_hand_mappings_is_a_usage_error` (also asserts the code is
   absent), and the four `expected_errors` truth files. Failure-matrix row 41.
 - Green: `1263 passed in 15.42s`; `poe check`: `1263 passed in 29.05s`, coverage 100%.
+
+### STEP 2 (6 Nov 2026): fix(2): selection survives a filter; stale line searches are dropped
+- Red: `tests/unit/test_web_static.py::test_move_focus_after_the_anchor_is_filtered_out`
+  (node, the extracted `moveFocus`): `TypeError: Cannot read properties of undefined (reading
+  'code')`, the audit's reproduction; `::test_a_stale_lines_reply_is_discarded`: `app.js has no
+  function fetchLines`; `::test_the_filter_input_resets_the_selection_anchor`: no
+  `S.anchor = null` in the filter handler.
+- Fix (`web/static/app.js`): `moveFocus` restarts the anchor at the focused row when the anchor
+  is not visible; the filter handler resets `S.anchor`; `fetchLines(code, q)` numbers each
+  search and returns `null` for a reply that is no longer the newest; `openEdit` and the picker
+  input use it and ignore `null`. `node --check` clean.
+- Green: `tests/unit/test_web_static.py`: `10 passed in 0.38s`; `poe check` below.

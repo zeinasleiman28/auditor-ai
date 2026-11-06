@@ -1,11 +1,13 @@
 """The page's static files: self-contained, CSP-clean, and shipped in the wheel."""
 
+import json
 import re
 import shutil
 import subprocess
 import zipfile
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -43,6 +45,69 @@ def test_the_script_sets_widths_through_the_cssom_not_style_attributes() -> None
     js = read("app.js")
     assert 'style="' not in js  # a style attribute in markup is blocked by the CSP
     assert ".style.width" in js
+
+
+def js_function(name: str) -> str:
+    """The source of one top-level function of app.js (two-space indented, closed by ``  }``)."""
+    match = re.search(
+        rf"\n  (?:async )?function {name}\([^)]*\) \{{\n(?:.*\n)*?  \}}\n", read("app.js")
+    )
+    assert match is not None, f"app.js has no function {name}"
+    return match.group(0)
+
+
+def run_node(tmp_path: Path, script: str) -> Any:
+    """Run ``script`` under node and parse the JSON it prints; skipped when node is absent."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    path = tmp_path / "probe.js"
+    path.write_text('"use strict";\n' + script, encoding="utf-8")
+    completed = subprocess.run(  # noqa: S603 (fixed executable, a file this test wrote)
+        [node, str(path)], check=False, capture_output=True, text=True, timeout=30
+    )
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def test_move_focus_after_the_anchor_is_filtered_out(tmp_path: Path) -> None:
+    """Shift+Arrow with an anchor the filter removed must extend from the focused row, not
+    throw (Codex audit: ``visible[-1].code`` was a TypeError)."""
+    script = f"""
+const S = {{ focus: "B", anchor: "A", selected: new Set() }};
+const visibleRows = () => [{{ code: "B" }}, {{ code: "C" }}];
+{js_function("moveFocus")}
+moveFocus(1, true);
+console.log(JSON.stringify({{ focus: S.focus, anchor: S.anchor, selected: [...S.selected] }}));
+"""
+    result = run_node(tmp_path, script)
+    assert result == {"focus": "C", "anchor": "B", "selected": ["B", "C"]}
+
+
+def test_a_stale_lines_reply_is_discarded(tmp_path: Path) -> None:
+    """Two line searches in flight: the reply to the older one arrives last and must be
+    dropped (null), the newest one wins."""
+    script = f"""
+const pending = [];
+const api = (method, path) => new Promise((resolve) => pending.push({{ path, resolve }}));
+let linesSeq = 0;
+{js_function("fetchLines")}
+(async () => {{
+  const first = fetchLines("512", "a");
+  const second = fetchLines("512", "ab");
+  pending[1].resolve([{{ line_id: "for-ab" }}]);
+  pending[0].resolve([{{ line_id: "for-a" }}]);
+  console.log(JSON.stringify(await Promise.all([first, second])));
+}})();
+"""
+    assert run_node(tmp_path, script) == [None, [{"line_id": "for-ab"}]]
+
+
+def test_the_filter_input_resets_the_selection_anchor() -> None:
+    js = read("app.js")
+    handler = re.search(r'\$\("filter"\)\.addEventListener\("input", [^\n]*', js)
+    assert handler is not None
+    assert "S.anchor = null" in handler.group(0)
 
 
 def test_the_three_files_ship_in_the_wheel(tmp_path: Path) -> None:
