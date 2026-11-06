@@ -147,4 +147,16 @@ switch main && git pull`; Audit C (Step B9) by a fresh-context read-only subagen
   is not visible; the filter handler resets `S.anchor`; `fetchLines(code, q)` numbers each
   search and returns `null` for a reply that is no longer the newest; `openEdit` and the picker
   input use it and ignore `null`. `node --check` clean.
-- Green: `tests/unit/test_web_static.py`: `10 passed in 0.38s`; `poe check` below.
+- Green: `tests/unit/test_web_static.py`: `10 passed in 0.38s`; `poe check`: `1266 passed in
+  28.83s`, coverage 100%.
+
+### STEP 3 (6 Nov 2026): fix(3): one lock per session across every mutating route
+- Red: `tests/unit/test_web_app.py::test_a_correction_racing_a_sign_off_leaves_one_release_
+  matching_the_saved_mappings`. A first version (barrier only) passed without a lock: the
+  correction finished before the sign-off read the gates. The test now sends the correction once
+  `finalize_sign_off` has been entered (an event set by a wrapper that then waits up to 0.5 s
+  for the correction): `AssertionError: assert 'e7e2e23b...' == 'c85b0476...'`, the digest of
+  the statements rebuilt from the saved mappings differs from the signed digest; `1 failed`.
+- Fix: `AppState.lock` (`threading.Lock`, one per state) held for the whole of `decide`,
+  `bulk`, `acknowledge` and `sign_off` (`sign_off_locked` holds the body). Failure-matrix row 42.
+- Green: `tests/unit/test_web_app.py`: `40 passed in 3.53s`; `poe check` below.

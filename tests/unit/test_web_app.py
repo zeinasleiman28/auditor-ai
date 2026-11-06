@@ -2,6 +2,7 @@
 sign-off, and the rule that no amount is ever a JSON number."""
 
 import secrets
+import threading
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -18,10 +19,10 @@ from auditor_ai.domain import (
     TrialBalanceRow,
 )
 from auditor_ai.ingest import IngestNote
-from auditor_ai.mapping import FIRST_SIGHT_FLAG, ChartRules, MappingStore
+from auditor_ai.mapping import FIRST_SIGHT_FLAG, ChartRules, ClientMappings, MappingStore
 from auditor_ai.observability import BatchMetrics, RunMetrics
-from auditor_ai.review import ReleaseStore, ReviewSession
-from auditor_ai.statements import PriorYear, build_statements, triage_all
+from auditor_ai.review import ReleaseStore, ReviewSession, statements_digest
+from auditor_ai.statements import PriorYear, build_statements, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web import app as app_module
 from auditor_ai.web.app import TOKEN_HEADER, AppState, create_app
@@ -407,6 +408,79 @@ def test_sign_off_checks_name_and_confirm_then_writes_and_locks(
         client.post("/api/release/acknowledge", json={"line_id": "pl.revenue"}).status_code == 409
     )
     assert client.get("/api/events").json()[-1]["action"] == "sign-off"
+
+
+def decisions_from(saved: ClientMappings) -> list[MappingDecision]:
+    """The saved mappings as final decisions, to rebuild the statements they describe."""
+    return [
+        MappingDecision(
+            account=AccountRef(code=e.account_code, name=e.account_name),
+            target_line_id=e.target_line_id,
+            confidence=1.0,
+            rationale="saved",
+            source=MappingSource.HUMAN,
+            status=MappingStatus.APPROVED,
+        )
+        for e in saved.entries
+    ]
+
+
+def test_a_correction_racing_a_sign_off_leaves_one_release_matching_the_saved_mappings(
+    sample_tb: TrialBalance,
+    sample_truth: dict[str, str],
+    ifrs: Taxonomy,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two requests at once, a correction and the sign-off (Codex audit item 2). Whatever the
+    order, there is exactly one release and the mappings saved with it rebuild exactly the
+    statements that were signed. ``finalize_sign_off`` is wrapped to wait briefly for the
+    correction, so without a lock the correction always lands between the gates and the save."""
+    state = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path)
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    approve_everything(client)
+    real = app_module.finalize_sign_off
+    gates_passed = threading.Event()  # the sign-off computed the gates and is about to save
+    correction_done = threading.Event()
+
+    def finalize_after_waiting(*args: Any, **kwargs: Any) -> Any:
+        gates_passed.set()
+        correction_done.wait(0.5)  # under the lock the correction cannot finish: time out
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(app_module, "finalize_sign_off", finalize_after_waiting)
+    barrier = threading.Barrier(2)
+    replies: dict[str, int] = {}
+
+    def correct() -> None:
+        barrier.wait()
+        assert gates_passed.wait(5)  # send the correction into the sign-off's window
+        reply = client.post(
+            "/api/accounts/411/decision",
+            json={"action": "correct", "line_id": "sofp.inventories", "note": "reclassified"},
+        )
+        replies["correct"] = reply.status_code
+        correction_done.set()
+
+    def sign() -> None:
+        barrier.wait()
+        reply = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+        replies["sign"] = reply.status_code
+
+    threads = [threading.Thread(target=correct), threading.Thread(target=sign)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert replies["sign"] == 200
+    assert replies["correct"] in (200, 409)  # before the sign-off, or refused after it
+    assert state.releases.periods("sample_sal") == [sample_tb.period_end]
+    assert state.store.periods("sample_sal") == [sample_tb.period_end]
+    release = state.releases.load("sample_sal", sample_tb.period_end)
+    saved = state.store.load("sample_sal", sample_tb.period_end)
+    rebuilt = try_release(sample_tb, decisions_from(saved), ifrs, None).statements
+    assert rebuilt is not None
+    assert statements_digest(rebuilt) == release.signoff.statements_sha256
 
 
 def test_a_store_that_refuses_the_save_is_409_without_the_path(

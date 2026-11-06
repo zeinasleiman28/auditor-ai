@@ -14,6 +14,7 @@ Nothing here logs: account codes appear in paths, so the access log is off (serv
 """
 
 import secrets
+import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -79,6 +80,13 @@ class AppState:
     """Year-over-year moves seen so far, by line id, so acknowledged ones keep their text."""
     metrics: RunMetrics | None = None
     """The agent run that proposed this session's mappings; None when the agent did not run."""
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    """Held for the whole of every mutating request (decision, bulk, acknowledge, sign-off).
+
+    The handlers are plain ``def``, so FastAPI runs them in a thread pool; without the lock a
+    correction could land between the sign-off's gates and its save, and the saved mappings
+    would not describe the signed statements (Codex audit, item 2).
+    """
 
 
 # --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
@@ -337,38 +345,40 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     @api.post("/accounts/{code}/decision")
     def decide(code: str, body: DecisionIn) -> DecisionOut:
-        not_signed()
-        row_for(code)
-        old = current_line(code)
-        try:
-            if body.action == "correct":
-                if body.line_id is None or body.note is None:
-                    raise HTTPException(422, "a correction needs a line_id and a note")
-                state.session.correct(code, body.line_id, body.note)
-            else:
-                state.session.apply(code, ReviewAction(body.action))
-        except ReviewError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        record(body.action, code, old, current_line(code), body.note)
-        return DecisionOut(row=RowOut.model_validate(row_for(code)), counts=tally())
+        with state.lock:
+            not_signed()
+            row_for(code)
+            old = current_line(code)
+            try:
+                if body.action == "correct":
+                    if body.line_id is None or body.note is None:
+                        raise HTTPException(422, "a correction needs a line_id and a note")
+                    state.session.correct(code, body.line_id, body.note)
+                else:
+                    state.session.apply(code, ReviewAction(body.action))
+            except ReviewError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            record(body.action, code, old, current_line(code), body.note)
+            return DecisionOut(row=RowOut.model_validate(row_for(code)), counts=tally())
 
     @api.post("/decisions/bulk")
     def bulk(body: BulkIn) -> BulkOut:
-        not_signed()
-        known = {r.code for r in rows()}
-        proposed = {d.account.code for d in state.session.decisions}
-        codes = list(dict.fromkeys(body.codes))  # a repeated code is applied once
-        bad = sorted(c for c in codes if c not in known or c not in proposed)
-        if bad:
-            raise HTTPException(400, f"no proposal for: {', '.join(bad)}")
-        for code in codes:
-            old = current_line(code)
-            try:
-                state.session.apply(code, ReviewAction(body.action))
-            except ReviewError as exc:  # pragma: no cover (every code was checked above)
-                raise HTTPException(400, str(exc)) from exc
-            record(body.action, code, old, current_line(code), None)
-        return BulkOut(applied=len(codes), counts=tally())
+        with state.lock:
+            not_signed()
+            known = {r.code for r in rows()}
+            proposed = {d.account.code for d in state.session.decisions}
+            codes = list(dict.fromkeys(body.codes))  # a repeated code is applied once
+            bad = sorted(c for c in codes if c not in known or c not in proposed)
+            if bad:
+                raise HTTPException(400, f"no proposal for: {', '.join(bad)}")
+            for code in codes:
+                old = current_line(code)
+                try:
+                    state.session.apply(code, ReviewAction(body.action))
+                except ReviewError as exc:  # pragma: no cover (every code was checked above)
+                    raise HTTPException(400, str(exc)) from exc
+                record(body.action, code, old, current_line(code), None)
+            return BulkOut(applied=len(codes), counts=tally())
 
     @api.get("/release")
     def release_view() -> ReleaseOut:
@@ -394,16 +404,21 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     @api.post("/release/acknowledge")
     def acknowledge(body: AcknowledgeIn) -> ReleaseOut:
-        not_signed()
-        try:
-            state.session.acknowledge(body.line_id)
-        except ReviewError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        record("acknowledge", "", body.line_id, body.line_id, None)
-        return release_view()
+        with state.lock:
+            not_signed()
+            try:
+                state.session.acknowledge(body.line_id)
+            except ReviewError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            record("acknowledge", "", body.line_id, body.line_id, None)
+            return release_view()
 
     @api.post("/sign-off")
     def sign_off(body: SignOffIn) -> SignOffOut:
+        with state.lock:
+            return sign_off_locked(body)
+
+    def sign_off_locked(body: SignOffIn) -> SignOffOut:
         not_signed()
         if not body.confirm:
             raise HTTPException(422, "confirm must be true")
