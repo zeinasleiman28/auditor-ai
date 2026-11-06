@@ -260,3 +260,56 @@ Its three questions for Zeina are at the end of the audit file.
 - 14B: `exit=124 elapsed=2400s`, killed at the cap after 9 of 14 batches (p50 247 s, max 462 s;
   69 of 70 accounts proposed, 1 abstained, 0 tool failures). Recorded as "14b: not run" in
   `docs/eval-results.md`, with the partial latency as the reason.
+
+## PR TEXT
+
+Title: `Audit fixes, browser click-through tests, local-model evals`
+
+Branch `fix/codex-audit` from `main` at `b063bd6` (PR D). Tests: **1258 before, 1278 after**
+(`uv run poe check`, coverage 100%), plus **11 browser tests** that `poe check` and CI deselect
+(`uv run pytest -m browser tests/browser -q`: `11 passed in 13.86s`). Log: `docs/increments/fix-e-log.md`.
+
+**Phase 0, local model.** The poster evidence line in `obs-log.md` (qwen2.5:7b-instruct through
+Ollama on CPU, 19 of 19 accounts proposed in one 394 s request). While doing it: the test suite
+read the developer's `.env` and three tests sent the fixture to the model (FINDING-3 there);
+`tests/conftest.py` now isolates every test from `.env` and the `AUDITOR_AI_*` environment,
+with a regression test.
+
+**Phase 1, the five open items of the Codex audit** (`AUDIT-codex.md`), each red test first:
+1. Ingest error messages never carry a code, a name or an amount: row, column and category only
+   (`ingest/amounts.py`, `ingest/loader.py`, `cli._load_hand_mappings`); the loader checks the
+   balance itself so the model's message is never echoed. Sentinel test through `ingest` and
+   `serve`; exact-text assertions and the four truth files moved to the new text. Failure-matrix
+   row 41.
+2. `app.js`: Shift+Arrow after the anchor was filtered out no longer throws (the anchor restarts
+   at the focused row; the filter resets it); line searches carry a sequence number and a stale
+   reply is dropped. Node-run tests of the extracted functions.
+3. One `threading.Lock` per session, held for the whole of every mutating route. Test: a
+   correction sent inside the sign-off's window; without the lock the saved mappings do not
+   rebuild the signed statements. Failure-matrix row 42.
+4. Recoverable sign-off: the mappings and the release pair are saved first and the release is
+   signed; a failed export is `SignOffResult.export_error`, a warning in `review` and in the
+   page, and `retry_export` (a second `POST /api/sign-off`, or the "Export again" button) writes
+   the workbook from the saved sign-off without touching the three files. Failure-matrix row 43.
+5. The empty "needs review" tab says why (no saved mappings, the agent did not run) and names
+   `--agent`; `empty_queue_reason` on the view model, `EngagementOut.empty_reason`.
+
+**Phase 2, the Step B4 click-through as tests** (`tests/browser/`, marker `browser`, playwright +
+chromium as a dev dependency only). Two real servers on a free loopback port (`auditor-ai serve`
+itself without the agent; `create_app` over a seeded session), the ten B4 items in order. Two UI
+bugs found and fixed: Copy as TSV copied four columns (three now), and choosing a line after
+typing the note blanked the note.
+
+**Phase 3, Audit B** on this branch vs `main` (`docs/increments/inc5-audit.md`): PASS, no FAIL;
+the route × (token, origin, lock) table is there; five L items are on the roadmap.
+
+**Phase 4, 7B vs 14B.** Two rows in `docs/eval-results.md`, same fixtures and settings as the
+inc4 row, machine "CPU, 32 GB RAM, no GPU":
+- qwen2.5:7b-instruct: accuracy 89.9% (98/109), rare lines 100%, 0 undetected errors, abstention 1.8%, 0 unproposed, latency per batch p50 110.56 s / p95 236.92 s, 1,522 s in all.
+- qwen2.5:14b-instruct: **not run** to completion: the run exceeded the 40-minute cap (9 of 14 batches, p50 247 s per batch, 69 of 70 accounts proposed, 0 tool failures), so the row records that, not an accuracy.
+
+**Last commit:** the revert of `54f02ed` (restores the push/merge blocks in `.claude/settings.json`).
+
+**What Zeina does herself:** the manual click-through once more on the merged `main` (the
+tests cover the ten items, a person still looks at the page); the poster with the summary line;
+Company A end to end on the local model; the three questions at the end of `inc5-audit.md`.
