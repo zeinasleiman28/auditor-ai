@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import shutil
 import urllib.error
 from collections.abc import Iterator
@@ -18,6 +19,7 @@ from auditor_ai.config import Settings, get_settings
 from auditor_ai.mapping import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage, MappingStore
 from auditor_ai.mapping import anthropic_client as adapter_module
 from auditor_ai.mapping import local_client as local_client_module
+from auditor_ai.observability import ALLOWED_KEYS
 from auditor_ai.review import ReleaseStore, read_from
 from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
 
@@ -868,3 +870,151 @@ def test_serve_builds_the_same_session_as_review(
     assert len(states[0].notes) == 3  # delimiter, header row, totals row
     assert states[0].propose_summary.startswith("No saved mappings")
     assert states[0].export_path is None
+
+
+# --- Observability: the summary line and --metrics-out -----------------------------------------
+
+
+class GuessingAdapter:
+    """Maps every account to revenue at 0.5; 7 input and 3 output tokens per request."""
+
+    model = "fake"
+
+    def complete(self, request: LLMRequest) -> LLMReply:
+        accounts = json.loads(request.user)["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "abstain": False,
+                "line_id": "pl.revenue",
+                "confidence": 0.5,
+                "rationale": "guess",
+            }
+            for a in accounts
+        ]
+        return LLMReply(json.dumps({"mappings": mappings}), self.model, LLMUsage(7, 3, 0, 0))
+
+
+class TimingOutAdapter:
+    model = "fake"
+
+    def complete(self, request: LLMRequest) -> LLMReply:
+        raise LLMError(LLMErrorKind.TIMEOUT)
+
+
+def fake_backend(monkeypatch: pytest.MonkeyPatch, adapter: Any) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
+    monkeypatch.setattr(
+        adapter_module.AnthropicClient, "from_settings", classmethod(lambda cls, s=None: adapter)
+    )
+
+
+def every_key(node: Any) -> set[str]:
+    if isinstance(node, dict):
+        return set(node) | {k for v in node.values() for k in every_key(v)}
+    if isinstance(node, list):
+        return {k for v in node for k in every_key(v)}
+    return set()
+
+
+AGENT_RUN = ("run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent")
+
+
+def summary_lines(err: str) -> list[str]:
+    return [line for line in err.splitlines() if line.startswith("agent: ")]
+
+
+def test_the_summary_line_and_metrics_file_carry_no_account(
+    private_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_backend(monkeypatch, GuessingAdapter())
+    target = tmp_path / "metrics.json"
+    code, _, err = run(*AGENT_RUN, "--metrics-out", str(target))
+    assert code == EXIT_BLOCKED, err
+    (line,) = summary_lines(err)
+    assert line.startswith("agent: 19 accounts, 19 proposed, 0 abstained, 0 unproposed, p50 ")
+    assert ", tokens 7/3, tool failures 0, cost n/a, trace " in line  # "fake" has no price
+    trace = line.rsplit("trace ", 1)[1]
+    assert len(trace) == 32
+    text = target.read_text(encoding="utf-8")
+    data = json.loads(text)
+    assert data["trace_id"] == trace
+    assert data["batches"][0]["backend"] == "anthropic"
+    assert every_key(data) <= ALLOWED_KEYS | {"batches", "started_at"}
+    truth = load_truth(FIXTURES / f"tb_small_usd{TRUTH_SUFFIX}")
+    assert len(truth.mappings) == 19
+    for account_code in truth.mappings:
+        assert f'"{account_code}"' not in text
+        assert re.search(rf"\b{account_code}\b", err) is None
+    for value in ("Sample Trading", "70000", "sample_sal", "tb_small_usd"):
+        assert value not in text
+        assert value not in err
+
+
+def test_a_failed_batch_is_a_tool_failure_in_the_summary_line(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_backend(monkeypatch, TimingOutAdapter())
+    code, _, err = run(*AGENT_RUN)
+    assert code == EXIT_BLOCKED
+    (line,) = summary_lines(err)
+    assert line.startswith("agent: 19 accounts, 0 proposed, 0 abstained, 19 unproposed, p50 ")
+    assert ", tool failures 1, cost n/a, trace " in line
+
+
+def test_without_the_agent_there_is_no_summary_line_and_no_metrics_file(
+    private_dir: Path, tmp_path: Path
+) -> None:
+    target = tmp_path / "metrics.json"
+    code, _, err = run(
+        "run",
+        str(SMALL),
+        *COMMON,
+        "--currency",
+        "USD",
+        "--client",
+        "sample_sal",
+        "--metrics-out",
+        str(target),
+    )
+    assert code == EXIT_BLOCKED
+    assert summary_lines(err) == []
+    assert f"metrics: the agent did not run; nothing written to {target}" in err
+    assert not target.exists()
+
+
+def test_serve_and_review_print_the_summary_line_at_the_end(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_backend(monkeypatch, GuessingAdapter())
+    _, _, err = serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
+    assert len(summary_lines(err)) == 1
+
+    class Stops:
+        def __init__(self, session: Any, read: Any, out: Any) -> None:
+            pass
+
+        def review_mappings(self) -> bool:
+            return False
+
+    monkeypatch.setattr(cli_module, "TerminalReview", Stops)
+    _, out, err = review([], *REVIEW_ARGS, "--reviewer", "Zeina", "--agent")
+    assert "Review stopped; nothing was saved." in out
+    assert len(summary_lines(err)) == 1
+
+
+def test_the_run_summary_is_logged_as_json_at_info(
+    private_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_backend(monkeypatch, GuessingAdapter())
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+    get_settings.cache_clear()
+    code, _, err = run(*AGENT_RUN)
+    assert code == EXIT_BLOCKED
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    events = [r["event"] for r in logged]
+    assert events == ["batch", "run_summary"]
+    summary = logged[-1]
+    assert (summary["total_accounts"], summary["tool_failures"], summary["cost"]) == (19, 0, None)
+    assert summary["trace_id"] == logged[0]["trace_id"] == summary_lines(err)[0].rsplit(" ", 1)[1]
+    assert set(summary) <= ALLOWED_KEYS

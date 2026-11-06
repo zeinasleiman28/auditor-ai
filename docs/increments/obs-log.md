@@ -197,6 +197,24 @@ Baseline on `main` after PR C (`e052dc1`, 6 Nov 2026): `1220 passed in 14.95s`.
   account's code, name or amount on stderr). `test_the_app_module_never_logs` unchanged.
 - `poe check`: `1245 passed in 29.11s`, coverage 100%.
 
+### STEP 4 (6 Nov 2026): obs(step 4): the CLI summary line, the run_summary record and --metrics-out
+- `cli.py`: `--metrics-out PATH` on `run`, `review`, `serve`; `_agent_decisions` builds the
+  `RunMetrics` (started-at taken before the call); `_propose` returns a `Proposed` (decisions,
+  abstention reasons, metrics or None); `_run`, `_review`, `_serve` take `err` and end, in a
+  `finally`, with `_report_metrics`: the summary line on stderr, the `run_summary` record at
+  INFO through `get_logger()`, and the JSON file when asked. Without the agent nothing is
+  printed, and `--metrics-out` is reported as not written (ASSUMPTION-6).
+- Red: `5 failed, 44 deselected in 4.03s`. Green: `5 passed` in `tests/unit/test_cli.py`:
+  `test_the_summary_line_and_metrics_file_carry_no_account` (exactly one `agent:` line, its
+  numbers, a 32-char trace shared with the file, every key at every depth in `ALLOWED_KEYS |
+  {batches, started_at}`, none of the fixture's 19 codes quoted in the file or as a word on
+  stderr, no entity, amount, client id or file name in either); a timeout batch gives
+  `19 unproposed` and `tool failures 1`; without `--agent` no line and the not-written notice;
+  `serve` and a stopped `review` each print the line once; at INFO the log holds one `batch` and
+  one `run_summary` record with the same trace id as the line and only allowed keys.
+- `test_review_signs_off_saves_and_exports` and the `Agent:` line tests pass unchanged.
+- `poe check`: `1250 passed in 29.23s`, coverage 100%.
+
 ## ASSUMPTIONS
 
 - ASSUMPTION-1: the spec's `outcome` list omits `rate_limit`, `server_error` and `refusal`, three
