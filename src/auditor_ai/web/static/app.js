@@ -301,8 +301,9 @@
   }
 
   async function copyTsv() {
+    // Three columns, code / name / proposed line, so a paste into a sheet lines up (B4 item 6).
     const lines = [...S.selected].map(rowByCode).filter(Boolean)
-      .map((r) => [r.code, r.name, r.line_title || "", r.status].join("\t"));
+      .map((r) => [r.code, r.name, r.line_title || ""].join("\t"));
     const text = lines.join("\n");
     try {
       await navigator.clipboard.writeText(text);
