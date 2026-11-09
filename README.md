@@ -142,8 +142,10 @@ pipeline, fabricated trial balances with validated ground truth in
 next period, the LLM mapping agent behind a provider seam with a local model as
 the production path (cloud switch off by default), Excel export, the
 `auditor-ai` command and the review screen, in the terminal and in the browser, with a recorded sign-off. Tested with 100%
-coverage, Hypothesis property tests and mutation testing. Not implemented
-yet: PDF export, observability. Run `uv run poe eval` for the
+coverage, Hypothesis property tests and mutation testing. Observability is
+built without a platform (the summary line, `--metrics-out`, the allow-listed
+JSON log, `GET /api/metrics`; see "What a run measures"). Not implemented
+yet: PDF export. Run `uv run poe eval` for the
 evaluation harness on the synthetic set. See
 [docs/roadmap.md](docs/roadmap.md) for the build order,
 [docs/architecture.md](docs/architecture.md) for the design and

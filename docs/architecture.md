@@ -3,12 +3,14 @@
 Auditor AI turns a client's trial balance into draft full IFRS financial
 statements (the framework adopted in Lebanon).
 
-Status: deterministic core and ingest implemented: domain contracts,
-configuration, the taxonomy loader, CSV/Excel ingest (`ingest`), chart rules and
-triage (`mapping`), and the statement builder, release gates and release
-pipeline (`statements`). The LLM agent,
-export, the review UI and observability are docstrings describing their future
-responsibility (see [roadmap](roadmap.md)).
+Status (9 Nov 2026): roadmap steps 1 to 9 and increments 4, 5 and 5c are built:
+domain contracts, configuration, the taxonomy loader, CSV/Excel ingest, chart rules
+and triage, the statement builder, six release gates and the release pipeline, the
+LLM mapping agent with a local model as the production path, Excel export, the
+terminal and browser review with a recorded sign-off, and observability without a
+platform (per-batch metrics, an allow-listed JSON log, one trace id per run). Not
+built: PDF export, the roadmap's later increments. The status table in
+[roadmap](roadmap.md) is the one place that is kept current.
 
 ## Design principles (non-negotiable)
 
@@ -37,7 +39,7 @@ responsibility (see [roadmap](roadmap.md)).
 8. **Client data is confidential.** Real TBs are never committed, secrets live
    only in `.env`, and nothing sensitive is logged.
 
-## Planned pipeline
+## Pipeline
 
 ```mermaid
 flowchart LR
@@ -66,14 +68,17 @@ field that can carry an amount.
 | `auditor_ai.domain` | Pydantic contracts: `TrialBalanceRow`, `TrialBalance`, `MappingDecision`. |
 | `auditor_ai.config` | All configuration (pydantic-settings, `AUDITOR_AI_` env vars). |
 | `auditor_ai.ingest` | Read client CSV/Excel exports safely into a validated `TrialBalance`, with row-numbered errors and reviewer notes (implemented). |
-| `auditor_ai.mapping` | Chart rules (data in `taxonomies/charts/`), triage, saved per-client mappings and their reuse as `prior_year` proposals, the LLM mapping agent behind the `LLMClient` seam with the Anthropic adapter (implemented). |
+| `auditor_ai.mapping` | Chart rules (data in `taxonomies/charts/`), triage, saved per-client mappings and their reuse as `prior_year` proposals, the LLM mapping agent behind the `LLMClient` seam; `LocalClient` (Ollama or any OpenAI-compatible server on loopback or the LAN) is the production path, the Anthropic adapter is for synthetic data and evals only (implemented). |
+| `auditor_ai.netguard` | `host_kind(url)`: loopback, private, public, name or invalid, from the URL text alone; the guard the local client and `serve` apply. |
 | `auditor_ai.statements` | Builder, six release gates, release pipeline (implemented). |
 | `auditor_ai.export` | Excel workbook of released statements with formula-injection defence (implemented); PDF (planned). |
 | `auditor_ai.evals` | Mapping-quality metrics, oracle and local-model clients, and the `auditor-ai-eval` runner (tests and evaluations only). |
-| `auditor_ai.review` | Review session, terminal review screen, sign-off record and the release store of signed statements (the next period's prior year). |
-| `auditor_ai.cli` | `auditor-ai ingest`, `run` and `review`: from a file to a reviewer report, a review with recorded sign-off, saved mappings and an export. |
+| `auditor_ai.review` | Review session, terminal review screen, sign-off record and the release store of signed statements (the next period's prior year); `finalize_sign_off` is the only path that writes a release. |
+| `auditor_ai.web` | The browser review queue over `ReviewSession` (ADR 0007): FastAPI routes behind a per-run token and an origin check, loopback only, access log off, a framework-free page. |
+| `auditor_ai.cli` | `auditor-ai ingest`, `run`, `review` and `serve`: from a file to a reviewer report, a review with recorded sign-off (terminal or browser), saved mappings and an export. |
 | `auditor_ai.taxonomy` | Load and validate framework YAML from `taxonomies/`. |
-| `auditor_ai.observability` | Structured, redacted logging; timings; LLM cost metrics. |
+| `auditor_ai.observability` | `BatchMetrics` per model request and `RunMetrics` per run (p50/p95 latency, tokens, tool failures, `Decimal` cost) under one trace id; the `auditor_ai` JSON logger whose formatter drops every key outside `ALLOWED_KEYS` (ADR 0008). |
+| `auditor_ai.synthetic` | Fabricated fixtures and their ground truth (tests and evals only). |
 
 ## Taxonomy line ids
 
