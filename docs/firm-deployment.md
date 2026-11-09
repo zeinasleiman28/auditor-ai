@@ -1,47 +1,154 @@
 # Running Auditor AI in the firm (Windows, one machine)
 
-Nothing in this setup sends client data off the machine: the model runs locally and the
-tool refuses any model address outside the firm's own network.
+An executable checklist: one numbered step, one command, the line you should see. Commands
+are for PowerShell, typed in the project folder unless the step says otherwise. Dates and
+names in angle brackets are yours to replace; the dates shown are the 2025 financial year.
 
-1. **Install uv** (manages Python for you): in PowerShell,
-   `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`,
-   then close and reopen PowerShell.
+## What never leaves the machine
+
+- The trial balance, the account names and amounts, the saved mappings, the signed
+  statements and the sign-off records. They live under `data\private\` and nowhere else.
+- The model runs on this machine (Ollama). The tool refuses any model address that is not
+  `localhost`, `127.0.0.0/8`, `::1`, `10/8`, `172.16/12` or `192.168/16`, before a single
+  request is sent, and there is no setting that overrides that (`src/auditor_ai/netguard.py`).
+- Amounts never reach the model at all, local or not: it sees `{code, name, balance_side,
+  currency}` per account and may only answer with a statement line, a confidence and a
+  reason. Every number in the statements is computed by plain code from the TB rows.
+- Nothing is logged about an account: the only log is a metrics log whose keys are an
+  allow-list (`docs/observability.md`), and the review server keeps no access log.
+
+## Install (once, about 20 minutes plus the model download)
+
+1. **Install uv** (it installs Python itself). In PowerShell:
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+   Close and reopen PowerShell, then:
+   ```powershell
+   uv --version
+   ```
+   Expect: `uv 0.12.23 (...)` or newer.
+
 2. **Install Ollama** from <https://ollama.com/download> (the Windows installer). It runs in
    the background and listens on `127.0.0.1:11434` only.
-3. **Pull the model** chosen in `docs/eval-results.md`: `ollama pull qwen2.5:7b-instruct`
-   (about 4.7 GB, once). `ollama list` shows the exact tag to use below.
-4. **Get the code**: `git clone <repo-url> auditor-ai`, `cd auditor-ai`, `uv run poe install`.
-5. **Create `.env`** in that folder (copy `.env.example`) and set at least:
+   ```powershell
+   ollama --version
+   ```
+   Expect: `ollama version is 0.23.2` or newer.
+
+3. **Pull the model** measured in `docs/eval-results.md` (about 4.7 GB, once):
+   ```powershell
+   ollama pull qwen2.5:7b-instruct
+   ollama list
+   ```
+   Expect: `pull` ends with `success`; `list` shows a row starting `qwen2.5:7b-instruct`.
+   That exact tag goes into `.env` in step 5.
+
+4. **Get the code** (the repository URL comes from Zeina):
+   ```powershell
+   git clone <repo-url> auditor-ai
+   cd auditor-ai
+   uv sync --locked
+   uv run auditor-ai --help
+   ```
+   Expect: `uv sync` ends with `Installed ... packages`; the help starts with
+   `usage: auditor-ai [-h] {ingest,run,review,serve} ...`.
+
+5. **Create `.env`** in that folder: copy `.env.example` to `.env` and set these lines (keep
+   `AUDITOR_AI_CLOUD_LLM_ENABLED=false` and `AUDITOR_AI_LLM_API_KEY` empty):
    ```
    AUDITOR_AI_LLM_BACKEND=local
+   AUDITOR_AI_LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1
+   AUDITOR_AI_LOCAL_LLM_API=openai
    AUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct
    AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS=900
    AUDITOR_AI_LLM_BATCH_SIZE=10
+   AUDITOR_AI_LOG_LEVEL=WARNING
+   AUDITOR_AI_EVAL_MACHINE=<CPU, RAM, GPU or "no GPU">
    ```
-   Leave `AUDITOR_AI_CLOUD_LLM_ENABLED=false` and `AUDITOR_AI_LLM_API_KEY` empty. On a machine
-   without a dedicated GPU a batch of 10 accounts takes a few minutes; that is expected.
-6. **Where client files live**: `data/private/` inside the folder. It is ignored by git, and
-   the tool writes the saved mappings, the signed statements and the sign-off records there,
-   one folder per client id (`data/private/mappings/<client>/`, `data/private/releases/<client>/`).
-   Back that folder up like any client file. Never copy it into the repository.
-7. **Who runs it**: the accountant reviewing the client, under their own name:
+   `.env` is ignored by git. On a machine without a dedicated GPU a batch of 10 accounts
+   takes one to four minutes; that is expected (`docs/eval-results.md`, reading note 6).
+
+6. **Check the model answers in the required format** (two invented accounts, no client
+   data):
+   ```powershell
+   uv run auditor-ai-eval --client local --smoke
    ```
-   uv run auditor-ai serve data\private\<client>.xlsx --client <client-id> --reviewer "Full Name" ^
-     --entity "<Client name>" --period-start 2025-01-01 --period-end 2025-12-31 --agent --export data\private\<client>-signed.xlsx
+   Expect the line `  schema accepted     yes`. If it says `no (...)`, set
+   `AUDITOR_AI_LOCAL_LLM_API=ollama` in `.env` and run it again.
+
+7. **Dry run on the fabricated sample** (committed, not client data):
+   ```powershell
+   uv run auditor-ai ingest data\synthetic\tb_small_usd.csv --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD
    ```
-   It prints one address (`http://127.0.0.1:8765/#token=...`) and opens it in the browser;
-   the review happens there and ends with the sign-off form. The address works on this
-   machine only and only while the command runs; close the terminal to stop it.
-   (`auditor-ai review` with the same options is the terminal version of the same thing.)
-   `--client` is a short id (`acme_sal`), the same every period, so last period's approved
-   mappings are proposed first and only new or changed accounts reach the model.
-8. **First run of a new model**: `uv run auditor-ai-eval --client local --smoke` checks that the
-   model answers in the required format before any client file is touched. "schema accepted:
-   yes" means go; "no" means set `AUDITOR_AI_LOCAL_LLM_API=ollama` in `.env` and try again.
-9. **What to send back for the project**: only the aggregate evaluation output of
-   `uv run auditor-ai-eval --client local` (the summary block it prints and the JSON under
-   `evals/results/`): counts, rates, tokens and timings. It contains no account names, amounts
-   or client ids. Never send a file from `data/private/`.
-10. **If something refuses to run**: the message names the setting to fix
-    (`AUDITOR_AI_LLM_BACKEND`, `AUDITOR_AI_LOCAL_LLM_MODEL`, "is not local", "run `ollama pull`").
-    Exit code 3 is always configuration, never data.
+   Expect the first line `Read 19 account rows for Sample Trading SAL, 2025-01-01 to
+   2025-12-31.` and `  USD: debits 228500.00, credits 228500.00`.
+
+## Each client, each period
+
+8. **Put the client's export** under `data\private\` (for example
+   `data\private\<client-id>.xlsx`). The folder is ignored by git; the tool writes the saved
+   mappings, the signed statements and the sign-off records there too, one folder per client
+   id (`data\private\mappings\<client-id>\`, `data\private\releases\<client-id>\`). Back it
+   up like any client file. `<client-id>` is a short id in lowercase letters, digits, `_`
+   and `-` (`acme_sal`), the same every period: last period's approved mappings are proposed
+   first and only new or changed accounts reach the model.
+
+9. **Read the file first**, nothing else happens:
+   ```powershell
+   uv run auditor-ai ingest data\private\<client-id>.xlsx --entity "<Client name>" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD
+   ```
+   Expect `Read N account rows ...` and a list of notes (header row found, totals row skipped,
+   parent accounts skipped). An error names the row and the kind of problem (`row 12: debit:
+   not an amount in format 1,234.50`) and exits with code 2; fix the export and run again.
+   Add `--number-format "1 234,50"` for French numbers, `--sheet <name>` for a workbook with
+   several sheets, and drop `--currency` when the file has a currency column.
+
+10. **Review in the browser**, under your own name:
+    ```powershell
+    uv run auditor-ai serve data\private\<client-id>.xlsx --client <client-id> --reviewer "<Your full name>" --entity "<Client name>" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --agent --export data\private\<client-id>-signed.xlsx
+    ```
+    Expect, after the model has answered (minutes, see step 5):
+    `Review queue: http://127.0.0.1:8765/#token=...` and
+    `One process, one trial balance, one reviewer. Stop it with Ctrl+C.` The browser opens
+    on that address; it works on this machine only and only while the command runs.
+    Keys: ↑ ↓ move, A approve, R reject, E edit (pick a line, type why), S skip. A line the
+    chart rules forbid is greyed with the reason; choosing it anyway is allowed but recorded
+    as an override on the mapping. The Release view shows the gates; the sign-off form opens
+    when every gate passes. (`uv run auditor-ai review` with the same options is the
+    terminal version.)
+
+11. **After the sign-off**, the terminal prints `agent: N accounts, ... trace <id>` on its
+    last line and three files exist under `data\private\`:
+    `mappings\<client-id>\<version>.yaml`, `releases\<client-id>\<period>.statements.json`,
+    `releases\<client-id>\<period>.signoff.yaml`, plus the exported workbook. Check:
+    ```powershell
+    git status --short
+    ```
+    Expect: nothing under `data/private/` is listed. If it is, stop and call Zeina.
+
+## What to send back to Zeina (for the project only)
+
+Aggregate numbers only, never a file from `data\private\`:
+
+- the one `agent: ...` summary line from the end of a run (counts, latency, tokens, trace id;
+  it has no account, amount or client id in it);
+- the metrics JSON written by adding `--metrics-out data\metrics.json` to the `serve` or
+  `review` command (one record per model request: latency, tokens, outcome; no account
+  field exists in it);
+- the evaluation summary of `uv run auditor-ai-eval --client local` (it runs on the
+  fabricated fixtures only) and its JSON under `evals\results\`.
+
+## If something refuses to run
+
+| You see | Do |
+|---|---|
+| `error: the agent cannot run: disabled: no model backend selected; set AUDITOR_AI_LLM_BACKEND=local ...` (exit 3) | Step 5: `.env` is missing or not in the project folder. |
+| `error: the agent cannot run: client_error: <host> is not local; allowed: localhost, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16` (exit 3) | Step 5: `AUDITOR_AI_LOCAL_LLM_BASE_URL` points outside the machine; it must be `http://127.0.0.1:11434/v1`. |
+| `error: ... AUDITOR_AI_LOCAL_LLM_MODEL` (exit 3) | Step 5: the model tag is missing; copy it from `ollama list`. |
+| `error: port 8765 is in use on 127.0.0.1; is another serve running? Pass --port with a free port` (exit 3) | Close the other review, or add `--port 8766`. |
+| `agent: ... 19 unproposed ... tool failures 1` and `FAIL  mapping_coverage` | Ollama is not running, the model is not pulled (`ollama pull qwen2.5:7b-instruct`), or the batch timed out: raise `AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS` or lower `AUDITOR_AI_LLM_BATCH_SIZE`. |
+| `row N: ...` (exit 2) | The export itself: open row N in Excel. |
+
+Exit codes: 0 signed (or ready), 1 blocked or not signed, 2 the file could not be read,
+3 a setting or an argument. Exit 3 is always configuration, never client data.
