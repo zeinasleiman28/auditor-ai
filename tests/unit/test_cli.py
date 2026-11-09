@@ -1030,6 +1030,19 @@ def every_key(node: Any) -> set[str]:
     return set()
 
 
+def without_timings(node: Any) -> Any:
+    """The same record with every measured latency zeroed.
+
+    A clock reading such as ``3.97000003431458e-05`` can spell an amount by chance (it did:
+    ``70000``), and a latency cannot carry client data, so the sentinel search skips them.
+    """
+    if isinstance(node, dict):
+        return {k: 0 if k.endswith("latency_s") else without_timings(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [without_timings(v) for v in node]
+    return node
+
+
 AGENT_RUN = ("run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent")
 
 
@@ -1049,8 +1062,8 @@ def test_the_summary_line_and_metrics_file_carry_no_account(
     assert ", tokens 7/3, tool failures 0, cost n/a, trace " in line  # "fake" has no price
     trace = line.rsplit("trace ", 1)[1]
     assert len(trace) == 32
-    text = target.read_text(encoding="utf-8")
-    data = json.loads(text)
+    data = json.loads(target.read_text(encoding="utf-8"))
+    text = json.dumps(without_timings(data))
     assert data["trace_id"] == trace
     assert data["batches"][0]["backend"] == "anthropic"
     assert every_key(data) <= ALLOWED_KEYS | {"batches", "started_at"}
