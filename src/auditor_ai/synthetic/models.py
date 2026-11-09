@@ -134,6 +134,9 @@ class FixtureTruth(BaseModel):
     """Accounts fed as untriaged proposals (see ``Proposal``) instead of approved truth."""
     expected_flags: dict[Code, tuple[Quoted, ...]] = {}
     """Substrings that triage must put in each proposal's flags."""
+    split: Literal["dev", "held_out"] = "dev"
+    """The evaluation bucket. ``held_out`` fixtures were never used as prompt examples and
+    the eval reports their accuracy separately from ``dev`` (``evals/README.md``)."""
 
     outcome: Outcome
     expected_errors: tuple[Quoted, ...] = ()

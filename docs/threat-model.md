@@ -1,6 +1,8 @@
 # Threat model
 
-Status: **stub.** To be completed before the first real client TB is processed.
+Status: **current for the code on main (9 Nov 2026)**: the LLM boundary, the local web UI and
+the existing controls below are the ones the tests enforce (`docs/failure-matrix.md` names
+the test per row). It is revisited before the first real client TB is processed.
 
 ## Assets
 

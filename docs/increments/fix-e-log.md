@@ -313,3 +313,35 @@ inc4 row, machine "CPU, 32 GB RAM, no GPU":
 **What Zeina does herself:** the manual click-through once more on the merged `main` (the
 tests cover the ten items, a person still looks at the page); the poster with the summary line;
 Company A end to end on the local model; the three questions at the end of `inc5-audit.md`.
+
+## PHASE 5 (6 Nov 2026): PR E, Audit C
+
+- Last commit before the push: `22e0cc1 Revert "chore: allow gh pr and git push for this run"`
+  (`.claude/settings.json` back to attribution-off only). Push, PR E #38, CI green on the
+  first run (lint/format/types, Semgrep, gitleaks, tests on ubuntu and windows), merged with a
+  merge commit: `main` at `8d2d38d`, `1278 passed, 11 deselected in 43.75s`.
+- Audit C (Step B9, fresh-context, read-only subagent): `AUDIT-week.md` (229 lines, untracked).
+  Verdict PASS with one FAIL (stale status prose in `docs/architecture.md`, `README.md`,
+  `docs/threat-model.md`, the CLAUDE.md approved-dependency line) and one new H demo risk (a
+  second `serve` on a busy port prints a URL and token before uvicorn fails to bind). Nothing
+  fixed from it, by instruction; it feeds Step C3.
+
+## DONE LIST (6 Nov 2026)
+
+1. PRs merged: PR C #36 (increment 5, 1220 tests), PR D #37 (observability, 1258), PR E #38
+   (this branch, 1278 unit tests plus 11 browser tests deselected by default).
+2. Browser run line: `uv run pytest -m browser tests/browser -q` → `11 passed in 13.86s`
+   (ten B4 items; item 1 on both servers; two UI bugs fixed on the way).
+3. Eval rows (`docs/eval-results.md`, CPU, 32 GB RAM, no GPU): 7B 89.9% (98/109), rare 100%,
+   0 undetected errors, 1.8% abstained, p50 110.56 s / p95 236.92 s per batch; 14B: not run
+   (exceeded the 40-minute cap after 9 of 14 batches, p50 247 s per batch).
+4. Audit C top 5, by demo risk: (1) refuse a busy port before printing the URL, with a test
+   and matrix row 44; (2) correct the stale status prose in architecture.md, README,
+   threat-model.md and the CLAUDE.md dependency line; (3) a held-out split in the eval truth
+   files with its own columns; (4) name a chart-rule violation on a human correction as a
+   warning; (5) run the model-free evals as a CI step.
+5. Zeina herself: a manual click-through on the merged `main` to confirm what the tests saw;
+   the poster (summary line in `obs-log.md` item 7, eval rows above); Company A end to end on
+   the local model inside her machine (Step C4).
+6. Zeina also: the questions in `inc5-audit.md` (3) and `AUDIT-week.md` (4), and this branch
+   `docs/fix-e-finish` (the B9 row and this list; committed, not pushed: it is hers to PR).

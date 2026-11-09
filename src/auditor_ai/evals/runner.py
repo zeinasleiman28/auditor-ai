@@ -138,6 +138,7 @@ class EvalReport:
             "abstention_rate": self.totals.abstention_rate,
             "review_load": self.totals.review_load,
             "calibration_accuracy": self.totals.calibration.accuracy(),
+            "accuracy_by_split": self.totals.accuracy_by_split(),
         }
         data["total_cost_usd"] = _money_text(self.total_cost_usd)
         for run, fixture in zip(data["fixtures"], self.fixtures, strict=True):
@@ -222,6 +223,7 @@ def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Har
         triaged,
         harness.rare,
         abstained={a.code for a in result.abstained},
+        split=truth.split,
     )
     released = try_release(tb, mapping_decisions(truth, tb), harness.taxonomy)
     return FixtureRun(
@@ -398,6 +400,7 @@ def run_prior_year(settings: Settings | None = None, directory: Path | None = No
         current.acceptable,
         triaged,
         rare_lines(t.mappings for t in evaluable(corpus.truths)),
+        split=current.split,
     )
     released = try_release(tb, mapping_decisions(current, tb), corpus.taxonomy)
     run = FixtureRun(
@@ -500,6 +503,9 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
         file=out,
     )
     print(f"  accuracy            {_percent(t.accuracy)} ({t.correct}/{t.accounts})", file=out)
+    for name, accuracy in t.accuracy_by_split().items():
+        count = f"({t.split_correct.get(name, 0)}/{t.split_accounts[name]})"
+        print(f"  accuracy {name:<11}{_percent(accuracy)} {count}", file=out)
     print(
         f"  rare-line accuracy  {_percent(t.rare_accuracy)} ({t.rare_correct}/{t.rare_accounts})",
         file=out,

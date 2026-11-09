@@ -84,6 +84,8 @@ class FixtureScore:
     calibration: Calibration
     abstained: int = 0
     """Accounts the model declined to map; they go to the accountant unmapped."""
+    split: str = "dev"
+    """The fixture's evaluation bucket (``FixtureTruth.split``): ``dev`` or ``held_out``."""
 
     @property
     def accuracy(self) -> float | None:
@@ -121,12 +123,14 @@ def score_fixture(  # noqa: PLR0913 (one optional extra, keyword-only)
     rare: frozenset[str],
     *,
     abstained: AbstractSet[str] = frozenset(),
+    split: str = "dev",
 ) -> FixtureScore:
     """Score triaged proposals against the fixture's truth.
 
     ``abstained`` holds the codes the model declined to map. An abstained code
     outside the truth is ignored; one that also has a decision is a bug in the
-    caller, since every account belongs to exactly one bucket.
+    caller, since every account belongs to exactly one bucket. ``split`` is the
+    fixture's evaluation bucket, carried into the totals.
     """
     by_code = {d.account.code: d for d in triaged if d.account.code in truth}
     abstained_here = {code for code in abstained if code in truth}
@@ -167,6 +171,7 @@ def score_fixture(  # noqa: PLR0913 (one optional extra, keyword-only)
         unproposed=len(truth) - len(by_code) - len(abstained_here),
         calibration=Calibration(counts, correct_by_bucket),
         abstained=len(abstained_here),
+        split=split,
     )
 
 
@@ -186,10 +191,20 @@ class Totals:
     unproposed: int
     calibration: Calibration
     abstained: int = 0
+    split_accounts: dict[str, int] = field(default_factory=dict)
+    split_correct: dict[str, int] = field(default_factory=dict)
+    """Truth accounts and correct proposals per evaluation bucket (``dev``, ``held_out``)."""
 
     @property
     def accuracy(self) -> float | None:
         return self.correct / self.accounts if self.accounts else None
+
+    def accuracy_by_split(self) -> dict[str, float | None]:
+        """Accuracy per evaluation bucket; a held-out score is the one to quote."""
+        return {
+            name: (self.split_correct.get(name, 0) / n if n else None)
+            for name, n in self.split_accounts.items()
+        }
 
     @property
     def needs_review(self) -> int:
@@ -224,11 +239,15 @@ class Totals:
 def totals(scores: Sequence[FixtureScore]) -> Totals:
     counts: dict[str, int] = {}
     correct: dict[str, int] = {}
+    split_accounts: dict[str, int] = {}
+    split_correct: dict[str, int] = {}
     for score in scores:
         for name, n in score.calibration.counts.items():
             counts[name] = counts.get(name, 0) + n
         for name, n in score.calibration.correct.items():
             correct[name] = correct.get(name, 0) + n
+        split_accounts[score.split] = split_accounts.get(score.split, 0) + score.accounts
+        split_correct[score.split] = split_correct.get(score.split, 0) + score.correct
     return Totals(
         fixtures=len(scores),
         accounts=sum(s.accounts for s in scores),
@@ -242,4 +261,6 @@ def totals(scores: Sequence[FixtureScore]) -> Totals:
         unproposed=sum(s.unproposed for s in scores),
         calibration=Calibration(counts, correct),
         abstained=sum(s.abstained for s in scores),
+        split_accounts=split_accounts,
+        split_correct=split_correct,
     )

@@ -318,9 +318,10 @@ reference is never copied without review.
     `Decimal` data in `evals/clients.py`; an unknown model gets no cost, a
     local model costs 0. `--client prior-year` is the no-model baseline and
     `--smoke` checks a model honours the schema. Results: `docs/eval-results.md`.
-  - Follow-ups: the rule-based keyword baseline and a development/test split
-    from the original plan; a run against real TBs from `data/private/`
-    once they arrive.
+  - Held-out split (9 Nov 2026): `split: "held_out"` on two truth files; the
+    runner reports accuracy per bucket (`accuracy_by_split`).
+  - Follow-ups: the rule-based keyword baseline from the original plan; a run
+    against real TBs from `data/private/` once they arrive.
 
 ## 8. Export
 

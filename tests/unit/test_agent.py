@@ -405,6 +405,12 @@ def test_a_client_failure_leaves_its_batch_unproposed(kind: LLMErrorKind) -> Non
     [
         ("not json {", LLMErrorKind.INVALID_JSON, "answer is not JSON"),
         (
+            # the demo attack: a reply cut mid-JSON (the server stopped, the schema was not met)
+            '{"mappings": [{"code": "512", "abstain": false, "line_id": "sofp.cash',
+            LLMErrorKind.INVALID_JSON,
+            "answer is not JSON",
+        ),
+        (
             '{"mappings": [{"code": "512"}]}',
             LLMErrorKind.SCHEMA,
             (

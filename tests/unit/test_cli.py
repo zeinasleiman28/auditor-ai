@@ -4,6 +4,7 @@ import io
 import json
 import re
 import shutil
+import socket
 import urllib.error
 from collections.abc import Iterator
 from datetime import date
@@ -931,6 +932,29 @@ def test_serve_refuses_a_non_loopback_host(
     assert no_real_browser == []
 
 
+def test_serve_refuses_a_busy_port_before_printing_the_url(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    """The demo attack: a second `serve` while the first still holds the port (Audit C, C9).
+
+    Without the check, the URL and the token were printed and uvicorn then died on the bind,
+    so whoever opened that URL reached the first server with the second token.
+    """
+    runner = RecordingRunner()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        code, out, err = serve(runner, *SERVE_ARGS, "--no-browser", "--port", str(port))
+    assert code == EXIT_USAGE
+    assert runner.calls == []  # uvicorn was never asked to bind
+    assert "Review queue:" not in out
+    assert "#token=" not in out
+    assert f"port {port} is in use" in err
+    assert "--port" in err
+    assert no_real_browser == []
+
+
 def test_serve_builds_the_same_session_as_review(
     private_dir: Path, truth_file: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1006,6 +1030,19 @@ def every_key(node: Any) -> set[str]:
     return set()
 
 
+def without_timings(node: Any) -> Any:
+    """The same record with every measured latency zeroed.
+
+    A clock reading such as ``3.97000003431458e-05`` can spell an amount by chance (it did:
+    ``70000``), and a latency cannot carry client data, so the sentinel search skips them.
+    """
+    if isinstance(node, dict):
+        return {k: 0 if k.endswith("latency_s") else without_timings(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [without_timings(v) for v in node]
+    return node
+
+
 AGENT_RUN = ("run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent")
 
 
@@ -1025,8 +1062,8 @@ def test_the_summary_line_and_metrics_file_carry_no_account(
     assert ", tokens 7/3, tool failures 0, cost n/a, trace " in line  # "fake" has no price
     trace = line.rsplit("trace ", 1)[1]
     assert len(trace) == 32
-    text = target.read_text(encoding="utf-8")
-    data = json.loads(text)
+    data = json.loads(target.read_text(encoding="utf-8"))
+    text = json.dumps(without_timings(data))
     assert data["trace_id"] == trace
     assert data["batches"][0]["backend"] == "anthropic"
     assert every_key(data) <= ALLOWED_KEYS | {"batches", "started_at"}

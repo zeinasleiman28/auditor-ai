@@ -635,6 +635,41 @@ def test_correct_with_a_note_keeps_the_note_on_the_rationale(session: ReviewSess
     )
 
 
+def test_correct_against_the_chart_rule_is_recorded_as_an_override(
+    sample_tb: TrialBalance, ifrs: Taxonomy
+) -> None:
+    """Audit C item C4: a human may override the chart rule, but never silently."""
+    rules = ChartRules.load(ifrs)
+    session = ReviewSession(sample_tb, [], ifrs, "Zeina", "sample_sal", rules=rules)
+    note = "the client books sales here"
+    warnings = session.correct("701", "sofp.cash_and_cash_equivalents", note)
+    (violation,) = rules.violations("701", "sofp.cash_and_cash_equivalents")
+    assert warnings == [violation]
+    assert violation.startswith("class 7 account cannot map to 'sofp.cash_and_cash_equivalents'")
+    decision = next(d for d in session.decisions if d.account.code == "701")
+    assert decision.status is MappingStatus.APPROVED
+    assert decision.rationale == f"mapped by Zeina — override: {violation} — note: {note}"
+    assert session.correct("531", "sofp.cash_and_cash_equivalents", "petty cash") == []
+    legal = next(d for d in session.decisions if d.account.code == "531")
+    assert "override" not in legal.rationale
+
+
+def test_terminal_names_the_rule_violation_on_a_correction(
+    sample_tb: TrialBalance, ifrs: Taxonomy
+) -> None:
+    rules = ChartRules.load(ifrs)
+    session = ReviewSession(sample_tb, [], ifrs, "Zeina", "sample_sal", rules=rules)
+    to_cash = "m sofp.cash_and_cash_equivalents"
+    answers = [to_cash if item.code == "701" else "s" for item in session.items()]
+    screen, out = run_screen(session, answers)
+    assert screen.review_mappings() is True
+    text = out.getvalue()
+    assert "warning: class 7 account cannot map to 'sofp.cash_and_cash_equivalents'" in text
+    assert "recorded as an override" in text
+    decision = next(d for d in session.decisions if d.account.code == "701")
+    assert "override: class 7 account cannot map" in decision.rationale
+
+
 def test_correct_truncates_the_note_never_the_prefix(session: ReviewSession) -> None:
     session.correct("531", "sofp.cash_and_cash_equivalents", "x" * 2000)
     decision = next(d for d in session.decisions if d.account.code == "531")

@@ -278,7 +278,8 @@
     const reply = await api("POST", `/api/accounts/${encodeURIComponent(code)}/decision`, body);
     S.counts = reply.counts;
     S.rows = S.rows.map((r) => (r.code === code ? reply.row : r));
-    toast(`${code}: ${action}${reply.row.line_title ? ` → ${reply.row.line_title}` : ""}`, true);
+    const overrode = reply.warnings && reply.warnings.length ? ` — override recorded: ${reply.warnings.join("; ")}` : "";
+    toast(`${code}: ${action}${reply.row.line_title ? ` → ${reply.row.line_title}` : ""}${overrode}`, !overrode);
   }
 
   async function act(action) {

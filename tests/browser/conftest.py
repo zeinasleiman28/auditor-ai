@@ -174,6 +174,7 @@ def seeded_state(token: str) -> AppState:
         reviewer="Zeina",
         client_id=CLIENT,
         abstained={"531": "the name alone does not say which asset"},
+        rules=rules,
     )
     return AppState(
         session=session,
