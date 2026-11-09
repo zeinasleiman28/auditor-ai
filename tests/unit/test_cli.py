@@ -4,6 +4,7 @@ import io
 import json
 import re
 import shutil
+import socket
 import urllib.error
 from collections.abc import Iterator
 from datetime import date
@@ -928,6 +929,29 @@ def test_serve_refuses_a_non_loopback_host(
     assert "loopback" in err
     assert runner.calls == []
     assert "#token=" not in out
+    assert no_real_browser == []
+
+
+def test_serve_refuses_a_busy_port_before_printing_the_url(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    """The demo attack: a second `serve` while the first still holds the port (Audit C, C9).
+
+    Without the check, the URL and the token were printed and uvicorn then died on the bind,
+    so whoever opened that URL reached the first server with the second token.
+    """
+    runner = RecordingRunner()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        code, out, err = serve(runner, *SERVE_ARGS, "--no-browser", "--port", str(port))
+    assert code == EXIT_USAGE
+    assert runner.calls == []  # uvicorn was never asked to bind
+    assert "Review queue:" not in out
+    assert "#token=" not in out
+    assert f"port {port} is in use" in err
+    assert "--port" in err
     assert no_real_browser == []
 
 

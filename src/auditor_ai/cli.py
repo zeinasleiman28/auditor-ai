@@ -37,6 +37,7 @@ import argparse
 import io
 import json
 import secrets
+import socket
 import sys
 import webbrowser
 from collections.abc import Callable, Sequence
@@ -574,13 +575,35 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
         saved_found=proposed.saved_found,
     )
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
+    _check_port_is_free(args.host, args.port)
     url = server.start_url(config, state.token)
-    print(f"Review queue: {url}", file=out)
-    print("One process, one trial balance, one reviewer. Stop it with Ctrl+C.", file=out)
+    print(f"Review queue: {url}", file=out, flush=True)
+    print(
+        "One process, one trial balance, one reviewer. Stop it with Ctrl+C.", file=out, flush=True
+    )
     if config.open_browser:
         webbrowser.open(url)
     server.run(create_app(state), config, runner=runner)
     return EXIT_READY if state.signed is not None else EXIT_BLOCKED
+
+
+def _check_port_is_free(host: str, port: int) -> None:
+    """Refuse a busy port before the URL and the token are printed.
+
+    A second ``serve`` on the default port used to print its URL and then die on uvicorn's
+    bind error, so whoever opened that URL reached the *first* server with the *second*
+    token (Audit C, item C9). The probe binds and closes; uvicorn's own bind stays the
+    second line of defence for the moment in between.
+    """
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind((host, port))
+        except OSError as exc:
+            raise UsageError(
+                f"port {port} is in use on {host}; is another serve running? Pass --port "
+                "with a free port"
+            ) from exc
 
 
 def _context() -> RunContext:

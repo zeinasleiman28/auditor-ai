@@ -77,6 +77,7 @@ def test_french_formats(raw: str, fmt: NumberFormat, expected: str) -> None:
         ("100 USD", ENGLISH),
         ("LL 1,000", ENGLISH),
         ("1e5", ENGLISH),
+        ("1,234.5e3", ENGLISH),  # the demo attack: scientific notation behind a grouped number
         ("abc", ENGLISH),
         ("12a", ENGLISH),
         ("=SUM(A1:A3)", ENGLISH),
