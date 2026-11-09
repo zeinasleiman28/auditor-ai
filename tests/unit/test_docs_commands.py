@@ -13,7 +13,7 @@ from auditor_ai.cli import build_parser
 from auditor_ai.evals.runner import build_parser as build_eval_parser
 
 ROOT = Path(__file__).parents[2]
-DOCS = ("README.md", "docs/firm-deployment.md")
+DOCS = ("README.md", "docs/firm-deployment.md", "docs/demo.md")
 PROGRAMS = ("auditor-ai", "auditor-ai-eval")
 
 
