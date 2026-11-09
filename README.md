@@ -21,6 +21,11 @@ uv run poe install   # sync the locked environment + install git hooks
 uv run poe check     # lint, format check, mypy --strict, tests + coverage
 ```
 
+To run the tool without the git hooks (a firm machine, a fresh clone), `uv sync --locked`
+alone is enough: every command below then works with no `.env` present (the agent stays
+off until `AUDITOR_AI_LLM_BACKEND` is set). Verified from a fresh clone on 9 Nov 2026
+(`docs/increments/finish-log.md`).
+
 ## Checks
 
 | Command | What it does |
