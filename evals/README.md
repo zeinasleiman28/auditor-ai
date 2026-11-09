@@ -36,6 +36,7 @@ the release gates.
 | Metric | Definition |
 |---|---|
 | Accuracy | Share of truth accounts whose proposed line is the truth line or one of the fixture's `acceptable` alternatives. |
+| Accuracy per split | The same, per evaluation bucket: `dev` (85 accounts) and `held_out` (24 accounts: `tb_ar_mixed_usd`, `tb_xlsx_numeric_codes`, marked `split: "held_out"` in their truth files). The held-out figure is the one to quote; the prompt examples (`taxonomies/prompts/mapping.yaml`) were written without either fixture. |
 | Rare-line accuracy | The same on lines that two or fewer accounts map to across the whole set, where errors concentrate. |
 | Review rate | Share of proposals a human must act on: `NEEDS_REVIEW`, or still `PROPOSED` because triage could not match the account. Every agent proposal carries the first-sight flag, so this is 100% by policy. |
 | Review rate for cause | Share flagged for a reason other than first sight: a rule violation, low confidence, a contra balance, a material balance. This is what the policy would send to review if first-sight review were dropped. |
@@ -63,6 +64,12 @@ the release gates.
 ## Dataset
 
 The committed fixtures in `data/synthetic/` with their `.truth.yaml`
-sidecars. Evaluation on real client TBs would run locally from
-`data/private/` and keep aggregate numbers only. A development/test split
-and the rule-based keyword baseline from the original plan are follow-ups.
+sidecars. Two of the ten evaluable fixtures are held out (`split: "held_out"`):
+`tb_ar_mixed_usd` (Arabic, French and mixed names, 18 accounts) and
+`tb_xlsx_numeric_codes` (an Excel export, 6 accounts), the two whose shapes are
+least like the prompt examples. The runner prints and records accuracy for `dev`
+and `held_out` separately (`accuracy_by_split` in the JSON). The split was added on
+9 Nov 2026, after the local-model rows in `docs/eval-results.md` were run, so those
+rows carry no held-out figure until the model is run again. Evaluation on real
+client TBs would run locally from `data/private/` and keep aggregate numbers only.
+The rule-based keyword baseline from the original plan is still a follow-up.

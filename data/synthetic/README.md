@@ -15,6 +15,11 @@ file must be either mapped or listed as deliberately unmapped.
 runs its file through ingest, triage and the release gates. Adding a fixture
 means adding two files; no test code changes.
 
+A sidecar may say `split: "held_out"` (default `"dev"`): the evaluation
+(`evals/README.md`) reports the two buckets separately, and a held-out fixture
+must never be used as a prompt example. `tb_ar_mixed_usd` and
+`tb_xlsx_numeric_codes` are held out.
+
 ## Fixtures
 
 | Fixture | What it adds | Outcome |

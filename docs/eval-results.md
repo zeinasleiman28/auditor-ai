@@ -5,13 +5,13 @@ reproduced by one command (`src/auditor_ai/evals/runner.py`). Taxonomy `ifrs_ful
 synthetic set of 10 evaluable fixtures, 109 mapped accounts (the prior-year row uses the
 two-year pair only: 11 accounts).
 
-| Row | Accuracy | Rare-line acc. | Undetected errors | Abstention | Review load | Unproposed | Latency per batch p50 / p95 (s) | Tokens in / out | Cost (USD) | PROMPT_VERSION | Model tag | `local_llm_api` | Date | Machine |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| oracle (harness check) | 100.0% (109/109) | 100.0% (3/3) | 0 | 0.0% | 100.0% | 0 | 0.00 / 0.00 | 0 / 0 | 0.00 | 3 | oracle | n/a | 2026-11-02 | n/a (in process) |
-| prior-year (two-year fixture) | 90.9% (10/11) | n/a (0 rare) | 0 | 0.0% | 90.9% | 1 | n/a (no requests) | 0 / 0 | 0.00 | none | prior-year | n/a | 2026-11-02 | n/a (in process) |
-| local: qwen2.5:7b-instruct | 89.9% (98/109) | 100.0% (3/3) | 0 | 1.8% (2/109) | 100.0% | 0 | 81 / 124 (14 batches of up to 10; per-fixture seconds / batches) | 23,640 / 6,425 | 0.00 (local) | 3 | qwen2.5:7b-instruct | openai | 2026-11-05 | Intel Core Ultra 7 155H (16c/22t), 31.4 GB RAM, Intel Arc iGPU (CPU inference) |
-| local: qwen2.5:7b-instruct (fix-e rerun) | 89.9% (98/109) | 100.0% (3/3) | 0 | 1.8% (2/109) | 100.0% | 0 | 110.56 / 236.92 (14 batches of up to 10) | 23,640 / 6,425 | 0.00 (local) | 3 | qwen2.5:7b-instruct | openai | 2026-11-06 | CPU, 32 GB RAM, no GPU |
-| local: qwen2.5:14b-instruct | 14b: not run (the run exceeded the 40-minute cap: 9 of 14 batches in 2,154 s, p50 247 s, max 462 s per batch; 69 of 70 accounts proposed, 1 abstained, 0 tool failures, then killed) | n/a | n/a | n/a | n/a | n/a | 247 / n/a (partial, 9 batches) | 15,251 / 4,801 (partial) | 0.00 (local) | 3 | qwen2.5:14b-instruct | openai | 2026-11-06 | CPU, 32 GB RAM, no GPU |
+| Row | Accuracy | Accuracy dev / held-out | Rare-line acc. | Undetected errors | Abstention | Review load | Unproposed | Latency per batch p50 / p95 (s) | Tokens in / out | Cost (USD) | PROMPT_VERSION | Model tag | `local_llm_api` | Date | Machine |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| oracle (harness check) | 100.0% (109/109) | 100.0% (85/85) / 100.0% (24/24) | 100.0% (3/3) | 0 | 0.0% | 100.0% | 0 | 0.00 / 0.00 | 0 / 0 | 0.00 | 3 | oracle | n/a | 2026-11-02 | n/a (in process) |
+| prior-year (two-year fixture) | 90.9% (10/11) | 90.9% (10/11) / n/a (the pair is dev) | n/a (0 rare) | 0 | 0.0% | 90.9% | 1 | n/a (no requests) | 0 / 0 | 0.00 | none | prior-year | n/a | 2026-11-02 | n/a (in process) |
+| local: qwen2.5:7b-instruct | 89.9% (98/109) | not split (run before 9 Nov) | 100.0% (3/3) | 0 | 1.8% (2/109) | 100.0% | 0 | 81 / 124 (14 batches of up to 10; per-fixture seconds / batches) | 23,640 / 6,425 | 0.00 (local) | 3 | qwen2.5:7b-instruct | openai | 2026-11-05 | Intel Core Ultra 7 155H (16c/22t), 31.4 GB RAM, Intel Arc iGPU (CPU inference) |
+| local: qwen2.5:7b-instruct (fix-e rerun) | 89.9% (98/109) | not split (run before 9 Nov) | 100.0% (3/3) | 0 | 1.8% (2/109) | 100.0% | 0 | 110.56 / 236.92 (14 batches of up to 10) | 23,640 / 6,425 | 0.00 (local) | 3 | qwen2.5:7b-instruct | openai | 2026-11-06 | CPU, 32 GB RAM, no GPU |
+| local: qwen2.5:14b-instruct | 14b: not run (the run exceeded the 40-minute cap: 9 of 14 batches in 2,154 s, p50 247 s, max 462 s per batch; 69 of 70 accounts proposed, 1 abstained, 0 tool failures, then killed) | n/a | n/a | n/a | n/a | n/a | n/a | 247 / n/a (partial, 9 batches) | 15,251 / 4,801 (partial) | 0.00 (local) | 3 | qwen2.5:14b-instruct | openai | 2026-11-06 | CPU, 32 GB RAM, no GPU |
 
 Commands: `uv run poe eval` (oracle), `uv run auditor-ai-eval --client prior-year`,
 and for a local model the block under COMMANDS FOR ZEINA in `docs/increments/inc4-log.md`
@@ -42,6 +42,11 @@ and for a local model the block under COMMANDS FOR ZEINA in `docs/increments/inc
 7. The 7B rerun of 6 Nov (same fixtures, settings and prompt) reproduces every quality number
    of the 5 Nov row; latency is higher (p50 111 s, p95 237 s, 1,522 s in all) on the same
    machine, a reminder that the local rows measure the machine as much as the model.
+9. Held-out split (9 Nov 2026): `tb_ar_mixed_usd` and `tb_xlsx_numeric_codes` (24 of the 109
+   accounts) are marked `split: "held_out"`; the oracle and prior-year rows were rerun with the
+   split (both buckets 100% for the oracle). The 7B rows predate the split, so their held-out
+   accuracy is unknown until the model is run again (`uv run auditor-ai-eval --client local`
+   prints `accuracy held_out` with the rest).
 8. The 14B tag did not finish inside the 40-minute cap: about 2.2 times the 7B latency per
    batch on this CPU (p50 247 s against 111 s), so the full set needs about 55 minutes. Its
    9 completed batches proposed 69 of 70 accounts with no tool failure; accuracy is not scored

@@ -154,6 +154,19 @@ def test_totals_sum_fixtures_and_rates() -> None:
     assert t.calibration.accuracy() == {"0.9-1.0": 1.0, "0.0-0.5": 0.0}
 
 
+def test_a_held_out_fixture_is_counted_only_in_its_bucket() -> None:
+    dev = score_fixture(
+        "a", {"1": "x", "2": "x"}, {}, [decision("1", "x"), decision("2", "y")], frozenset()
+    )
+    held = score_fixture("b", {"3": "x"}, {}, [decision("3", "x")], frozenset(), split="held_out")
+    assert (dev.split, held.split) == ("dev", "held_out")
+    t = totals([dev, held])
+    assert t.split_accounts == {"dev": 2, "held_out": 1}
+    assert t.split_correct == {"dev": 1, "held_out": 1}
+    assert t.accuracy_by_split() == {"dev": 0.5, "held_out": 1.0}
+    assert t.accuracy == pytest.approx(2 / 3)  # the overall figure still counts every account
+
+
 def test_empty_totals_have_no_rates() -> None:
     t = totals([])
     assert t.accuracy is None
@@ -333,6 +346,12 @@ def test_oracle_scores_perfectly_on_the_synthetic_set() -> None:
     assert data["totals"]["accuracy"] == 1.0
     assert data["fixtures"][0]["score"]["accuracy"] == 1.0
     json.dumps(data)  # serialisable
+    # The held-out bucket: the two fixtures marked `split: "held_out"`, scored apart from dev.
+    held_out = {f.score.name for f in report.fixtures if f.score.split == "held_out"}
+    assert held_out == {"tb_ar_mixed_usd", "tb_xlsx_numeric_codes"}
+    assert set(t.split_accounts) == {"dev", "held_out"}
+    assert sum(t.split_accounts.values()) == t.accounts
+    assert data["totals"]["accuracy_by_split"] == {"dev": 1.0, "held_out": 1.0}
 
 
 def test_a_wrong_model_is_scored_and_detected() -> None:
@@ -702,6 +721,8 @@ def test_summary_prints_abstained_review_load_and_unproposed_alone() -> None:
     assert "  abstained           100.0% (109/109)" in text
     assert "  review load         100.0%" in text
     assert "  unproposed          0" in text
+    assert "  accuracy dev        0.0% (0/" in text
+    assert "  accuracy held_out   0.0% (0/" in text
 
 
 # --- Increment 4: Decimal cost, local settings, smoke, the prior-year row ------------------

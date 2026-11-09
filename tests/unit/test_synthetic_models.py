@@ -44,6 +44,13 @@ def test_minimal_truth_validates_with_defaults() -> None:
     assert model.acceptable == {}
     assert model.proposals == {}
     assert model.prior_year is None
+    assert model.split == "dev"
+
+
+def test_split_is_dev_or_held_out() -> None:
+    assert FixtureTruth.model_validate(truth(split="held_out")).split == "held_out"
+    with pytest.raises(ValidationError, match="split"):
+        FixtureTruth.model_validate(truth(split="test"))
 
 
 # --- Quoted scalars only ------------------------------------------------------------
