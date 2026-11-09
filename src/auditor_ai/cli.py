@@ -450,6 +450,7 @@ def _review(  # noqa: PLR0913 (the four original inputs plus stderr and the read
         client_id=args.client,
         prior=_prior_year(args, tb, ctx, out),
         abstained=proposed.abstained,
+        rules=ctx.rules,
     )
     try:
         return _review_rest(args, result, ctx, out, err=err, read=read, session=session)
@@ -531,6 +532,7 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         client_id=args.client,
         prior=prior,
         abstained=proposed.abstained,
+        rules=ctx.rules,
     )
     try:
         return _serve_rest(

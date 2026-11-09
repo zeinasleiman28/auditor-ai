@@ -102,7 +102,8 @@ class TerminalReview:
             line_id = parts[1].strip() if len(parts) > 1 else ""
             if not line_id:
                 raise ReviewError("m needs a line id, e.g. m sofp.inventories")
-            self.session.apply(item.code, ReviewAction.CORRECT, line_id)
+            for warning in self.session.apply(item.code, ReviewAction.CORRECT, line_id):
+                self.say(f"  warning: {warning} (recorded as an override)")
         elif command == "r":
             self.session.apply(item.code, ReviewAction.REJECT)
         elif command == "s":

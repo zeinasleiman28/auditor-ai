@@ -175,6 +175,8 @@ class DecisionIn(BaseModel):
 class DecisionOut(BaseModel):
     row: RowOut
     counts: dict[str, int]
+    warnings: tuple[str, ...] = ()
+    """Chart-rule violations a correction overrode; the rationale records them too."""
 
 
 class BulkIn(BaseModel):
@@ -366,13 +368,15 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 if body.action == "correct":
                     if body.line_id is None or body.note is None:
                         raise HTTPException(422, "a correction needs a line_id and a note")
-                    state.session.correct(code, body.line_id, body.note)
+                    warnings = state.session.correct(code, body.line_id, body.note)
                 else:
-                    state.session.apply(code, ReviewAction(body.action))
+                    warnings = state.session.apply(code, ReviewAction(body.action))
             except ReviewError as exc:
                 raise HTTPException(400, str(exc)) from exc
             record(body.action, code, old, current_line(code), body.note)
-            return DecisionOut(row=RowOut.model_validate(row_for(code)), counts=tally())
+            return DecisionOut(
+                row=RowOut.model_validate(row_for(code)), counts=tally(), warnings=tuple(warnings)
+            )
 
     @api.post("/decisions/bulk")
     def bulk(body: BulkIn) -> BulkOut:

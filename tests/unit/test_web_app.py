@@ -69,6 +69,7 @@ def make_session(
         client_id="sample_sal",
         prior=prior,
         abstained={"531": "the name alone does not say which asset"},
+        rules=ChartRules.load(ifrs),
     )
 
 
@@ -264,6 +265,31 @@ def test_correct_needs_a_note_and_records_old_and_new_lines(client: TestClient) 
         "pl.revenue",
     )
     assert event["note"] == "sales, not cash"
+
+
+def test_a_correction_against_the_chart_rule_returns_the_warning_and_records_the_override(
+    client: TestClient,
+) -> None:
+    done = client.post(
+        "/api/accounts/701/decision",
+        json={
+            "action": "correct",
+            "line_id": "sofp.cash_and_cash_equivalents",
+            "note": "the client books sales here",
+        },
+    )
+    assert done.status_code == 200, done.text
+    (warning,) = done.json()["warnings"]
+    assert warning.startswith("class 7 account cannot map to 'sofp.cash_and_cash_equivalents'")
+    rationale = done.json()["row"]["rationale"]
+    assert f"override: {warning} — note: the client books sales here" in rationale
+    clean = client.post(
+        "/api/accounts/701/decision",
+        json={"action": "correct", "line_id": "pl.revenue", "note": "sales"},
+    )
+    assert clean.status_code == 200, clean.text
+    assert clean.json()["warnings"] == []
+    assert "override" not in clean.json()["row"]["rationale"]
 
 
 def test_correct_to_a_non_leaf_line_is_400_with_the_sessions_message(

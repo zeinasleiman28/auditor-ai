@@ -21,7 +21,7 @@ from auditor_ai.domain import (
     MappingStatus,
     TrialBalance,
 )
-from auditor_ai.mapping import ClientMappings
+from auditor_ai.mapping import ChartRules, ClientMappings
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review.models import ReviewAction, SignOff, statements_digest
 from auditor_ai.statements import PriorYear, ReleaseResult, try_release
@@ -57,6 +57,10 @@ class ReviewSession:
     acknowledged: set[str] = field(default_factory=set)
     abstained: dict[str, str] = field(default_factory=dict)
     """The model's reason for each account it abstained on, by code. Shown with the item."""
+    rules: ChartRules | None = None
+    """The chart rules a human correction is checked against. A correction that breaks them
+    is accepted (the accountant may override a rule) but never silently: the violation is
+    returned as a warning and written into the rationale as ``override: ...``."""
 
     def __post_init__(self) -> None:
         self._leaves = {
@@ -107,16 +111,17 @@ class ReviewSession:
 
     # --- Decisions ---------------------------------------------------------------------------
 
-    def apply(self, code: str, action: ReviewAction, line_id: str | None = None) -> None:
-        """Apply one decision to one account."""
+    def apply(self, code: str, action: ReviewAction, line_id: str | None = None) -> list[str]:
+        """Apply one decision to one account. Returns the chart-rule warnings of a correction."""
         current = next((d for d in self.decisions if d.account.code == code), None)
         if action is ReviewAction.SKIP:
-            return
+            return []
         if action is ReviewAction.CORRECT:
             if line_id is None:
                 raise ReviewError("a correction needs a line id")
-            self._set(code, self._human(code, line_id, current))
-            return
+            decision, warnings = self._human(code, line_id, current)
+            self._set(code, decision)
+            return warnings
         if current is None:
             raise ReviewError(f"account {code!r} has no proposal to {action.value}; map it instead")
         status = (
@@ -132,18 +137,20 @@ class ReviewSession:
                 }
             ),
         )
+        return []
 
-    def correct(self, code: str, line_id: str, note: str) -> None:
+    def correct(self, code: str, line_id: str, note: str) -> list[str]:
         """A correction with the reviewer's reason, kept on the decision's rationale.
 
         The note is appended as ``" — note: <note>"`` and truncated to the rationale
         limit (the "mapped by" prefix is never cut). It is validated as every
         rationale is (control characters, bidi marks) before anything changes.
+        Returns the chart-rule warnings (empty when the line is legal for the account).
         """
         if not note.strip():
             raise ReviewError("a correction needs a note")
         current = next((d for d in self.decisions if d.account.code == code), None)
-        decision = self._human(code, line_id, current)
+        decision, warnings = self._human(code, line_id, current)
         prefix = f"{decision.rationale} — note: "
         try:
             noted = MappingDecision.model_validate(
@@ -152,8 +159,12 @@ class ReviewSession:
         except ValidationError as exc:
             raise ReviewError(f"invalid note: {exc.errors()[0]['msg']}") from exc
         self._set(code, noted)
+        return warnings
 
-    def _human(self, code: str, line_id: str, current: MappingDecision | None) -> MappingDecision:
+    def _human(
+        self, code: str, line_id: str, current: MappingDecision | None
+    ) -> tuple[MappingDecision, list[str]]:
+        """The reviewer's own decision, and the chart-rule violations it overrides."""
         if line_id not in self._leaves:
             raise ReviewError(
                 f"{line_id!r} is not a leaf line of taxonomy {self.taxonomy.framework!r}"
@@ -162,14 +173,17 @@ class ReviewSession:
         if name is None:
             raise ReviewError(f"account {code!r} is not in the trial balance")
         was = f" (was {current.target_line_id})" if current else ""
-        return MappingDecision(
+        warnings = self.rules.violations(code, line_id) if self.rules is not None else []
+        override = f" — override: {'; '.join(warnings)}" if warnings else ""
+        decision = MappingDecision(
             account=AccountRef(code=code, name=name),
             target_line_id=line_id,
             confidence=1.0,
-            rationale=f"mapped by {self.reviewer}{was}",
+            rationale=f"mapped by {self.reviewer}{was}{override}"[:1000],
             source=MappingSource.HUMAN,
             status=MappingStatus.APPROVED,
         )
+        return decision, warnings
 
     def _set(self, code: str, decision: MappingDecision) -> None:
         self.decisions = [d for d in self.decisions if d.account.code != code] + [decision]
