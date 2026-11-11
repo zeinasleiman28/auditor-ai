@@ -1,6 +1,7 @@
 """Unit tests for the web app: token and origin on every route, headers, decisions, release,
 sign-off, and the rule that no amount is ever a JSON number."""
 
+import re
 import secrets
 import threading
 from datetime import UTC, date, datetime
@@ -28,6 +29,7 @@ from auditor_ai.web import app as app_module
 from auditor_ai.web.app import TOKEN_HEADER, AppState, create_app
 from auditor_ai.web.events import EventLog
 
+DEMO = Path(__file__).parents[2] / "docs" / "demo.md"
 OWN = "http://testserver"
 EVIL = "http://evil.example"
 
@@ -680,3 +682,23 @@ def test_metrics_route_serves_the_run_as_text_amounts_and_404_without_a_run(
     text = reply.text
     assert not any(f'"{code}"' in text for code in sample_truth)
     assert reply.headers["Cache-Control"] == "no-store"
+
+
+def test_the_demo_curl_line_is_refused_as_the_script_says(state: AppState) -> None:
+    """The foreign-origin request of docs/demo.md, replayed header for header: 403 with the
+    token, 401 without it. PowerShell does not read a backslash as an escape inside double
+    quotes, so a body written with backslash-quotes arrives unparsable and is answered 422
+    before the guard speaks; the line must carry none."""
+    text = DEMO.read_text(encoding="utf-8")
+    line = next(row for row in text.splitlines() if row.startswith("curl.exe "))
+    assert '\\"' not in line, "PowerShell passes a backslash-quote literally: the reply is 422"
+    (method,) = re.findall(r"-X (\w+)", line)
+    (path,) = re.findall(r"http://127\.0\.0\.1:\d+(/\S+)", line)
+    headers = dict(re.findall(r'-H "([^:"]+): ([^"]+)"', line))
+    assert headers[TOKEN_HEADER] == "<token>"
+    bare = TestClient(create_app(state))
+    with_token = bare.request(method, path, headers=headers | {TOKEN_HEADER: state.token})
+    assert with_token.status_code == 403
+    assert with_token.json() == {"detail": "forbidden origin"}
+    del headers[TOKEN_HEADER]
+    assert bare.request(method, path, headers=headers).status_code == 401

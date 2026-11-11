@@ -7,9 +7,13 @@ Commands are PowerShell, run in the project folder.
 **Before the talk (10 minutes earlier).** Ollama running, `.env` with
 `AUDITOR_AI_LLM_BACKEND=local` and `AUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct`
 (`docs/firm-deployment.md`, step 5). Start terminal 1 now, because the 7B model needs about
-two minutes per batch of 10 accounts on a CPU (`docs/eval-results.md`, reading note 6):
+two minutes per batch of 10 accounts on a CPU (`docs/eval-results.md`, reading note 6). The
+first line creates the output folder: `--export` and `--metrics-out` do not create one, and
+without it the workbook is only a warning and part (d) has no metrics file
+(`docs/failure-matrix.md` row 47):
 
 ```powershell
+New-Item -ItemType Directory -Force out | Out-Null
 uv run auditor-ai serve data\synthetic\tb_small_usd.csv --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client demo --reviewer "Zeina" --agent --export out\signed.xlsx --metrics-out out\metrics.json
 ```
 
@@ -92,14 +96,17 @@ the proposals flagged.
 Foreign-origin request to the running server (403), with the token from terminal 1:
 
 ```powershell
-curl.exe -i -X POST http://127.0.0.1:8765/api/accounts/512/decision -H "Origin: https://evil.example" -H "X-Review-Token: <token>" -H "Content-Type: application/json" -d "{\"action\":\"approve\"}"
+curl.exe -i -X POST http://127.0.0.1:8765/api/accounts/512/decision -H "Origin: https://evil.example" -H "X-Review-Token: <token>"
 ```
 
 Expect `HTTP/1.1 403 Forbidden` and `{"detail":"forbidden origin"}`; without the header
 `X-Review-Token` the same request is `401` (`src/auditor_ai/web/app.py`, the guard;
-`docs/failure-matrix.md` rows 31 and 32;
-`tests/unit/test_web_app.py::test_every_api_route_refuses_a_foreign_origin`). Bonus, a
-second `serve` on the same port: repeat the terminal-1 command in terminal 2 and expect
+`docs/failure-matrix.md` rows 31, 32 and 46;
+`tests/unit/test_web_app.py::test_every_api_route_refuses_a_foreign_origin`,
+`::test_the_demo_curl_line_is_refused_as_the_script_says`). The line sends no body on
+purpose: the guard answers before a body matters, and PowerShell garbles a quoted JSON
+body. Bonus, a second `serve` on the same port: repeat the terminal-1 command in terminal 2
+and expect
 `error: port 8765 is in use on 127.0.0.1; is another serve running? Pass --port with a free
 port`, exit 3, and no URL (row 44).
 
@@ -134,8 +141,9 @@ beat on a second period (90.9%, no model). Then the sentence (reading notes 3 an
 > the 11 wrong proposals are what the accountant corrects inside those minutes.
 
 Say what is honest about it: the 20 s is an assumption until the firm times it; the held-out
-split (24 of 109 accounts, `evals/README.md`) was added on 9 Nov, so the 7B held-out figure
-waits for the next model run; there is no rules-only baseline yet (`docs/roadmap.md`,
+split (24 of 109 accounts, `evals/README.md`) was added on 9 Nov, after the prompt was
+written; the 11 Nov rerun gives dev 91.8% (78/85) and held-out 83.3% (20/24), and 24 accounts
+is a small bucket (reading note 9); there is no rules-only baseline yet (`docs/roadmap.md`,
 follow-ups). The eval runs in CI without a model (`.github/workflows/ci.yml`, job `evals`).
 
 ## (f) What I would do differently, 1.5 min

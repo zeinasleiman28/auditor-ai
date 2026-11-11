@@ -5,7 +5,7 @@ and is skipped."""
 
 import re
 import shlex
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -54,3 +54,22 @@ def test_the_scanner_joins_continuations_and_skips_prose() -> None:
         "auditor-ai ingest tb.csv --entity X",
         "auditor-ai-eval --client local --smoke",
     ]
+
+
+def test_the_demo_creates_every_folder_it_writes_into() -> None:
+    """`--export` and `--metrics-out` do not create a missing folder: the workbook becomes a
+    warning and the metrics file is not written. So the demo script must create each output
+    folder, with a `New-Item -ItemType Directory` line, before the command that writes there."""
+    text = (ROOT / "docs/demo.md").read_text(encoding="utf-8")
+    checked = 0
+    for command in commands_in(text):
+        args = build_parser().parse_args(shlex.split(command, posix=False)[1:])
+        for given in (getattr(args, "export", None), getattr(args, "metrics_out", None)):
+            target = PureWindowsPath(str(given or ""))  # the demo is PowerShell: outile
+            if target.parent == PureWindowsPath():
+                continue
+            before = text[: text.index(target.name)]
+            created = re.findall(r"New-Item -ItemType Directory -Force (\S+)", before)
+            assert str(target.parent) in created, f"nothing creates {target.parent} for {target}"
+            checked += 1
+    assert checked, "the demo no longer writes a file; this test checks nothing"

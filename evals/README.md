@@ -69,7 +69,7 @@ sidecars. Two of the ten evaluable fixtures are held out (`split: "held_out"`):
 `tb_xlsx_numeric_codes` (an Excel export, 6 accounts), the two whose shapes are
 least like the prompt examples. The runner prints and records accuracy for `dev`
 and `held_out` separately (`accuracy_by_split` in the JSON). The split was added on
-9 Nov 2026, after the local-model rows in `docs/eval-results.md` were run, so those
-rows carry no held-out figure until the model is run again. Evaluation on real
+9 Nov 2026, after the local-model rows in `docs/eval-results.md` were run; their
+split comes from the rerun of 11 Nov 2026 (reading note 9 there). Evaluation on real
 client TBs would run locally from `data/private/` and keep aggregate numbers only.
 The rule-based keyword baseline from the original plan is still a follow-up.
