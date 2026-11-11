@@ -134,8 +134,9 @@ beat on a second period (90.9%, no model). Then the sentence (reading notes 3 an
 > the 11 wrong proposals are what the accountant corrects inside those minutes.
 
 Say what is honest about it: the 20 s is an assumption until the firm times it; the held-out
-split (24 of 109 accounts, `evals/README.md`) was added on 9 Nov, so the 7B held-out figure
-waits for the next model run; there is no rules-only baseline yet (`docs/roadmap.md`,
+split (24 of 109 accounts, `evals/README.md`) was added on 9 Nov, after the prompt was
+written; the 11 Nov rerun gives dev 91.8% (78/85) and held-out 83.3% (20/24), and 24 accounts
+is a small bucket (reading note 9); there is no rules-only baseline yet (`docs/roadmap.md`,
 follow-ups). The eval runs in CI without a model (`.github/workflows/ci.yml`, job `evals`).
 
 ## (f) What I would do differently, 1.5 min
