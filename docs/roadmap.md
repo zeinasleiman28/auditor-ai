@@ -443,6 +443,28 @@ Numbered build increments on top of the nine steps, each with its own log under
 | 5b | Raw-cell provenance (`TrialBalanceRow.source`) and a persisted review audit log | Next |
 | 6 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
 
+## Follow-ups from the final audit (11 Nov 2026)
+
+Audit D (`AUDIT-final.md`, untracked like the earlier audits) passed the eight mutation
+proofs. Its two demo-script FLAGs were fixed the same day (failure-matrix rows 46 and 47).
+The rest are not defects in money, gates, privacy or sign-off and wait here:
+
+1. **`run --export` into a missing folder ends in a traceback** (FLAG 3, `cli.py`, the DRAFT
+   export call). Catch `OSError`, print `error: could not write <path>: <reason>`, exit 3;
+   one test and one failure-matrix row. Decide at the same time whether `--export` and
+   `--metrics-out` should create the parent folder.
+2. **README "every command works from a fresh clone"** (FLAG 4). `ingest` and `serve` do;
+   `run` and `review` as written need the reader's own `my_mappings.yaml`. Reword, or ship a
+   synthetic mappings file for the quick-start.
+3. **Tracked docs cite untracked audit files** (FLAG 5): `docs/demo.md` part (f) names
+   `AUDIT.md`, `AUDIT-haiku.md` and `AUDIT-week.md`. Commit the audits after checking them
+   for anything private, or drop the references.
+4. **An unparsable JSON body is answered 422 before the token and origin guard** (FLAG 6,
+   `web/app.py`). Nothing is read, changed or echoed, and a valid body gets 401/403. Move
+   the guard into the HTTP middleware so it always answers first, with a test that posts
+   garbage without a token and expects 401.
+5. **`docs/eval-results.md` reading notes are numbered 1-7, 9, 8** (FLAG 7). Renumber.
+
 ## Open domain questions
 
 To answer with primary sources or the firm before the dependent step is
