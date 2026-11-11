@@ -92,14 +92,17 @@ the proposals flagged.
 Foreign-origin request to the running server (403), with the token from terminal 1:
 
 ```powershell
-curl.exe -i -X POST http://127.0.0.1:8765/api/accounts/512/decision -H "Origin: https://evil.example" -H "X-Review-Token: <token>" -H "Content-Type: application/json" -d "{\"action\":\"approve\"}"
+curl.exe -i -X POST http://127.0.0.1:8765/api/accounts/512/decision -H "Origin: https://evil.example" -H "X-Review-Token: <token>"
 ```
 
 Expect `HTTP/1.1 403 Forbidden` and `{"detail":"forbidden origin"}`; without the header
 `X-Review-Token` the same request is `401` (`src/auditor_ai/web/app.py`, the guard;
-`docs/failure-matrix.md` rows 31 and 32;
-`tests/unit/test_web_app.py::test_every_api_route_refuses_a_foreign_origin`). Bonus, a
-second `serve` on the same port: repeat the terminal-1 command in terminal 2 and expect
+`docs/failure-matrix.md` rows 31, 32 and 46;
+`tests/unit/test_web_app.py::test_every_api_route_refuses_a_foreign_origin`,
+`::test_the_demo_curl_line_is_refused_as_the_script_says`). The line sends no body on
+purpose: the guard answers before a body matters, and PowerShell garbles a quoted JSON
+body. Bonus, a second `serve` on the same port: repeat the terminal-1 command in terminal 2
+and expect
 `error: port 8765 is in use on 127.0.0.1; is another serve running? Pass --port with a free
 port`, exit 3, and no URL (row 44).
 
