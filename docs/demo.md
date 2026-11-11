@@ -7,9 +7,13 @@ Commands are PowerShell, run in the project folder.
 **Before the talk (10 minutes earlier).** Ollama running, `.env` with
 `AUDITOR_AI_LLM_BACKEND=local` and `AUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct`
 (`docs/firm-deployment.md`, step 5). Start terminal 1 now, because the 7B model needs about
-two minutes per batch of 10 accounts on a CPU (`docs/eval-results.md`, reading note 6):
+two minutes per batch of 10 accounts on a CPU (`docs/eval-results.md`, reading note 6). The
+first line creates the output folder: `--export` and `--metrics-out` do not create one, and
+without it the workbook is only a warning and part (d) has no metrics file
+(`docs/failure-matrix.md` row 47):
 
 ```powershell
+New-Item -ItemType Directory -Force out | Out-Null
 uv run auditor-ai serve data\synthetic\tb_small_usd.csv --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client demo --reviewer "Zeina" --agent --export out\signed.xlsx --metrics-out out\metrics.json
 ```
 
