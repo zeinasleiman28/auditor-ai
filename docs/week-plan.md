@@ -26,11 +26,11 @@ Update a step's row when it finishes.
 | B7–B8 | Observability-lite, PR D | Done (5 Nov; PR #37 merged, 1258 tests on main) |
 | B9 | Audit C (full mid-week) | Done (6 Nov; `AUDIT-week.md`, untracked like the earlier audits; its Top 5 feeds Step C3) |
 | C1 | Poster draft | Planned |
-| C2–C3 | Demo-hardening fixes from Audit C | Planned |
+| C2–C3 | Demo-hardening fixes from Audit C | Done (9 Nov; PR #39: `dac9c25` busy port, `fb8dd1e` rule override recorded, `ce934d3` held-out split, `a3cdf1c` evals in CI; failure-matrix rows 44 and 45; 1290 tests on main) |
 | C4 | Company A end to end | Planned |
-| C5 | Sunday build, PR E | Planned |
-| C6 | Audit D (final) | Planned |
-| C7–C8 | Handover, Monday done list | Planned |
+| C5 | Sunday build, PR E | Done (9 Nov; in PR #39 instead of a Company A branch: `1096d04` firm checklist with the docs-command parse test, `9b186e8` fresh-clone quick-start; no real-data fixes because C4 has not run) |
+| C6 | Audit D (final) | Done (11 Nov; `AUDIT-final.md`, untracked like the earlier audits: the 8 mutation proofs bite, tree restored clean; FLAGs 1 and 2 fixed on `fix/final` as `f79a680` and `8a53f83`, rows 46 and 47; FLAGs 3 to 7 on the roadmap; item 9, the poster claims, skipped until the poster exists) |
+| C7–C8 | Handover, Monday done list | Done (11 Nov; `docs/demo.md` `4d5dd73`, the DONE LIST in `docs/increments/finish-log.md`, 7B held-out split `6bc98e3`; still Zeina's: one timed rehearsal, the Project handover notes, C1 and C4) |
 
 ---
 
