@@ -114,6 +114,8 @@ class RowOut(BaseModel):
     why_not_automatic: str | None
     suggested_by: str
     explanation: str | None
+    pinned: bool
+    line_order: int | None
 
 
 class EventOut(BaseModel):
@@ -190,6 +192,11 @@ class BulkOut(BaseModel):
     counts: dict[str, int]
 
 
+class GroupIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    codes: list[str]
+
+
 class GateOut(BaseModel):
     gate: str
     passed: bool
@@ -264,6 +271,16 @@ def _not_open_message() -> str:
 
 SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
 UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance."
+WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
+
+
+def _one_by_one(codes: list[str]) -> RefusalError:
+    listed = ", ".join(codes)
+    return RefusalError(
+        400,
+        f"needs an individual decision: {listed}",
+        f"These accounts must be decided one by one: {listed}. Nothing was approved.",
+    )
 
 
 def _already_open_message() -> str:
@@ -560,6 +577,10 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                     f"Some selected accounts have no suggested line yet: {', '.join(bad)}. "
                     "Choose their lines one by one.",
                 )
+            by_code = {r.code: r for r in rows(state)}
+            pinned = [c for c in codes if by_code[c].pinned]
+            if body.action == "approve" and pinned:
+                raise _one_by_one(pinned)
             for code in codes:
                 old = current_line(state, code)
                 try:
@@ -567,6 +588,53 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 except ReviewError as exc:  # pragma: no cover (every code was checked above)
                     raise RefusalError(400, str(exc), review_message(exc)) from exc
                 record(state, body.action, code, old=old, new=current_line(state, code), note=None)
+            return BulkOut(applied=len(codes), counts=tally(state))
+
+    @api.post("/lines/{line_id}/approve")
+    def approve_group(line_id: str, body: GroupIn) -> BulkOut:
+        """Approve the waiting accounts of one statement line in one request, as the event
+        ``group-approve``. Refused as a whole, nothing changed, when a code is unknown, is not
+        on this line, is already decided, or is pinned to an individual decision (UI rule 4):
+        a rule enforced only in the page could be bypassed by calling the API directly."""
+        state = current()
+        with state.lock:
+            not_signed(state)
+            by_code = {r.code: r for r in rows(state)}
+            codes = list(dict.fromkeys(body.codes))
+            if not codes:
+                raise RefusalError(400, "no codes", "Select at least one account.")
+            unknown = [c for c in codes if c not in by_code]
+            if unknown:
+                raise RefusalError(
+                    400,
+                    f"unknown: {', '.join(unknown)}",
+                    f"Some accounts are not in the trial balance: {', '.join(unknown)}.",
+                )
+            elsewhere = [c for c in codes if by_code[c].line_id != line_id]
+            if elsewhere:
+                raise RefusalError(
+                    400,
+                    f"not on this line: {', '.join(elsewhere)}",
+                    f"Some accounts are no longer under this line: {', '.join(elsewhere)}. "
+                    "Reload the page and try again.",
+                )
+            decided = [c for c in codes if by_code[c].status not in WAITING]
+            if decided:
+                raise RefusalError(
+                    400,
+                    f"already decided: {', '.join(decided)}",
+                    f"Some accounts in this group were already decided: {', '.join(decided)}. "
+                    "Reload the page and try again.",
+                )
+            pinned = [c for c in codes if by_code[c].pinned]
+            if pinned:
+                raise _one_by_one(pinned)
+            for code in codes:
+                old = current_line(state, code)
+                state.session.apply(code, ReviewAction.APPROVE)
+                record(
+                    state, "group-approve", code, old=old, new=current_line(state, code), note=None
+                )
             return BulkOut(applied=len(codes), counts=tally(state))
 
     def release_view(state: AppState) -> ReleaseOut:

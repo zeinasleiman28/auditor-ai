@@ -298,6 +298,58 @@ TOTAL                                         4993      0   1068      0   100%
 =============== 1383 passed, 12 deselected in 108.38s (0:01:48) ===============
 ```
 
+## Step 6: review grouped by statement line
+
+### Part 1: group approval on the server, as its own audit event
+
+What changed. Every queue row now says whether it is `pinned` (no suggestion, the AI unsure,
+a rule broken, or a balance that changed side since last year: each needs an individual
+decision) and carries `line_order`, the suggested line's position in the taxonomy. A new
+`POST /api/lines/{line_id}/approve` with `{codes}` approves the waiting accounts of one line
+in one request, under the session lock, and records each as the event `group-approve`
+("Approved with its group" on screen), distinct from `approve`. The request is refused as a
+whole, nothing changed, when a code is unknown, is not on that line, is already decided, or
+is pinned; the message names the codes and says "one by one". Bulk approval of a selection
+refuses pinned codes the same way (bulk rejection does not: a rejection is a decision). The
+event model is unchanged: a new action string was the smallest change that keeps the two
+kinds apart in the audit trail. Nothing changed in what counts as final for the gates.
+
+Why. Rule 4: a rule enforced only in the page can be bypassed by calling the API directly, so
+the server is the one that refuses; and the audit trail must show that an account was
+approved with its group rather than looked at on its own.
+
+Tests: a clean group is approved and each event is `group-approve`; a group with a pinned
+row is refused and no row changes; an Unsure row is refused from its group; a code from
+another line, an already decided code, an unknown code, an empty list and an extra field are
+refused; bulk approval refuses a pinned row; the gates give the same result for a review done
+by groups and one done account by account; a Hypothesis test over every subset of a clean
+group shows that no row outside the request changes.
+
+Red, then green:
+
+```
+FAILED tests/unit/test_web_groups.py::test_rows_say_whether_they_are_pinned_and_carry_the_line_order
+FAILED tests/unit/test_web_groups.py::test_a_clean_group_is_approved_and_each_event_is_a_group_approval
+FAILED tests/unit/test_web_groups.py::test_a_group_with_a_pinned_row_is_refused_as_a_whole
+FAILED tests/unit/test_web_groups.py::test_an_unsure_row_is_refused_from_its_group
+FAILED tests/unit/test_web_groups.py::test_a_code_from_another_line_or_already_decided_or_unknown_is_refused
+FAILED tests/unit/test_web_groups.py::test_bulk_approval_refuses_a_pinned_row_but_bulk_rejection_does_not
+FAILED tests/unit/test_web_groups.py::test_the_gates_agree_for_group_and_individual_approval
+FAILED tests/unit/test_web_groups.py::test_group_approval_never_changes_a_row_outside_the_request
+FAILED tests/unit/test_web_app.py::test_the_route_list_covers_every_api_route
+FAILED tests/unit/test_web_app.py::test_every_api_route_needs_the_token[/api/lines/pl.revenue/approve]
+FAILED tests/unit/test_web_app.py::test_every_api_route_refuses_a_foreign_origin[/api/lines/pl.revenue/approve]
+11 failed, 50 passed in 24.84s
+```
+
+```
+TOTAL                                         5037      0   1082      0   100%
+=============== 1393 passed, 12 deselected in 116.18s (0:01:56) ===============
+```
+
+(One detour: `from conftest import ...` in a unit test resolves to the browser conftest in
+the full run, so the property test builds its session from the synthetic CSV and truth file.)
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

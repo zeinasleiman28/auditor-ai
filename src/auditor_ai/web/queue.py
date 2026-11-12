@@ -17,6 +17,7 @@ from auditor_ai.mapping import RULE_PREFIX, ChartRules
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review import ReviewSession
 from auditor_ai.web.wording import (
+    UNSURE,
     Certainty,
     explanation,
     plain_reason,
@@ -72,6 +73,11 @@ class QueueRow:
     suggested_by: str = ""
     explanation: str | None = None
     """The AI's own words, last year's approval, or the reviewer's note."""
+    pinned: bool = False
+    """Needs an individual decision (UI rule 4): no suggestion, the AI unsure, a rule broken, a
+    balance that changed side since last year. Excluded from group and bulk approval."""
+    line_order: int | None = None
+    """The suggested line's position in the taxonomy, for grouping the queue by line."""
 
 
 @dataclass(frozen=True)
@@ -96,6 +102,7 @@ def build_queue(
     cert = certainty or Certainty.from_settings()
     by_code = {d.account.code: d for d in session.decisions}
     lines = session.taxonomy.lines_by_id()
+    order = {line_id: i for i, line_id in enumerate(lines)}
     sides: dict[str, list[tuple[Decimal, Decimal]]] = {}
     names: dict[str, str] = {}
     amounts: dict[str, list[AmountView]] = {}
@@ -148,6 +155,8 @@ def build_queue(
                 ),
                 suggested_by=suggested_by(decision, session.reviewer),
                 explanation=explanation(decision) if decision is not None else None,
+                pinned=decision is None or word == UNSURE or any(r.pins for r in reasons),
+                line_order=(order.get(decision.target_line_id) if decision is not None else None),
             )
         )
     return rows

@@ -140,6 +140,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/metrics", None),
     ("GET", "/api/status", None),
     ("POST", "/api/upload", None),
+    ("POST", "/api/lines/pl.revenue/approve", {"codes": []}),
 ]
 
 
@@ -157,7 +158,9 @@ def test_the_route_list_covers_every_api_route(state: AppState) -> None:
         for method in getattr(route, "methods", ())
         if getattr(route, "path", "").startswith("/api")
     }
-    listed = {(m, p.replace("/411", "/{code}")) for m, p, _ in ROUTES}
+    listed = {
+        (m, p.replace("/411", "/{code}").replace("/pl.revenue", "/{line_id}")) for m, p, _ in ROUTES
+    }
     assert served == listed
 
 
@@ -615,7 +618,8 @@ def test_no_amount_in_any_json_response_is_a_number(client: TestClient) -> None:
             elif isinstance(value, float):
                 assert leaf == "confidence", path
             elif isinstance(value, int) and not isinstance(value, bool):
-                assert leaf in ("hard_flags", "notes_count", "applied") or ".counts." in path, path
+                counts = ("hard_flags", "notes_count", "applied", "line_order")  # never an amount
+                assert leaf in counts or ".counts." in path, path
     assert seen_amounts > 0
 
 
