@@ -162,7 +162,8 @@ beat on a second period (90.9%, no model). Then the sentence (reading notes 3 an
 
 > At 20 seconds per reviewed item, a 100% review load is about 33 accountant-minutes per
 > 100 accounts, with qwen2.5:7b-instruct proposing, 0 undetected errors and 1.8% abstention;
-> the 11 wrong proposals are what the accountant corrects inside those minutes.
+> the 9 wrong proposals and the 2 abstentions are what the accountant corrects inside those
+> minutes.
 
 Say what is honest about it: the 20 s is an assumption until the firm times it; the held-out
 split (24 of 109 accounts, `evals/README.md`) was added on 9 Nov, after the prompt was
