@@ -195,6 +195,79 @@ Run `uv run poe check` before declaring any change done.
   through `uvx`, or a Python fetched by uv outside the project. Project
   dependencies already approved and added with `uv add` are not new installs.
 
+## UI rules: the user is an accountant, not an AI or software person
+
+The person operating the web UI is an accountant at an audit firm. They know debits, credits,
+IFRS line items and materiality. They do not know what a model, a confidence score, an agent,
+a token or a terminal is. Every screen must be usable by them with no training and no terminal.
+Apply these rules to every change under src/auditor_ai/web/ and static/.
+
+1. Words on screen are accounting words, never AI or developer words.
+   - Never show: agent, proposer, confidence, conf, triage, flag, unproposed, auto-pass,
+     threshold, token, session, increment numbers, command names, file paths, stack traces.
+   - Use instead: "Suggested by AI", "Sure / Fairly sure / Unsure", "Why this needs your check",
+     "No suggestion yet", "Accepted automatically", "Goes to (statement line)".
+   - Never show a raw decimal score (0.90). Map it to the three words above; the number stays
+     in the API and the audit trail only.
+   - No notes to the developer on screen ("arrives with increment 5b"). If a feature is not
+     built, the section is hidden.
+   - Why: a reviewer only trusts a suggestion they understand in their own terms. Unclear
+     labels lead to approving everything or rejecting everything, and both defeat the review.
+
+2. Every status says what the user must do and why.
+   - Do not repeat one chip ("Needs review") on every row; a column with the same value on
+     every row carries no information.
+   - Show the reason per row in plain words: "AI unsure", "New account" (no saved mapping),
+     "Large balance" (above materiality), "Breaks a rule: <rule in words>".
+   - If a sure suggestion was not accepted automatically, say why in one line.
+   - Each screen has one sentence at the top saying what to do here.
+
+3. Errors are written for the accountant.
+   - Say what happened, whether their work is saved, and the one action to take
+     ("Connection lost. Your work is saved. Retry").
+   - Never mention commands, servers, ports or exceptions. The technical detail goes to the
+     log (without account data), not the screen.
+
+4. Reviewing must be fast without becoming blind approval.
+   - Group rows by statement line, with one "Approve group" button per group. Why: accountants
+     read by statement line, so a misplaced account stands out inside its group.
+   - Rows the AI is unsure about, and rows that break a rule, are pinned at the top and are
+     excluded from group approval; each needs an individual decision.
+   - A header checkbox selects all visible rows. Bulk actions are visible buttons, not
+     keyboard-only.
+   - The audit trail records group approval as a different event from individual approval.
+   - Do not build "Approve all auto-passed": AUTO_PASSED is already final for the gates
+     (see the ADR).
+
+5. Minimal layout.
+   - The table has five columns: Code, Account, Amount, Goes to, Why flagged.
+   - No Class column and no Side column: the code and the Dr/Cr prefix already show both.
+   - Certainty is one coloured dot plus its word in the detail panel, not a number and a bar.
+   - The keyboard legend lives behind a "?" button, not in the footer.
+   - One primary button per screen. No element without a job; when unsure, leave it out.
+   - Colour is used for meaning only (unsure, rule broken, done), never decoration.
+
+6. The trial balance is uploaded in the browser, never passed in a terminal.
+   - Start screen: drop or choose the file, enter entity, period and currency, click Start.
+   - The upload endpoint reuses the existing ingest checks unchanged (10 MB cap, csv/xlsx
+     only, zip-bomb check, formulas never evaluated) and keeps the loopback-only bind, the
+     per-run token and the CSP. Why: an endpoint that accepts a file is new attack surface.
+   - It ships with its own tests, a threat-model section and a failure-matrix row.
+   - While the model works, show progress in words ("Classifying accounts, 12 of 19"), never
+     an empty table.
+   - Ingest errors are shown with the row number and what to fix in the file.
+
+7. The explanation shown to the user must match the data.
+   - A rationale must not name a different class, side or code than the row has. A rationale
+     that does is not shown, and the row goes to individual review.
+
+8. Check before calling UI work done.
+   - Read every string on the changed screen and ask: would an accountant who has never heard
+     of AI understand this and know what to do next? If not, rewrite it.
+   - A browser test covers the full path with no terminal step: upload, review, approve a
+     group, sign off.
+   - None of this weakens a gate, validator or existing test.
+
 ## Renaming the project
 
 In code, the display name ("Auditor AI") is defined **only** in
