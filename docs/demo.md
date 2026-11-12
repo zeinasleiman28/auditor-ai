@@ -46,7 +46,9 @@ every proposal from the local model, every one flagged "first sight" so a human 
 3. **A** on a correct proposal: it moves to approved, the count changes by one.
 4. **E** on account 701 (sales): the line picker greys a forbidden line with the reason
    (`class 7 account cannot map to ...`). Pick `pl.revenue`, type a note, save: status
-   approved, source human, History shows old → new. Say: a correction without a note is
+   approved, source human, History shows old → new (when the model already proposed
+   `pl.revenue`, as in the rehearsal of 12 Nov, both are that line: point at the note and at
+   source human). Say: a correction without a note is
    refused (`docs/failure-matrix.md` row 34); choosing the greyed line anyway is allowed but
    recorded as `override:` on the saved mapping (row 45).
 
