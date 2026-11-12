@@ -165,6 +165,60 @@ TOTAL                                         4728      0   1016      0   100%
 ==================== 1356 passed, 11 deselected in 41.91s =====================
 ```
 
+## Step 5: plain words everywhere
+
+### Part 1: the certainty word and the plain reasons, derived on the server
+
+What changed. `config.py` gains `fairly_sure_confidence = 0.70` (PLACEHOLDER, to confirm with
+the firm; it may not exceed the auto-pass threshold, and `.env.example` lists it). A new
+`web/wording.py` is the one place raw values become sentences: `Certainty.word(score)` gives
+"Sure" at or above the triage auto-pass threshold (read from the policy, not a constant),
+"Fairly sure" at or above 0.70, "Unsure" below; `plain_reason(flag)` gives each flag the
+triage and the prior-year proposer write a sentence ("New account", "AI fairly sure", "Large
+balance", "Breaks a rule: a class 7 (revenue) account cannot go to Cash and cash
+equivalents", "Renamed since last year (was Bank)", "Balance moved to the credit side since
+last year"), a "why" clause, whether it is a hard rule break, and whether it pins the account
+to an individual decision (unsure, a rule broken, a balance that changed side; a rename does
+not pin, as decided at STOP 1). A flag the module has never seen is shown as it is, never
+hidden. `why_not_automatic` writes the one line for a sure suggestion that still waits
+("Sure, but every new account is checked once before its line is reused next year").
+`plain_gate` gives every check a title ("Every account is decided") and plain details ("411
+was rejected and has no line"); `plain_move` writes "Inventories: 100.00 → 250.00";
+`review_message` gives every refusal the session raises a sentence; `plain_ingest_problem`
+replaces a setting name in an ingest problem with the control on the start screen.
+
+Every queue row now carries `certainty`, `reasons`, `why_not_automatic`, `suggested_by`
+("Suggested by AI", "Used last year", "Decided by Zeina", "No suggestion yet") and
+`explanation` (the AI's words without the audit suffix, last year's approval, or the
+reviewer's note); every line option a plain `reason`; every event a `label` and the two line
+titles; every gate a `title` and `plain` details; every move a `text`; the engagement an
+`empty_message`. The raw `confidence`, `flags`, `rationale`, gate names and details stay in
+the API for the audit trail and the existing tests. Every refusal of a review route is now a
+`RefusalError` with a `message` beside its unchanged `detail`; the demo's quoted body
+`{"detail": "forbidden origin"}` is untouched.
+
+Why. Rule 1 and rule 2: the accountant reads accounting words and a reason per row, and the
+page must not have to parse our flag strings; rule 3: every error says what happened and
+what to do.
+
+Red, then green:
+
+```
+ERROR tests/unit/test_web_wording.py          (ModuleNotFoundError: auditor_ai.web.wording)
+FAILED tests/unit/test_config.py::test_fairly_sure_threshold_defaults_and_must_stay_below_sure
+FAILED tests/unit/test_web_queue.py::test_rows_carry_the_certainty_word_the_reasons_and_who_suggested
+FAILED tests/unit/test_web_queue.py::test_a_sure_suggestion_that_waits_says_why
+FAILED tests/unit/test_web_queue.py::test_line_options_carry_a_plain_reason
+FAILED tests/unit/test_web_app.py::test_every_refusal_carries_a_plain_message_beside_its_detail
+FAILED tests/unit/test_web_app.py::test_rows_events_gates_and_moves_carry_the_plain_fields
+6 failed, 80 passed in 4.29s
+```
+
+```
+TOTAL                                         4993      0   1068      0   100%
+=============== 1377 passed, 11 deselected in 104.76s (0:01:44) ===============
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

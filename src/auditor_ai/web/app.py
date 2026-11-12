@@ -60,6 +60,13 @@ from auditor_ai.web.state import (
     display_name,
     read_upload,
 )
+from auditor_ai.web.wording import (
+    EMPTY_MESSAGE,
+    EVENT_LABELS,
+    plain_gate,
+    plain_move,
+    review_message,
+)
 
 __all__ = ["TOKEN_HEADER", "AppState", "Workspace", "create_app"]
 
@@ -102,16 +109,24 @@ class RowOut(BaseModel):
     hard_flags: int
     rationale: str | None
     abstain_reason: str | None
+    certainty: str | None
+    reasons: tuple[str, ...]
+    why_not_automatic: str | None
+    suggested_by: str
+    explanation: str | None
 
 
 class EventOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
     at: datetime
     who: str
     action: str
+    label: str
+    """The action in plain words ("Approved", "Changed", ...)."""
     code: str
     old_line_id: str | None
     new_line_id: str | None
+    old_line_title: str | None
+    new_line_title: str | None
     note: str | None
 
 
@@ -128,6 +143,8 @@ class EngagementOut(BaseModel):
     signed: bool
     empty_reason: str | None
     """Why no account has a proposal (and what to do), or None once anything was proposed."""
+    empty_message: str | None
+    """The same, as the page says it (no option name)."""
 
 
 class QueueOut(BaseModel):
@@ -145,6 +162,7 @@ class LineOptionOut(BaseModel):
     line_id: str
     title: str
     violates: tuple[str, ...]
+    reason: str | None
 
 
 class DecisionIn(BaseModel):
@@ -176,12 +194,17 @@ class GateOut(BaseModel):
     gate: str
     passed: bool
     details: tuple[str, ...]
+    title: str
+    plain: tuple[str, ...]
+    """The check's title and its details as the page shows them."""
 
 
 class MoveOut(BaseModel):
     line_id: str
     detail: str
     acknowledged: bool
+    text: str
+    """The move as the page shows it: the line's title and the two amounts."""
 
 
 class ReleaseOut(BaseModel):
@@ -237,6 +260,10 @@ class RefusalError(Exception):
 
 def _not_open_message() -> str:
     return "No trial balance is open yet. Choose a file on the start screen."
+
+
+SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
+UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance."
 
 
 def _already_open_message() -> str:
@@ -331,14 +358,34 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         for row in rows(state):
             if row.code == code:
                 return row
-        raise HTTPException(404, "unknown account")
+        raise RefusalError(404, "unknown account", UNKNOWN_ACCOUNT_MESSAGE)
 
     def tally(state: AppState) -> dict[str, int]:
         return {status.value: n for status, n in counts(rows(state)).items()}
 
     def not_signed(state: AppState) -> None:
         if state.signed is not None:
-            raise HTTPException(409, "already signed off")
+            raise RefusalError(409, "already signed off", SIGNED_MESSAGE)
+
+    def event_out(state: AppState, event: ReviewEvent) -> EventOut:
+        titles = state.taxonomy.lines_by_id()
+
+        def title(line_id: str | None) -> str | None:
+            line = titles.get(line_id) if line_id is not None else None
+            return line.title if line is not None else line_id
+
+        return EventOut(
+            at=event.at,
+            who=event.who,
+            action=event.action,
+            label=EVENT_LABELS.get(event.action, event.action),
+            code=event.code,
+            old_line_id=event.old_line_id,
+            new_line_id=event.new_line_id,
+            old_line_title=title(event.old_line_id),
+            new_line_title=title(event.new_line_id),
+            note=event.note,
+        )
 
     def record(  # noqa: PLR0913 (one audit event, every field named)
         state: AppState,
@@ -439,9 +486,12 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             counts=tally(state),
             propose_summary=state.propose_summary,
             signed=state.signed is not None,
-            empty_reason=empty_queue_reason(
-                rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
+            empty_reason=(
+                reason := empty_queue_reason(
+                    rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
+                )
             ),
+            empty_message=EMPTY_MESSAGE if reason is not None else None,
         )
 
     @api.get("/queue")
@@ -454,7 +504,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         state = current()
         return AccountOut(
             row=RowOut.model_validate(row_for(state, code)),
-            events=tuple(EventOut.model_validate(e) for e in state.events.for_code(code)),
+            events=tuple(event_out(state, e) for e in state.events.for_code(code)),
             notes_count=len(state.notes),
         )
 
@@ -477,12 +527,16 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             try:
                 if body.action == "correct":
                     if body.line_id is None or body.note is None:
-                        raise HTTPException(422, "a correction needs a line_id and a note")
+                        raise RefusalError(
+                            422,
+                            "a correction needs a line_id and a note",
+                            "Choose a line and write a short note before saving.",
+                        )
                     warnings = state.session.correct(code, body.line_id, body.note)
                 else:
                     warnings = state.session.apply(code, ReviewAction(body.action))
             except ReviewError as exc:
-                raise HTTPException(400, str(exc)) from exc
+                raise RefusalError(400, str(exc), review_message(exc)) from exc
             record(state, body.action, code, old=old, new=current_line(state, code), note=body.note)
             return DecisionOut(
                 row=RowOut.model_validate(row_for(state, code)),
@@ -500,13 +554,18 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             codes = list(dict.fromkeys(body.codes))  # a repeated code is applied once
             bad = sorted(c for c in codes if c not in known or c not in proposed)
             if bad:
-                raise HTTPException(400, f"no proposal for: {', '.join(bad)}")
+                raise RefusalError(
+                    400,
+                    f"no proposal for: {', '.join(bad)}",
+                    f"Some selected accounts have no suggested line yet: {', '.join(bad)}. "
+                    "Choose their lines one by one.",
+                )
             for code in codes:
                 old = current_line(state, code)
                 try:
                     state.session.apply(code, ReviewAction(body.action))
                 except ReviewError as exc:  # pragma: no cover (every code was checked above)
-                    raise HTTPException(400, str(exc)) from exc
+                    raise RefusalError(400, str(exc), review_message(exc)) from exc
                 record(state, body.action, code, old=old, new=current_line(state, code), note=None)
             return BulkOut(applied=len(codes), counts=tally(state))
 
@@ -520,11 +579,22 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         }
         return ReleaseOut(
             gates=tuple(
-                GateOut(gate=r.gate, passed=r.passed, details=r.details)
+                GateOut(
+                    gate=r.gate,
+                    passed=r.passed,
+                    details=r.details,
+                    title=(plain := plain_gate(r, state.taxonomy))[0],
+                    plain=plain[1],
+                )
                 for r in released.report.results
             ),
             moves=tuple(
-                MoveOut(line_id=line_id, detail=detail, acknowledged=line_id not in pending)
+                MoveOut(
+                    line_id=line_id,
+                    detail=detail,
+                    acknowledged=line_id not in pending,
+                    text=plain_move(detail, state.taxonomy),
+                )
                 for line_id, detail in state.move_details.items()
             ),
             ready=released.ready_for_sign_off,
@@ -543,7 +613,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             try:
                 state.session.acknowledge(body.line_id)
             except ReviewError as exc:
-                raise HTTPException(400, str(exc)) from exc
+                raise RefusalError(400, str(exc), review_message(exc)) from exc
             record(state, "acknowledge", "", old=body.line_id, new=body.line_id, note=None)
             return release_view(state)
 
@@ -555,15 +625,23 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
 
     def sign_off_locked(state: AppState, body: SignOffIn) -> SignOffOut:
         if not body.confirm:
-            raise HTTPException(422, "confirm must be true")
+            raise RefusalError(422, "confirm must be true", "Tick the confirmation box first.")
         if body.reviewer != state.session.reviewer:
-            raise HTTPException(403, "the reviewer's name does not match this session")
+            raise RefusalError(
+                403,
+                "the reviewer's name does not match this session",
+                "The name does not match the name entered when this file was opened.",
+            )
         if state.signed is not None and state.signed.export_error is not None:
             return export_again(state, state.signed)
         not_signed(state)
         released = release(state)
         if not released.ready_for_sign_off:
-            raise HTTPException(409, "the gates have not all passed")
+            raise RefusalError(
+                409,
+                "the gates have not all passed",
+                "Not every check is OK yet. See the checks above.",
+            )
         try:
             result = finalize_sign_off(
                 state.session,
@@ -576,13 +654,15 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 notes=[(n.row, n.message) for n in state.notes],
             )
         except ReviewError as exc:  # pragma: no cover (readiness was checked above)
-            raise HTTPException(409, str(exc)) from exc
+            raise RefusalError(409, str(exc), review_message(exc)) from exc
         except SavedMappingsError as exc:
             # The stores refuse to overwrite a period's file (an earlier sign-off). Their
             # message names the path, which holds the client id, so a constant one goes out;
             # an unhandled error would reach uvicorn's error log with that path.
-            raise HTTPException(
-                409, "the release could not be saved: a file for this period exists"
+            raise RefusalError(
+                409,
+                "the release could not be saved: a file for this period exists",
+                "This client and period were already signed off earlier. Nothing new was saved.",
             ) from exc
         state.signed = result
         record(state, "sign-off", "", old=None, new=None, note=None)
@@ -614,7 +694,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     @api.get("/events")
     def events() -> tuple[EventOut, ...]:
         state = current()
-        return tuple(EventOut.model_validate(e) for e in state.events.all())
+        return tuple(event_out(state, e) for e in state.events.all())
 
     @api.get("/metrics")
     def metrics() -> dict[str, Any]:
@@ -622,7 +702,9 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         text, ids. For the demo and for curl; the page does not read it (week plan B7)."""
         state = current()
         if state.metrics is None:
-            raise HTTPException(404, "the agent did not run in this session")
+            raise RefusalError(
+                404, "the agent did not run in this session", "No AI run in this review."
+            )
         return state.metrics.to_dict()
 
     app.include_router(api)

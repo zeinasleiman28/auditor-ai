@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -78,10 +78,23 @@ class Settings(BaseSettings):
     # confirms them (docs/roadmap.md, open domain questions).
     auto_pass_confidence: float = Field(default=0.90, ge=0.0, le=1.0)
     """A mapping below this confidence always goes to the accountant."""
+    fairly_sure_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+    """PLACEHOLDER, to confirm with the firm. The page shows a score as one of three words:
+    "Sure" at or above ``auto_pass_confidence``, "Fairly sure" at or above this, "Unsure"
+    below (increment 6). Must not exceed ``auto_pass_confidence``."""
     material_share: Decimal = Field(default=Decimal("0.05"), gt=0, le=1)
     """A balance at or above this share of total debits always goes to the accountant."""
     yoy_change_threshold: Decimal = Field(default=Decimal("0.25"), gt=0)
     """A line moving more than this share vs prior year needs acknowledgement."""
+
+    @model_validator(mode="after")
+    def _fairly_sure_below_sure(self) -> "Settings":
+        if self.fairly_sure_confidence > self.auto_pass_confidence:
+            raise ValueError(
+                "fairly_sure_confidence must not exceed auto_pass_confidence: the three words "
+                "are ordered"
+            )
+        return self
 
 
 @lru_cache(maxsize=1)

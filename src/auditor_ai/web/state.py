@@ -45,6 +45,7 @@ from auditor_ai.observability.metrics import RunMetrics
 from auditor_ai.review import ReleaseStore, ReviewSession, SignOffResult
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog
+from auditor_ai.web.wording import plain_ingest_problem
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx"}
 """What an uploaded file may be called, by its last extension; the temporary file takes
@@ -247,7 +248,7 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
         path.write_bytes(data)
         result = pipeline.read(form, path)
     except IngestError as exc:
-        workspace.fail(REFUSED_MESSAGE, exc.errors)
+        workspace.fail(REFUSED_MESSAGE, [plain_ingest_problem(p) for p in exc.errors])
         log_failure("ingest_refused", exc)
         return False
     except Exception as exc:

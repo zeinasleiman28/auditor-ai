@@ -749,3 +749,104 @@ def test_the_demo_reject_step_fails_the_gate_the_script_names(
     release = client.get("/api/release").json()
     assert all(g["passed"] for g in release["gates"])
     assert release["ready"] is True
+
+
+# --- Plain words in the API (increment 6) --------------------------------------------------------
+
+
+def test_every_refusal_carries_a_plain_message_beside_its_detail(client: TestClient) -> None:
+    attempts = [
+        ("POST", "/api/accounts/999/decision", {"action": "approve"}, 404),
+        ("GET", "/api/accounts/999", None, 404),
+        ("POST", "/api/accounts/531/decision", {"action": "approve"}, 400),
+        ("POST", "/api/accounts/701/decision", {"action": "correct", "line_id": "pl.revenue"}, 422),
+        (
+            "POST",
+            "/api/accounts/701/decision",
+            {"action": "correct", "line_id": "sofp.assets", "note": "n"},
+            400,
+        ),
+        ("POST", "/api/decisions/bulk", {"codes": ["531"], "action": "approve"}, 400),
+        ("POST", "/api/release/acknowledge", {"line_id": "sofp.nope"}, 400),
+        ("POST", "/api/sign-off", {"reviewer": "Zeina", "confirm": False}, 422),
+        ("POST", "/api/sign-off", {"reviewer": "Someone", "confirm": True}, 403),
+        ("POST", "/api/sign-off", {"reviewer": "Zeina", "confirm": True}, 409),
+    ]
+    for method, path, body, status in attempts:
+        reply = client.request(method, path, json=body)
+        assert reply.status_code == status, (path, reply.text)
+        data = reply.json()
+        assert data["detail"], path
+        assert data["message"].endswith("."), (path, data["message"])
+        assert data["message"] != data["detail"]
+    foreign = client.get("/api/queue", headers={"Origin": EVIL})  # the demo quotes this body
+    assert foreign.json() == {"detail": "forbidden origin"}
+
+
+def test_rows_events_gates_and_moves_carry_the_plain_fields(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    prior_mappings = make_session(sample_tb, sample_truth, ifrs).decisions
+    last_year = build_statements(
+        sample_tb,
+        [
+            MappingDecision.model_validate({**d.model_dump(), "status": "approved"})
+            for d in prior_mappings
+            if d.account.code != "531"
+        ],
+        ifrs,
+    )
+    state = make_state(
+        make_session(sample_tb, sample_truth, ifrs, PriorYear(last_year)), ifrs, tmp_path
+    )
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    rows = {r["code"]: r for r in client.get("/api/queue").json()["rows"]}
+    assert rows["758"]["certainty"] == "Sure"
+    assert rows["758"]["reasons"] == []
+    assert rows["411"]["certainty"] == "Fairly sure"
+    assert rows["411"]["suggested_by"] == "Suggested by AI"
+    assert rows["411"]["reasons"] == ["New account", "AI fairly sure", "Large balance"]
+    assert rows["531"]["suggested_by"] == "No suggestion yet"
+    engagement = client.get("/api/engagement").json()
+    assert engagement["empty_message"] is None
+    done = client.post(
+        "/api/accounts/701/decision",
+        json={"action": "correct", "line_id": "pl.revenue", "note": "sales, not cash"},
+    )
+    assert done.status_code == 200, done.text
+    event = client.get("/api/events").json()[-1]
+    assert event["label"] == "Changed"
+    assert (event["old_line_title"], event["new_line_title"]) == (
+        "Cash and cash equivalents",
+        "Revenue",
+    )
+    approve_everything(client)
+    release = client.get("/api/release").json()
+    titles = {g["gate"]: g["title"] for g in release["gates"]}
+    assert titles["mappings_final"] == "Every account is decided"
+    assert titles["yoy_changes"] == "Large changes since last year are acknowledged"
+    for gate in release["gates"]:
+        assert isinstance(gate["plain"], list)
+        for text in gate["plain"]:
+            assert "sofp." not in text
+            assert "pl." not in text
+    moves = release["moves"]
+    assert moves, "the corrected account 701 moves revenue since last year"
+    for move in moves:
+        assert "\u2192" in move["text"]
+        assert move["text"].split(":")[0] == ifrs.lines_by_id()[move["line_id"]].title
+    options = client.get("/api/accounts/701/lines").json()
+    cash = next(o for o in options if o["line_id"] == "sofp.cash_and_cash_equivalents")
+    assert cash["reason"] == "Not allowed for a class 7 (revenue) account"
+    bare = make_state(
+        ReviewSession(sample_tb, [], ifrs, reviewer="Zeina", client_id="s"), ifrs, tmp_path
+    )
+    empty = (
+        TestClient(create_app(bare), headers={TOKEN_HEADER: bare.token})
+        .get("/api/engagement")
+        .json()
+    )
+    assert empty["empty_message"] == (
+        "No suggestions were made for this file. Choose a statement line for each account "
+        "under No suggestion yet."
+    )
