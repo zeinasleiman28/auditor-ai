@@ -16,6 +16,8 @@ which takes an event name and an exception and writes the exception's class, nev
 """
 
 import re
+import shutil
+import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -32,11 +34,13 @@ from auditor_ai.ingest import (
     ENGLISH,
     FRENCH_POINT,
     FRENCH_SPACE,
+    IngestError,
     IngestNote,
     IngestResult,
 )
 from auditor_ai.mapping import ChartRules, MappingStore
 from auditor_ai.mapping.saved import ClientId
+from auditor_ai.observability import log_failure
 from auditor_ai.observability.metrics import RunMetrics
 from auditor_ai.review import ReleaseStore, ReviewSession, SignOffResult
 from auditor_ai.taxonomy import Taxonomy
@@ -50,6 +54,15 @@ NUMBER_FORMAT_NAMES = (ENGLISH.name, FRENCH_SPACE.name, FRENCH_POINT.name)
 DISPLAY_NAME_MAX = 80
 Progress = Callable[[int, int], None]
 """``progress(done, total)``: accounts resolved so far, out of the accounts in the file."""
+
+REFUSED_MESSAGE = (
+    "The file could not be read as a trial balance. Fix the rows below in the export and "
+    "choose the file again."
+)
+FAILED_MESSAGE = (
+    "Something went wrong while preparing the review. Nothing was saved. Choose the file "
+    "again; if it happens twice, ask for help."
+)
 
 
 class Phase(StrEnum):
@@ -214,3 +227,47 @@ class Workspace:
                 file_name=self.file_name,
                 app_name=get_settings().app_name,
             )
+
+
+def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: bytes) -> bool:
+    """Write the bytes to a private temporary file, read them as a trial balance with the
+    unchanged ingest, and start the review thread. True when the review is being built; False
+    when the file was refused or could not be read, and the workspace is then ``failed`` with
+    the message (and the ingest problems, row by row) the start screen shows.
+
+    Runs off the event loop (the caller uses a worker thread); the temporary folder is removed
+    whatever happens. ``claim`` must have succeeded first.
+    """
+    pipeline = workspace.pipeline
+    if pipeline is None:  # pragma: no cover (claim refuses a workspace without a pipeline)
+        raise RuntimeError("no pipeline")
+    folder = Path(tempfile.mkdtemp(prefix="auditor-ai-"))
+    try:
+        path = folder / f"upload{extension}"
+        path.write_bytes(data)
+        result = pipeline.read(form, path)
+    except IngestError as exc:
+        workspace.fail(REFUSED_MESSAGE, exc.errors)
+        log_failure("ingest_refused", exc)
+        return False
+    except Exception as exc:
+        workspace.fail(FAILED_MESSAGE)
+        log_failure("read_failed", exc)
+        return False
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    threading.Thread(target=_review, args=(workspace, pipeline, form, result), daemon=True).start()
+    return True
+
+
+def _review(
+    workspace: Workspace, pipeline: Pipeline, form: UploadForm, result: IngestResult
+) -> None:
+    try:
+        state = pipeline.review(form, result, token=workspace.token, progress=workspace.progress)
+    except Exception as exc:
+        workspace.fail(FAILED_MESSAGE)
+        log_failure("review_failed", exc)
+        return
+    state.file_name = workspace.file_name
+    workspace.finish(state)

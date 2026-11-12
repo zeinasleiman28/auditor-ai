@@ -35,6 +35,61 @@ reads first.
 
 Two existing lines sit awkwardly beside the new rules. Both are kept; see QUESTIONS FOR ZEINA.
 
+## Step 2: the server can start empty and build the review from an upload
+
+What changed. A new `web/state.py` holds the one review of a run in a `Workspace` with four
+phases: `empty`, `working` (with "done of total" accounts), `ready` and `failed` (with a
+message written for the accountant and, for a refused file, its row problems). `AppState`
+moved there unchanged. `create_app` now takes either a ready `AppState` (what `serve FILE`
+builds, exactly as before) or a `Workspace`; every review route asks the workspace for the
+open review first and answers 409 "no trial balance is open" until there is one.
+`GET /api/status` reports the phase; `POST /api/upload` takes the file as the raw request
+body and the per-file options of `serve FILE` as query parameters (an `UploadForm`, extra
+fields forbidden). The body is counted as it streams and refused at the ingest cap whatever
+`Content-Length` claims; the bytes go to a new private temporary folder as `upload.csv` or
+`upload.xlsx` (the browser's name never becomes a path; only a cleaned display name is
+kept), the unchanged `load_trial_balance` reads them, and the folder is removed in a
+`finally`. Mapping proposals then run on a standard-library thread through the same
+`CliPipeline` functions `serve FILE` uses; progress comes from a new `on_batch` callback on
+`AgentProposer.propose_accounts` (counts only; the prompt and `PROMPT_VERSION` are
+untouched). A second upload is 409 while a review is being built or open; a refused file
+leaves the start screen open for another.
+
+In `cli.py`, `serve`'s file argument is optional. With a file nothing changes. Without one,
+the per-file options are refused (argparse exit 2, naming them), a missing model backend is
+refused before the URL is printed, and the summary line and `--metrics-out` are written
+from the uploaded run when the server stops.
+
+Why. The accountant must never type a command, so the server has to come up before there
+is a file; and the same pipeline must run for an upload as for the file argument, or the
+demo and the upload would disagree.
+
+Two findings on the way. The repository already had a static test forbidding any logger
+reference under `web/` (`test_the_web_layer_never_touches_the_logger`), so the "technical
+detail goes to the log" requirement is met through one new function,
+`observability.log_failure(event, exc)`, which writes the event and the exception's class
+only (`review_failed: RuntimeError`); the web layer cannot pass text into a record. And a
+file name longer than 80 characters is shortened by its stem, keeping the extension visible.
+
+Red, then green:
+
+```
+ERROR tests/unit/test_web_upload.py          (ModuleNotFoundError: auditor_ai.web.state)
+1 error in 2.89s
+14 failed, 1 passed, 58 deselected in 15.34s (tests/unit/test_cli.py, the serve-without-a-file tests)
+```
+
+```
+TOTAL                                         4648      0    998      0   100%
+==================== 1320 passed, 11 deselected in 48.39s =====================   (commit 1)
+TOTAL                                         4728      0   1016      0   100%
+==================== 1349 passed, 11 deselected in 47.23s =====================   (commit 2)
+```
+
+Machine note: two runs of the suite on this machine took 155 s and 982 s with no test
+slower than 0.6 s when timed (`--durations`); the same files run in 16 to 48 s otherwise.
+Nothing in the suite waits; the slowness is the machine, not a test.
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...
@@ -46,4 +101,10 @@ Two existing lines sit awkwardly beside the new rules. Both are kept; see QUESTI
    (Commands and Layout come before Conventions; "Rules before you write code" comes after
    "Renaming the project"), so no position is after every rule section and before every
    reference section. The new section went at the end of the main rule block. Say if you
-   want it elsewhere.
+   want it elsewhere. (Answered at STOP 1: both lines stay; the position is fine.)
+3. **`.xlsm` is not accepted by the upload** (`.csv` and `.xlsx` only, UI rule 6), while the
+   command line still reads it. A macro workbook is not what a firm should be uploading;
+   say if a client export needs it.
+4. **An unexpected error while reading the file answers 500** with the plain "Something went
+   wrong" message and `preparing the review failed`; the exception's class goes to the log.
+   A refused file (ingest problems) is 422 with the rows. Say if 500 should also be 422.

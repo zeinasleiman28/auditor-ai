@@ -139,6 +139,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/events", None),
     ("GET", "/api/metrics", None),
     ("GET", "/api/status", None),
+    ("POST", "/api/upload", None),
 ]
 
 

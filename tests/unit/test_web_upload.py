@@ -4,19 +4,26 @@ uploads one, and the review session is built from it off the request thread.
 A ``FakePipeline`` stands in for the command line's pipeline: ``read`` is the real ingest
 (so the file checks are the real ones) and ``review`` returns a canned ``AppState``."""
 
+import asyncio
 import io
+import json
+import re
 import secrets
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import Workbook
 from test_web_app import ROUTES, make_session, make_state
 
 from auditor_ai.config import get_settings
 from auditor_ai.domain import TrialBalance
 from auditor_ai.ingest import IngestOptions, IngestResult, load_trial_balance
+from auditor_ai.ingest import reader as reader_module
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.app import TOKEN_HEADER, AppState, create_app
 from auditor_ai.web.state import Phase, UploadForm, Workspace, display_name
@@ -103,6 +110,20 @@ def client(workspace: Workspace) -> TestClient:
     return TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
 
 
+def upload(client: TestClient, data: bytes, **fields: str) -> Any:
+    return client.post("/api/upload", params={**FIELDS, **fields}, content=data, headers=OCTETS)
+
+
+def wait_for(client: TestClient, phase: str, timeout: float = 10.0) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status: dict[str, Any] = client.get("/api/status").json()
+        if status["phase"] == phase:
+            return status
+        time.sleep(0.02)
+    raise AssertionError(f"the workspace never reached {phase!r}: {status}")
+
+
 # --- the start state ----------------------------------------------------------------------------
 
 
@@ -122,12 +143,153 @@ def test_every_review_route_is_409_with_a_plain_message_before_a_trial_balance(
     client: TestClient,
 ) -> None:
     for method, path, body in ROUTES:
-        if path == "/api/status":
+        if path in ("/api/status", "/api/upload"):
             continue
         reply = client.request(method, path, json=body)
         assert reply.status_code == 409, (path, reply.text)
         assert reply.json()["detail"] == "no trial balance is open"
         assert "start screen" in reply.json()["message"]
+
+
+def test_upload_is_409_once_a_trial_balance_is_open(canned: AppState) -> None:
+    """``serve FILE`` built the session before the server started: the workspace is ready."""
+    client = TestClient(create_app(canned), headers={TOKEN_HEADER: canned.token})
+    assert client.get("/api/status").json()["phase"] == "ready"
+    reply = upload(client, SMALL.read_bytes())
+    assert reply.status_code == 409
+    assert reply.json()["detail"] == "a trial balance is already open"
+    assert client.get("/api/engagement").status_code == 200
+
+
+# --- the upload ---------------------------------------------------------------------------------
+
+
+def test_a_good_file_is_read_and_the_review_is_built_off_the_request(
+    client: TestClient, pipeline: FakePipeline, canned: AppState
+) -> None:
+    reply = upload(client, SMALL.read_bytes())
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["phase"] in ("working", "ready")
+    status = wait_for(client, "ready")
+    assert status["file_name"] == "tb_small_usd.csv"
+    assert (status["done"], status["total"]) == (19, 19)
+    assert client.get("/api/engagement").json()["entity"] == "Sample Trading SAL"
+    assert pipeline.forms[0].client_id == "sample_sal"
+    assert pipeline.forms[0].reviewer == "Zeina"
+    assert canned.token == client.headers[TOKEN_HEADER]
+
+
+def test_progress_is_shown_while_working_and_a_second_upload_is_refused(
+    canned: AppState,
+) -> None:
+    hold = threading.Event()
+    pipeline = FakePipeline(canned, hold=hold)
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline)
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
+    try:
+        assert upload(client, SMALL.read_bytes()).status_code == 200
+        status = wait_for(client, "working")
+        assert (status["done"], status["total"]) == (5, 19)
+        again = upload(client, SMALL.read_bytes())
+        assert again.status_code == 409
+        assert again.json()["detail"] == "a trial balance is being prepared"
+        assert client.get("/api/queue").status_code == 409
+    finally:
+        hold.set()
+    wait_for(client, "ready")
+    third = upload(client, SMALL.read_bytes())
+    assert third.status_code == 409
+    assert third.json()["detail"] == "a trial balance is already open"
+    assert len(pipeline.paths) == 1
+
+
+def test_the_temporary_file_is_gone_after_success_and_after_failure(
+    client: TestClient, pipeline: FakePipeline
+) -> None:
+    assert upload(client, SMALL.read_bytes()).status_code == 200
+    wait_for(client, "ready")
+    assert pipeline.existed == [True]
+    assert not pipeline.paths[0].exists()
+    assert not pipeline.paths[0].parent.exists()
+    failed = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline)
+    client2 = TestClient(create_app(failed), headers={TOKEN_HEADER: failed.token})
+    assert upload(client2, (FIXTURES / "tb_unbalanced.csv").read_bytes()).status_code == 422
+    assert pipeline.existed == [True, True]
+    assert not pipeline.paths[1].exists()
+    assert not pipeline.paths[1].parent.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["tb.xlsm", "tb.pdf", "tb", "tb.csv.exe", "tb.CSV.", "tb.xlsx/..", "tb.xls"]
+)
+def test_a_wrong_extension_is_refused_before_anything_is_written(
+    client: TestClient, pipeline: FakePipeline, name: str
+) -> None:
+    reply = upload(client, SMALL.read_bytes(), file_name=name)
+    assert reply.status_code == 422
+    assert reply.json()["detail"] == "unsupported file type"
+    assert ".csv or .xlsx" in reply.json()["message"]
+    assert pipeline.paths == []
+    assert client.get("/api/status").json()["phase"] == "empty"
+
+
+def test_a_wrong_content_type_is_refused(client: TestClient, pipeline: FakePipeline) -> None:
+    reply = client.post(
+        "/api/upload", params=FIELDS, content=b"a,b", headers={"Content-Type": "text/csv"}
+    )
+    assert reply.status_code == 415
+    assert reply.json()["detail"] == "unsupported media type"
+    assert pipeline.paths == []
+
+
+def test_a_bad_form_names_the_field_and_never_the_value(
+    client: TestClient, pipeline: FakePipeline
+) -> None:
+    missing = client.post(
+        "/api/upload",
+        params={k: v for k, v in FIELDS.items() if k != "entity"},
+        content=b"",
+        headers=OCTETS,
+    )
+    assert missing.status_code == 422
+    assert "entity" in missing.json()["detail"]
+    bad_client = upload(client, b"", client_id="Bad Client/..")
+    assert bad_client.status_code == 422
+    assert "client_id" in bad_client.json()["detail"]
+    assert "Bad Client" not in bad_client.text
+    extra = client.post(
+        "/api/upload", params={**FIELDS, "mappings": "x.yaml"}, content=b"", headers=OCTETS
+    )
+    assert extra.status_code == 422
+    assert pipeline.paths == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        r"..\..\evil.csv",
+        "/etc/passwd.csv",
+        r"C:\Users\someone\tb.csv",
+        "\u202eevil\u202c.csv",
+        "tb\u200b.csv",
+        "a" * 300 + ".csv",
+    ],
+)
+def test_the_file_name_never_becomes_a_path(
+    client: TestClient, pipeline: FakePipeline, name: str
+) -> None:
+    reply = upload(client, SMALL.read_bytes(), file_name=name)
+    assert reply.status_code == 200, reply.text
+    wait_for(client, "ready")
+    (path,) = pipeline.paths
+    assert path.name == "upload.csv"
+    assert not path.exists()
+    shown = client.get("/api/status").json()["file_name"]
+    assert re.search(r"[\\/:]", shown) is None
+    assert "\u202e" not in shown
+    assert "\u200b" not in shown
+    assert len(shown) <= 80
+    assert shown.endswith(".csv")
 
 
 def test_display_name_keeps_only_a_short_clean_tail() -> None:
@@ -138,6 +300,171 @@ def test_display_name_keeps_only_a_short_clean_tail() -> None:
     assert len(long) <= 80
     assert long.endswith("….xlsx")
     assert display_name("b" * 300) == "b" * 80  # no extension to keep
+
+
+def test_an_unbalanced_tb_is_refused_with_a_plain_message_and_the_row_problems(
+    client: TestClient,
+) -> None:
+    reply = upload(client, (FIXTURES / "tb_unbalanced.csv").read_bytes())
+    assert reply.status_code == 422
+    body = reply.json()
+    assert body["detail"] == "the file was refused"
+    assert "could not be read as a trial balance" in body["message"]
+    assert any("does not balance" in p for p in body["problems"])
+    status = client.get("/api/status").json()
+    assert status["phase"] == "failed"
+    assert status["problems"] == body["problems"]
+    assert status["message"] == body["message"]
+    # A failed upload leaves the start screen open for another file.
+    assert upload(client, SMALL.read_bytes()).status_code == 200
+    wait_for(client, "ready")
+
+
+def test_an_unreadable_amount_names_its_row(client: TestClient) -> None:
+    text = "account code,account name,debit,credit\n512,Bank,abc,0\n101,Capital,0,10\n"
+    reply = upload(client, text.encode("utf-8"))
+    assert reply.status_code == 422
+    assert reply.json()["problems"][0].startswith("row 2: debit:")
+
+
+def test_a_zip_bomb_is_refused(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book = Workbook()
+    sheet = book.worksheets[0]
+    sheet.append(["Code", "Name", "Debit", "Credit"])
+    sheet.append(["512", "Bank", 100, None])
+    sheet.append(["101", "Capital", None, 100])
+    path = tmp_path / "tb.xlsx"
+    book.save(path)
+    monkeypatch.setattr(reader_module, "MAX_UNCOMPRESSED_BYTES", 100)
+    reply = upload(client, path.read_bytes(), file_name="tb.xlsx")
+    assert reply.status_code == 422
+    assert any("expands to" in p for p in reply.json()["problems"])
+    assert client.get("/api/status").json()["phase"] == "failed"
+
+
+def asgi_post(app: Any, token: str, chunks: list[bytes], content_length: int) -> tuple[int, Any]:
+    """POST /api/upload straight into the ASGI app with a Content-Length that lies."""
+    query = "&".join(f"{k}={v}" for k, v in FIELDS.items()).replace(" ", "%20")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/upload",
+        "raw_path": b"/api/upload",
+        "query_string": query.encode(),
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/octet-stream"),
+            (b"content-length", str(content_length).encode()),
+            (TOKEN_HEADER.lower().encode(), token.encode()),
+        ],
+        "client": ("127.0.0.1", 1234),
+        "server": ("127.0.0.1", 80),
+    }
+    pending = [{"type": "http.request", "body": c, "more_body": True} for c in chunks]
+    pending.append({"type": "http.request", "body": b"", "more_body": False})
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return pending.pop(0)
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return status, json.loads(body)
+
+
+def test_the_body_stops_at_the_cap_whatever_content_length_says(
+    workspace: Workspace, pipeline: FakePipeline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reader_module, "MAX_FILE_BYTES", 1000)
+    app = create_app(workspace)
+    chunks = [b"x" * 400, b"x" * 400, b"x" * 201, b"never read"]
+    status, body = asgi_post(app, workspace.token, chunks, content_length=10)
+    assert status == 413
+    assert body["detail"] == "file too large"
+    assert "larger than" in body["message"]
+    assert pipeline.paths == []  # nothing was written or read
+    assert workspace.status().phase is Phase.FAILED
+    assert chunks[-1] == b"never read"  # the fourth chunk was never requested
+    exactly, _ = asgi_post(
+        app, workspace.token, [b"x" * 1000], content_length=1000
+    )  # at the cap: read, then refused by ingest as not a trial balance (422), not as too large
+    assert exactly == 422
+
+
+def test_a_failing_review_ends_failed_with_a_plain_message_and_logs_only_the_class(
+    canned: AppState,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+    get_settings.cache_clear()
+    pipeline = FakePipeline(canned)
+    pipeline.raise_in_review = RuntimeError(f"{SENTINEL_NAME} 987654.321 leaked")
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline)
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
+    assert upload(client, SMALL.read_bytes(), file_name=f"{SENTINEL_NAME}.csv").status_code == 200
+    status = wait_for(client, "failed")
+    assert "Something went wrong" in status["message"]
+    assert SENTINEL_NAME not in status["message"]
+    assert "987654" not in status["message"]
+    assert status["problems"] == []
+    logged = capsys.readouterr().err
+    records = [json.loads(line) for line in logged.splitlines() if line.startswith("{")]
+    assert [r["event"] for r in records] == ["review_failed: RuntimeError"]
+    assert SENTINEL_NAME not in logged
+    assert "987654" not in logged
+    assert "Sample Trading" not in logged
+    # The start screen is open again.
+    assert upload(client, SMALL.read_bytes()).status_code == 200
+
+
+def test_a_read_that_breaks_for_another_reason_is_500_with_the_plain_message(
+    canned: AppState, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+    get_settings.cache_clear()
+    pipeline = FakePipeline(canned)
+    pipeline.raise_in_read = OSError(f"{SENTINEL_NAME} disk gone")
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline)
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
+    reply = upload(client, SMALL.read_bytes(), file_name=f"{SENTINEL_NAME}.csv")
+    assert reply.status_code == 500
+    assert reply.json()["detail"] == "preparing the review failed"
+    assert "Something went wrong" in reply.json()["message"]
+    assert reply.json()["problems"] == []
+    assert SENTINEL_NAME not in reply.text
+    assert not pipeline.paths[0].parent.exists()  # the temporary folder is gone
+    status = client.get("/api/status").json()
+    assert (status["phase"], status["problems"]) == ("failed", [])
+    logged = capsys.readouterr().err
+    assert "read_failed: OSError" in logged
+    assert SENTINEL_NAME not in logged
+
+
+def test_nothing_from_a_refused_file_reaches_the_log(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
+    get_settings.cache_clear()
+    text = f"account code,account name,debit,credit\n999123,{SENTINEL_NAME},987654.321,0\n"
+    reply = upload(client, text.encode("utf-8"), file_name=f"{SENTINEL_NAME}.csv")
+    assert reply.status_code == 422
+    logged = capsys.readouterr().err
+    records = [json.loads(line) for line in logged.splitlines() if line.startswith("{")]
+    assert [r["event"] for r in records] == ["ingest_refused: IngestError"]
+    for value in (SENTINEL_NAME, "999123", "987654"):
+        assert value not in logged
+        assert value not in reply.json()["message"]
 
 
 def test_workspace_claim_is_atomic_and_fail_resets_the_file(canned: AppState) -> None:

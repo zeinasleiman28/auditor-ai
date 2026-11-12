@@ -52,6 +52,13 @@ class StderrHandler(logging.Handler):
         sys.stderr.write(self.format(record) + "\n")
 
 
+def log_failure(event: str, exc: BaseException) -> None:
+    """One WARNING record for a failure in a layer that must not touch the logger itself (the
+    web layer, increment 6): ``event`` and the exception's class name, never its text, which
+    may hold a file name, a sheet name or a row. ``event`` is one of our own identifiers."""
+    get_logger().warning("%s: %s", event, type(exc).__name__)
+
+
 def get_logger() -> logging.Logger:
     """The ``auditor_ai`` logger, configured once: JSON to stderr, level from the settings."""
     logger = logging.getLogger(LOGGER_NAME)

@@ -27,8 +27,11 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
+from auditor_ai.config import get_settings
+from auditor_ai.ingest import reader
 from auditor_ai.mapping import SavedMappingsError
 from auditor_ai.review import (
     ReviewAction,
@@ -48,7 +51,15 @@ from auditor_ai.web.queue import (
     line_options,
     sort_rows,
 )
-from auditor_ai.web.state import AppState, Phase, StatusOut, Workspace
+from auditor_ai.web.state import (
+    AppState,
+    Phase,
+    StatusOut,
+    UploadForm,
+    Workspace,
+    display_name,
+    read_upload,
+)
 
 __all__ = ["TOKEN_HEADER", "AppState", "Workspace", "create_app"]
 
@@ -62,6 +73,7 @@ YOY_GATE = "yoy_changes"
 STATIC = resources.files("auditor_ai.web") / "static"
 ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 """The only two files ``/static/{name}`` serves; anything else is 404 (no path traversal)."""
+UPLOAD_MEDIA_TYPE = "application/octet-stream"
 
 
 # --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
@@ -227,6 +239,41 @@ def _not_open_message() -> str:
     return "No trial balance is open yet. Choose a file on the start screen."
 
 
+def _already_open_message() -> str:
+    return (
+        f"A trial balance is already open. Close this window and start "
+        f"{get_settings().app_name} again to review another file."
+    )
+
+
+def _form_from(query: Any) -> UploadForm:
+    """The start screen's fields as an ``UploadForm``; a 422 names fields, never values."""
+    try:
+        return UploadForm.model_validate(dict(query))
+    except ValidationError as exc:
+        fields = sorted(
+            {".".join(str(p) for p in e["loc"]) or "form" for e in exc.errors(include_input=False)}
+        )
+        raise RefusalError(
+            422,
+            f"invalid form: {', '.join(fields)}",
+            "Something is missing or wrong in the details you entered. Check them and try again.",
+        ) from exc
+
+
+async def _read_capped(request: Request, cap: int) -> bytes | None:
+    """The body as sent, or None as soon as it passes ``cap`` bytes (Content-Length is not
+    trusted: a client can lie about it, so the stream itself is counted)."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > cap:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 # --- The application -------------------------------------------------------------------------
 
 
@@ -338,6 +385,42 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     @api.get("/status")
     def status() -> StatusOut:
         return workspace.status()
+
+    @api.post("/upload")
+    async def upload(request: Request) -> StatusOut:
+        """The trial balance from the start screen: raw bytes in the body, the per-file options
+        of ``serve FILE`` as query parameters. One upload per run; a refused file leaves the
+        start screen open for another."""
+        form = _form_from(request.query_params)
+        extension = form.extension
+        if extension is None:
+            raise RefusalError(422, "unsupported file type", "Choose a .csv or .xlsx file.")
+        if request.headers.get("content-type", "").split(";")[0].strip() != UPLOAD_MEDIA_TYPE:
+            raise RefusalError(415, "unsupported media type", "The file was not sent as a file.")
+        if workspace.phase is Phase.WORKING:
+            raise RefusalError(
+                409,
+                "a trial balance is being prepared",
+                "The file you chose is still being prepared. Wait for it to finish.",
+            )
+        if not workspace.claim(display_name(form.file_name)):
+            raise RefusalError(409, "a trial balance is already open", _already_open_message())
+        cap = reader.MAX_FILE_BYTES
+        data = await _read_capped(request, cap)
+        if data is None:
+            message = (
+                f"The file is larger than {cap // (1024 * 1024)} MB. Export the trial balance "
+                "again with the account rows only."
+            )
+            workspace.fail(message)
+            raise RefusalError(413, "file too large", message)
+        started = await run_in_threadpool(read_upload, workspace, form, extension, data)
+        status = workspace.status()
+        if not started:
+            if status.problems:
+                raise RefusalError(422, "the file was refused", status.message, status.problems)
+            raise RefusalError(500, "preparing the review failed", status.message)
+        return status
 
     # --- the review routes ---
 

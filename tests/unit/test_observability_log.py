@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from auditor_ai.config import Settings, get_settings
-from auditor_ai.observability import ALLOWED_KEYS, get_logger
+from auditor_ai.observability import ALLOWED_KEYS, get_logger, log_failure
 from auditor_ai.observability.log import HEADER_KEYS, LOGGER_NAME, JsonFormatter, StderrHandler
 from auditor_ai.observability.metrics import BATCH_FIELDS, RUN_FIELDS
 
@@ -93,6 +93,22 @@ def test_get_logger_installs_one_stderr_handler_at_the_settings_level(
 
 def test_the_default_log_level_is_warning() -> None:
     assert Settings(_env_file=None).log_level == "WARNING"
+
+
+def test_log_failure_writes_the_event_and_the_class_never_the_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The web layer's one way into the log (increment 6): an exception's text may hold a
+    sheet name or a row, so only its class is written, at WARNING (shown by default)."""
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "WARNING")
+    get_settings.cache_clear()
+    log_failure("review_failed", RuntimeError("SENTINELSHEET 987654.321"))
+    err = capsys.readouterr().err
+    data = json.loads(err)
+    assert (data["event"], data["level"]) == ("review_failed: RuntimeError", "WARNING")
+    assert "SENTINELSHEET" not in err
+    assert "987654" not in err
+    assert set(data) <= ALLOWED_KEYS
 
 
 def test_the_web_layer_never_touches_the_logger() -> None:
