@@ -10,6 +10,7 @@ from pathlib import Path, PureWindowsPath
 import pytest
 
 from auditor_ai.cli import build_parser
+from auditor_ai.config import Settings
 from auditor_ai.evals.runner import build_parser as build_eval_parser
 
 ROOT = Path(__file__).parents[2]
@@ -73,3 +74,29 @@ def test_the_demo_creates_every_folder_it_writes_into() -> None:
             assert str(target.parent) in created, f"nothing creates {target.parent} for {target}"
             checked += 1
     assert checked, "the demo no longer writes a file; this test checks nothing"
+
+
+def env_assignments(text: str) -> dict[str, str]:
+    """`$env:AUDITOR_AI_X = "value"` lines of a PowerShell text, as setting name to value."""
+    found = re.findall(r'^\$env:AUDITOR_AI_(\w+) = "([^"]*)"\s*$', text, re.M)
+    return {name.lower(): value for name, value in found}
+
+
+def test_the_demo_agent_run_sets_the_batch_size_and_timeout_the_eval_rows_used() -> None:
+    """On a CPU the 7B model needs about two minutes per batch of 10 accounts
+    (`docs/eval-results.md`). With the defaults (40 accounts per request, 300 s) the
+    19-account fixture goes out as one request that times out, and the review queue opens
+    with nothing proposed (rehearsal of 12 Nov 2026, failure-matrix row 48). So the block
+    that starts `serve --agent` sets both run settings itself, before the command, with
+    names and values the real `Settings` accepts: a mistyped variable would be ignored."""
+    text = (ROOT / "docs/demo.md").read_text(encoding="utf-8")
+    for name in env_assignments(text):
+        assert name in Settings.model_fields, f"docs/demo.md sets an unknown setting: {name}"
+    blocks = re.findall(r"```powershell\r?\n(.*?)```", text, re.S)
+    agent_blocks = [b for b in blocks if re.search(r"auditor-ai serve .*--agent", b)]
+    assert agent_blocks, "the demo no longer serves with the agent; this test checks nothing"
+    for block in agent_blocks:
+        before = block[: block.index("auditor-ai serve")]
+        settings = Settings(_env_file=None, **env_assignments(before))
+        assert settings.llm_batch_size <= 10, "one request would carry more than 10 accounts"
+        assert settings.local_llm_timeout_seconds >= 900, "a slow batch would time out"

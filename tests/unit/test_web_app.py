@@ -702,3 +702,48 @@ def test_the_demo_curl_line_is_refused_as_the_script_says(state: AppState) -> No
     assert with_token.json() == {"detail": "forbidden origin"}
     del headers[TOKEN_HEADER]
     assert bare.request(method, path, headers=headers).status_code == 401
+
+
+def test_the_demo_reject_step_fails_the_gate_the_script_names(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    """Part (b) of docs/demo.md, replayed on a queue where the model proposed every account
+    (the rehearsal of 12 Nov 2026: 19 of 19). A rejected account still has a mapping, so
+    `mapping_coverage` passes; `mappings_final` is the gate that fails, for the rejected
+    account and for every account still waiting. The script used to name `mapping_coverage`,
+    which fails only for an account with no proposal at all (an abstention, a failed batch).
+    The gate and the detail are read from the script; so is the way back to all PASS."""
+    text = DEMO.read_text(encoding="utf-8")
+    part_b = text[text.index("## (b)") : text.index("## (c)")]
+    step_1 = part_b[part_b.index("1. ") : part_b.index("2. ")]
+    (named,) = re.findall(r"`(\w+)` FAILS", step_1)
+    names = {r.account_code: r.account_name for r in sample_tb.rows}
+    proposals = [agent(code, names[code], line, 0.9, True) for code, line in sample_truth.items()]
+    rules = ChartRules.load(ifrs)
+    session = ReviewSession(
+        sample_tb,
+        triage_all(sample_tb, proposals, rules),
+        ifrs,
+        reviewer="Zeina",
+        client_id="sample_sal",
+        rules=rules,
+    )
+    state = make_state(session, ifrs, tmp_path)
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    assert client.post("/api/accounts/411/decision", json={"action": "reject"}).status_code == 200
+    release = client.get("/api/release").json()
+    failing = {g["gate"]: g["details"] for g in release["gates"] if not g["passed"]}
+    assert set(failing) == {named}
+    (detail,) = re.findall(r"`<code>: ([^`]+)`", step_1)
+    assert f"411: {detail}" in failing[named]
+    assert release["ready"] is False
+    # Step 3 of the script: approve the rejected account, then everything still waiting.
+    assert client.post("/api/accounts/411/decision", json={"action": "approve"}).status_code == 200
+    assert not client.get("/api/release").json()["ready"], "the others are still needs_review"
+    rows = client.get("/api/queue").json()["rows"]
+    waiting = [r["code"] for r in rows if r["status"] == "needs_review"]
+    bulk = client.post("/api/decisions/bulk", json={"codes": waiting, "action": "approve"})
+    assert bulk.status_code == 200, bulk.text
+    release = client.get("/api/release").json()
+    assert all(g["passed"] for g in release["gates"])
+    assert release["ready"] is True
