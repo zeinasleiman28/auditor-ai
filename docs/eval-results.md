@@ -34,7 +34,7 @@ and for a local model the block under COMMANDS FOR ZEINA in `docs/increments/inc
 5. Review load for this model is 100% on first sight (109 of 109 items reviewed, by design for
    first-period agent proposals): about 33 accountant minutes per 100 accounts at 20 s per
    item, the same as the oracle row; the prior-year row's 90.9% is what a second period costs.
-   The 11 wrong proposals are what the accountant corrects inside those minutes.
+   The 9 wrong proposals and 2 abstentions are what the accountant corrects inside those minutes.
 6. Latency, not money, is the local cost: 1,353 s for 109 accounts in 14 batches of up to 10
    (p50 81 s, p95 124 s per batch) on CPU, about 12 s per account, so a 300-account TB takes
    roughly an hour unattended. It honoured the OpenAI wire shape at the first smoke; the native

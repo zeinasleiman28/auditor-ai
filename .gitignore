@@ -23,6 +23,7 @@ dist/
 
 # --- Tooling caches & reports ---
 evals/results/
+out/
 .mypy_cache/
 .ruff_cache/
 .pytest_cache/

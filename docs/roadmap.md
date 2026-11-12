@@ -19,7 +19,7 @@ reference is never copied without review.
 | 7 | Evals on the synthetic set | Done |
 | 8 | Export | Done (Excel; PDF planned) |
 | 9 | Accountant review UI | Done (terminal and web) |
-| 10 | AgentOps | Planned |
+| 10 | AgentOps | Done without a platform (6 Nov 2026) |
 | 11 | Security and reliability | Planned |
 
 ## 1. Taxonomy loader and validation
@@ -497,3 +497,25 @@ built:
   - whether clients reuse account codes for different accounts (step 5);
   - whether a per-account balance jump should be flagged, and at what
     threshold (step 5).
+
+## Follow-ups from the presentation-day rehearsal (12 Nov 2026)
+
+Found while running `docs/demo.md` line by line (`docs/increments/finish-log.md`,
+PRESENTATION DAY). The script was corrected the same day (failure-matrix rows 48 and 49); no
+code changed. These wait here:
+
+1. **`serve` checks the port after the model has run** (`cli.py`: `_check_port_is_free` is
+   called in `_serve_rest`, after `_propose`). A second `serve --agent` on a busy port spends
+   the model's minutes before it is refused. Check the port first; one test.
+2. **The summary line and `--metrics-out` are written only when `serve` stops**, and a
+   sign-off does not stop it. Either write the metrics file when the agent finishes, or say
+   so in the page after a sign-off.
+3. **`test_reject_then_release_blocks_on_coverage` passes for another reason than its name**
+   (`tests/unit/test_web_app.py`): its session has an unproposed account, which is what fails
+   `mapping_coverage`; a rejected account fails `mappings_final`. Rename it or seed a session
+   in which every account is proposed, as the new
+   `test_the_demo_reject_step_fails_the_gate_the_script_names` does.
+4. **A local run with the default batch size and timeout fails on a CPU** (40 accounts per
+   request, 300 s). Decide whether `AUDITOR_AI_LLM_BACKEND=local` should default to smaller
+   batches or a longer timeout, or whether `serve` should warn when a batch is larger than
+   the eval rows used.

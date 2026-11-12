@@ -565,3 +565,273 @@ Changed since the audit ran; **use these on the poster**:
 3. The Company A run (Step C4), Ollama only, described to any assistant by shape only.
 4. Not for tomorrow: the questions above, the five roadmap follow-ups, the open Dependabot
    PRs (#35, #34, #33, #29, #28, #26), which are redone as your own commits by rule.
+
+
+## PRESENTATION DAY (12 Nov 2026)
+
+Goal of the run: a safe presentation, not new features. Code freeze: nothing under `src/` or
+`taxonomies/` changed (`git diff --stat 249c9b4..HEAD -- src taxonomies` is empty). Zeina's
+message of 12 Nov authorises the push, the PR and the merge named in it and carries her
+decisions on the four close-out questions: the audit that completed on its own stands; the
+dev / held-out split stays in both 7B rows; the held-out figure is the one quoted on the
+poster, next to the dev figure; `out/` goes into `.gitignore`. `data/private` was never
+opened, read or listed in this run.
+
+### Step 1, the starting point
+
+```
+$ git fetch --all --prune; git switch main; git pull; git status --short; git log --oneline -3
+Already on 'main'      Your branch is up to date with 'origin/main'.      Already up to date.
+?? AUDIT-codex.md  AUDIT-final.md  AUDIT-haiku.md  AUDIT-week.md  AUDIT.md  "Claude outputs/"
+249c9b4 Merge pull request #40 from zeinasleiman28/fix/final
+$ uv run poe check          (clean main, 249c9b4)
+TOTAL  4435  0  968  0  100%
+1292 passed, 11 deselected in 37.80s
+$ git switch -c docs/presentation-day
+commit: 3c8d98f chore: ignore the demo's out folder        (poe check: 1292 passed, 11 deselected)
+```
+
+### Step 2, the dress rehearsal
+
+Ollama answered (`/api/version` 0.23.2) and `ollama list` shows `qwen2.5:7b-instruct`
+(845dbda0ea48, 4.7 GB) and `qwen2.5:14b-instruct`. The settings the app reads were checked as
+comparisons only, so no value of `.env` was printed: backend local, cloud switch off, the tag
+as the script says, the model URL loopback, **batch size 40, timeout 300 s** (the defaults),
+log level INFO.
+
+How it was run. Every command was taken from the fenced blocks of `docs/demo.md` by a
+script, never retyped, and run in PowerShell 7.6.9. The `serve` line was started from the
+file's text in its own hidden console so that a real Ctrl+C could be delivered to it;
+PowerShell's reading of the same line was printed and is the expected argument list. The
+keys of parts (a), (b) and (d) were replayed as the page's own API calls, with the run's
+token; the clicks themselves are the browser tests.
+
+**Run 1, the script as it was on `main`: it did not work.**
+```
+No saved mappings for client 'demo'.
+Agent: 0 proposal(s), 0 abstention(s), in 1 request(s), 3035 input and 8000 output tokens (1 request(s) charged at the worst case).
+  failed batch: timeout (19 account(s) left unmapped)
+Review queue: http://127.0.0.1:8765/#token=...          (302 s after the command)
+agent: 19 accounts, 0 proposed, 0 abstained, 19 unproposed, p50 300.02s, p95 300.02s, tokens 3035/8000, tool failures 1, cost 0.0000
+```
+The 19 accounts went out as one request (batch size 40) and hit the 300 s timeout; the queue
+opened with 19 `unproposed` and nothing to review. The script's prose assumed batches of 10
+and `docs/firm-deployment.md` step 5 sets them, but the demo block did not. Ctrl+C worked:
+exit 1, the summary line, `out\metrics.json` written, the port free.
+
+**Run 2, the corrected block (batch size 10, timeout 900 s), real `data\private`, no
+sign-off:** `Agent: 19 proposal(s), 0 abstention(s), in 2 request(s), 3458 input and 1079
+output tokens.` Queue ready **213 s** after the command (requests of 104.04 s and 107.13 s).
+Parts (a), (b), (c) and the Ctrl+C half of (d) ran against this server.
+
+**Run 3, the same block with the private-data folder pointed at the session scratchpad
+(ASSUMPTION-P1), for the sign-off:** queue ready after **234 s** (p50 109.36 s, p95
+121.66 s); sign-off 200, three files written under the scratch folder, `out\signed.xlsx`
+written, Ctrl+C then exit 0.
+
+**Run 4, the same block against that scratch folder again (2 s, no model):**
+`Saved mappings from 2025-12-31 (version 8cb195c80c52b703): 19 reused, 0 changed, 0 new, 0
+dropped.` and `metrics: the agent did not run; nothing written to out\metrics.json`. See
+FINDING-P3.
+
+`uv run pytest -m browser`: `11 passed, 1294 deselected in 39.80s`. A throwaway browser test
+(written, run once green, deleted) replayed the corrected part (b) step 3: R, tab rejected,
+A, tab needs_review, click the first row, Shift+click the last, A; every row approved.
+
+What did not behave as the script said, and the fix (one commit, no file under `src/`):
+
+| # | Script line | What happened | Fix in `docs/demo.md` | Guard |
+|---|---|---|---|---|
+| 1 | terminal-1 block | one request of 19 accounts, timeout, empty queue | the block sets `AUDITOR_AI_LLM_BATCH_SIZE = "10"` and `AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS = "900"` | `test_docs_commands.py::test_the_demo_agent_run_sets_the_batch_size_and_timeout_the_eval_rows_used`; matrix row 48 |
+| 2 | (b) step 1: "`mapping_coverage` FAILS with `unmapped account`" | coverage PASS; `mappings_final` FAIL with `622: status rejected` and one line per account still `needs_review` | names `mappings_final`; says when coverage fails too | `test_web_app.py::test_the_demo_reject_step_fails_the_gate_the_script_names`; matrix row 49 |
+| 3 | (b) step 3: "approve the rejected account: every gate PASS" | `mappings_final` still FAIL until the other accounts are approved | approve the rejected one, then select and approve the rest | same test (step 3 is replayed) |
+| 4 | (d): "Terminal 1 ends with one stderr line" | the server keeps running after a sign-off; the line and `out\metrics.json` appear only on Ctrl+C; with log level INFO there are JSON records as well | says "press Ctrl+C" and names the extra records | prose, no test (FINDING-2 of 9 Nov) |
+| 5 | (d): `Get-Content out\metrics.json -TotalCount 25` | stops at `outcome`; `model` and `prompt_version` are on lines 28 and 29 | `-TotalCount 30` | prose |
+| 6 | (c) bonus: "repeat the terminal-1 command" | with `--agent` the model runs first; the port is checked after it | "without `--agent`": exit 3 in 1.4 s | prose |
+
+```
+red:    FAILED tests/unit/test_docs_commands.py::test_the_demo_agent_run_sets_the_batch_size_and_timeout_the_eval_rows_used
+        AssertionError: one request would carry more than 10 accounts      assert 40 <= 10
+red:    FAILED tests/unit/test_web_app.py::test_the_demo_reject_step_fails_the_gate_the_script_names
+        Extra items in the right set: 'mapping_coverage'
+green:  51 passed (test_web_app, test_docs_commands); poe check 1294 passed, 11 deselected, 100%
+commit: 01513fa fix: the demo script matches the dress rehearsal          matrix rows 48 and 49
+```
+The `out\` folder and the scratch sign-off files were deleted; port 8765 is free.
+
+### REHEARSAL TABLE (12 Nov 2026, the corrected script)
+
+Seconds are wall-clock on this machine. Parts (a), (b) and the sign-off of (d) were replayed
+as the page's API calls; each answered in under a second.
+
+| Part | Command or key | Result | Seconds | The line to point at |
+|---|---|---|---|---|
+| before | terminal-1 block: `New-Item`, the two `$env:` lines, `serve ... --agent` | queue ready, 19 proposals in 2 requests | 213 (run 2), 234 (run 3) | `No saved mappings for client 'demo'.` then `Agent: 19 proposal(s), 0 abstention(s), in 2 request(s)` then `Review queue: http://127.0.0.1:8765/#token=...` |
+| (a) 1 | landing tab | 200; 19 rows, all `needs_review` | <1 | the tab counts: needs_review 19, the rest 0 |
+| (a) 3 | **A** on 512 | 200 | <1 | needs_review 19 → 18, approved 0 → 1 |
+| (a) 4 | **E** on 701, search "cash" | 200 | <1 | `class 7 account cannot map to 'sofp.cash_and_cash_equivalents' (allowed: pl.income)` |
+| (a) 4 | save without a note | 422 | <1 | `a correction needs a line_id and a note` (the page's toast: "a correction needs a note") |
+| (a) 4 | `pl.revenue` with a note | 200 | <1 | status approved, source human; History `pl.revenue → pl.revenue` today, because the model already proposed it |
+| (b) 1 | **R** on one account, then Release | 200; `ready` false | <1 | `mappings_final` FAIL: `622: status rejected` and one line per account still `needs_review`; the other five gates PASS |
+| (b) 3 | tab rejected: **A**; tab needs_review: click first, Shift+click last, **A** | 200; `15 accounts approved` | <1 | six gates PASS, the sign-off button enabled |
+| (c) | non-local model URL block | exit 3 | 1.6 | `error: the agent cannot run: client_error: api.example.com is not local; allowed: localhost, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16` then `3` |
+| (c) | backend `none` block | exit 3 | 1.5 | `error: the agent cannot run: disabled: no model backend selected; set AUDITOR_AI_LLM_BACKEND=local (or anthropic for synthetic data only)` then `3` |
+| (c) | `ingest` of the adversarial names | exit 0 | 1.6 | `[row 3] removed 1 invisible character(s) from the name (U+00AD soft hyphen)` |
+| (c) | `curl.exe` with a foreign origin and the real token | HTTP 403 | 0.2 | `HTTP/1.1 403 Forbidden` and `{"detail":"forbidden origin"}` |
+| (c) | the same line without `X-Review-Token` | HTTP 401 | <1 | `HTTP/1.1 401 Unauthorized` |
+| (c) bonus | the `serve` line again, without `--agent` | exit 3, no URL | 1.4 | `error: port 8765 is in use on 127.0.0.1; is another serve running? Pass --port with a free port` |
+| (d) | sign-off, wrong name (run 3) | 403 | <1 | `the reviewer's name does not match this session` |
+| (d) | sign-off, right name and the checkbox (run 3) | 200; three files and `out\signed.xlsx` | <1 | the three saved paths; a second sign-off and a decision after it are 409 `already signed off` |
+| (d) | **Ctrl+C** in terminal 1 | exit 0 after a sign-off (run 3), exit 1 without one (run 2) | under 7 | `agent: 19 accounts, 19 proposed, 0 abstained, 0 unproposed, p50 104.04s, p95 107.13s, tokens 3458/1079, tool failures 0, cost 0.0000, trace 398c...` |
+| (d) | `Get-Content out\metrics.json -TotalCount 30` | exit 0 | 0.1 | `trace_id`, then the first batch: `latency_s`, `tokens_in`, `tokens_out`, `outcome`, `model`, `prompt_version` |
+| (e) | `uv run poe eval` (optional, live) | exit 0 | 1.8 | `accuracy 100.0% (109/109)`, `undetected errors 0 (target 0)` |
+| (e) | `uv run auditor-ai-eval --client prior-year` (optional, live) | exit 0 | 1.2 | `accuracy 90.9% (10/11)`, `unproposed 1` |
+| (e), (f) | reading `docs/eval-results.md`; no command | the numbers of part (e) equal the table | n/a | the row "local: qwen2.5:7b-instruct" |
+| clicks | `uv run pytest -m browser` | `11 passed, 1294 deselected` | 39.80 | the ten click-through items, sign-off included |
+
+**Minutes to start terminal 1 before the talk: 10.** Measured today: 213 s and 234 s from the
+command to the `Review queue:` line (two requests of 104 to 122 s each). The slowest batch on
+record for this model is 236.92 s (`docs/eval-results.md`, the 6 Nov row, p95), so two slow
+batches are about 8 minutes; 10 leaves a margin and matches the script.
+
+### Step 3, the poster text
+
+`docs/poster.md`: the header, the nine sections with the titles Zeina gave, and a Sources
+table of 59 rows (every number with its file and line or its command). 456 words outside
+tables. Numbers as they are on this branch: 1,294 tests plus 11 in the browser, coverage
+100.00% (4,435 statements, 968 branches), 49 failure-matrix rows, 6 gates, 6 threat-model
+sections, 8 ADRs in the repository (not on the poster).
+```
+commit: eb0d210 docs: demo part (a) says what History shows when the model was right
+commit: b85024b docs: poster text with sources          (poe check: 1294 passed, 11 deselected)
+```
+
+### Step 4, the poster checked against the repo (item 9 of Step C6)
+
+A fresh-context, read-only subagent read `docs/poster.md`, opened every cited line or reran
+every cited command, and appended its table to `AUDIT-final.md` under "Item 9, poster claims
+(12 Nov 2026)". It wrote nothing else. It reran `uv run poe check` (`1294 passed, 11
+deselected`, `TOTAL 4435 0 968 0 100%`), `uv run poe eval`, the prior-year eval and a
+collect-only count of the browser tests (11).
+
+**78 claims checked: 62 MATCH, 15 FLAG, 1 not checkable.** No number in the poster's eval
+table differed from `docs/eval-results.md`. The FLAGs and what changed in `docs/poster.md`:
+
+| # | Poster said | Evidence | Now says |
+|---|---|---|---|
+| 1 | "98 of 109 right, 11 wrong, 2 abstentions" | accuracy divides by all accounts and an abstained account is not a proposal (`evals/metrics.py:92`, `:144-147`): 11 not right = 9 wrong proposals + 2 abstentions; 91 + 16 = 107 proposals | "9 wrong proposals, 2 abstentions"; the same slip corrected in `docs/eval-results.md` note 5 and `docs/demo.md` part (e) |
+| 2 | mutmut 98.9% (630/637), no date | the run is of 9 Oct; the four files changed in 4 commits since | "run of 9 Oct"; the Sources row says the files changed |
+| 3 | "10 hand mutations of the 8 non-negotiables" | `AUDIT-final.md` says "ten" but its evidence holds 11 runs; its 8 items are the Step C6 list, not the 9 principles of `CLAUDE.md` | "11 hand mutations across its 8 safety rules" |
+| 4 | "where rules stop" | no source; no rules-only baseline exists | "the chart rules limit which lines an account class may map to" (`docs/roadmap.md:231-233`) |
+| 5 | Sources cite the rehearsal log | the log section was not committed yet | committed on this branch; the Sources intro says so |
+| 6 | 83.3% and 91.8% without their condition | the split was added on 9 Nov and scored on the 11 Nov rerun | header and section 5 say so |
+| 7 | "four refusals shown live" | the table has five, run by a script | "five refusals reproduced", each named |
+| 8 | the slogan as a fact | it is a design principle | "Principle:" |
+| 9 | "10 of 11 accounts next period" | one synthetic two-year fixture | "On the synthetic two-year fixture" |
+| 10 | `agent.py:499-515` | the payload ends at `:517`, the function at `:519` | `agent.py:499-519` |
+| 11 | "81 / 124 s" | computed as per-fixture seconds over batches | the cell says so |
+| 12 | "Confidence works for triage" | the source says "usable" | "is usable" |
+| 13 | "about 12 s per account" | 12.4 on 5 Nov, 14.0 on 6 Nov | "about 12 to 14 s per account on this CPU" |
+| 14 | "No account in a log" | the allow-list filters the keys of a record | "No account field in a log line" |
+| 15 | "queue ready in 213 s" | the faster of two runs, with batches of 10 | "213 s and 234 s" |
+
+Not checkable: "The firm's real TBs are received" (only `data/private` could show it; it is
+on the poster on Zeina's word, and the Sources row says so). After the corrections the
+poster has 456 words outside tables.
+```
+commit: docs: poster claims corrected          (poster, eval-results note 5, demo part (e))
+```
+
+### Step 5, the question sheet
+
+`docs/demo-qa.md`: 15 questions, hardest first, each with an answer of two sentences, the
+file and the named test, and a live command where one exists. Every cited test name was
+found in `tests/` and every live command was run today; the sheet prints what each returned.
+Where the honest answer is "not built" a Limit line says so with the roadmap line.
+```
+commit: docs: question sheet for the demo
+```
+
+### FINDINGS (presentation day)
+
+- **FINDING-P1 (the demo's agent run failed as written; fixed in the script).** Run 1 above:
+  one request of 19 accounts, timeout at 300 s, an empty queue. `.env` on this machine has
+  the backend and the tag but not the batch size and timeout that `docs/firm-deployment.md`
+  step 5 lists, so the app used its defaults. The block now sets both (row 48). The defaults
+  were not changed: code freeze, and they are an ADR 0006 decision.
+- **FINDING-P2 (part (b) named the wrong gate; fixed in the script).** A rejected account
+  fails `mappings_final`, not `mapping_coverage`, and the gates pass only when every account
+  is final (row 49). The browser test of item 7 was never wrong: its seeded session has an
+  unproposed account, which is what fails coverage there.
+- **FINDING-P3 (one sign-off per client; a warning for today).** Run 4: after a sign-off as
+  `demo`, the next `serve --client demo` reuses the 19 saved mappings in 2 s, the model does
+  not run, there is no metrics file, and the period cannot be signed again (rows 23 and 38).
+  Today both runs against the real folder printed `No saved mappings for client 'demo'.`, so
+  the talk starts clean, as long as nobody signs off as `demo` before it. The script says so.
+- **FINDING-P4 (a test whose name says more than it checks; not changed today).**
+  `tests/unit/test_web_app.py::test_reject_then_release_blocks_on_coverage` rejects account
+  411 and asserts that `mapping_coverage` fails; it fails because account 531 is unproposed
+  in that session, and would fail without the reject. The new
+  `test_the_demo_reject_step_fails_the_gate_the_script_names` checks the real behaviour.
+  Roadmap, rehearsal follow-up 3.
+- **FINDING-P5 (the busy-port check comes after the model).** `_check_port_is_free` runs in
+  `_serve_rest`, after `_propose`: a second `serve --agent` would spend minutes of model time
+  before the refusal. Read in the code, not timed. The script's bonus now drops `--agent`
+  (1.4 s). Roadmap, rehearsal follow-up 1; `src/` untouched.
+- **FINDING-P6 (the summary line needs Ctrl+C).** `_report_metrics` runs when `serve`
+  returns, and a sign-off does not stop the server: before Ctrl+C `out\metrics.json` did not
+  exist in any run. With `AUDITOR_AI_LOG_LEVEL=INFO` (this machine's `.env`) stderr also
+  carries one JSON `batch` record per request and a `run_summary` record. Roadmap, rehearsal
+  follow-up 2.
+- **FINDING-P7 (the model's answers vary by run).** The script's sample line said 18
+  proposed and 1 abstained; both runs today gave 19 proposed, 0 abstained, the same token
+  counts (3,458 in, 1,079 out). The sample line now says the counts vary.
+- **FINDING-P8 (side effects on the machine).** Each `serve` run opened the review page in
+  the default browser (four tabs, each dead once its server stopped: close them). Two eval
+  reports were added under `evals/results/` (gitignored). The browser tests wrote and removed
+  their own synthetic client's files (`browser-demo`), as they always do. Ollama was already
+  running and was left running. Nothing was installed.
+- **FINDING-P9 (what the poster check found outside the poster).** (a) "The 11 wrong
+  proposals" in `docs/eval-results.md` and `docs/demo.md` counted the 2 abstentions as wrong
+  proposals; corrected to 9 and 2. (b) `AUDIT-final.md` says "ten" mutations and lists
+  eleven; the file is untracked and was not edited, so yesterday's DONE LIST above still
+  says ten. (c) Failure-matrix rows 31 and 32 said "ten routes"; the test's route list has
+  11; corrected. (d) The roadmap table still had step 10 as "Planned" while its own section
+  says "Done without a platform (6 Nov 2026)"; the table row now says the same. Step 11 is
+  still "Planned" (question 9). (e) `gates.py:333` reports a seventh result name,
+  `statements_built`, when the statements cannot be built; "six gates" is still the count of
+  gate functions. (f) `docs/eval-results.md` describes the same machine as "Intel Arc iGPU
+  (CPU inference)" in one row and "no GPU" in the next; the poster says "on a CPU".
+
+### QUESTIONS FOR ZEINA (presentation day)
+
+1. **ASSUMPTION-P1 (the sign-off was rehearsed in a scratch folder).** A real sign-off as
+   `demo` would have left saved mappings and a release under `data\private\` and spoiled the
+   talk (FINDING-P3), and I may not look inside that folder to clean up. So run 3 set
+   `AUDITOR_AI_PRIVATE_DATA_DIR` to the session scratchpad: same code, same model, same
+   `out\signed.xlsx`. What it leaves unproven: the write into `data\private\` itself on
+   this machine (the browser tests do write there, for `browser-demo`, and passed).
+2. **ASSUMPTION-P2 (the two settings are in the block, not in `.env`).** I may not read or
+   edit `.env`. If you would rather have them there, add the two lines of
+   `docs/firm-deployment.md` step 5; the block stays harmless either way.
+3. **ASSUMPTION-P3 (commit messages).** You named five of today's commit messages. Two are
+   mine, written without your approval because of the no-questions rule:
+   `fix: the demo script matches the dress rehearsal` and
+   `docs: demo part (a) says what History shows when the model was right`.
+4. **Rows 48 and 49** record script failures, like rows 46 and 47. The poster therefore says
+   49 rows. Say so if script failures should not count as failure modes.
+5. **"The firm's real TBs are received"** is on the poster on your word; I did not check it.
+6. **The poster names no firm and gives "Zeina" as the author.** Add the full name and the
+   firm in the layout if you want them.
+7. **Part (a) step 4.** When the model already proposes `pl.revenue` for 701, History shows
+   the same line twice. A visible change would need another account; none was rehearsed.
+8. **FINDINGS P4 to P6** are on the roadmap as rehearsal follow-ups, not fixed.
+9. **Roadmap step 11 ("Security and reliability") still reads "Planned"** while the poster
+   shows its evidence. Its four "done when" lines look true today (threat model current, 49
+   of 49 rows name a test, the evals run in CI), but closing a step is yours to decide.
+10. **The mutmut figure is five weeks old.** The weekly workflow can be run on demand
+    (Actions → Mutation testing); if it reports a new score, the poster's 98.9% should be
+    replaced by it.
+11. **ASSUMPTION-P4 (corrections outside the poster).** The poster check's FLAG 1 was also
+    wrong in `docs/eval-results.md` and `docs/demo.md`, so those two sentences were
+    corrected in the same commit; no figure in the eval table changed.
