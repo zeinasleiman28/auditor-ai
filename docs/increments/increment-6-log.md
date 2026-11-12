@@ -137,6 +137,34 @@ TOTAL                                         4728      0   1016      0   100%
 code page, so "…" came back as U+FFFD; it now decodes UTF-8. A helper fix, no assertion
 changed.)
 
+## Step 4: a desktop launcher
+
+What changed. `scripts/Start Auditor AI.cmd` is five lines: go to the project folder, select
+the local backend, say "Keep this window open", run `auditor-ai serve --agent` (no file: the
+start screen). `.gitattributes` gives `.cmd` files CRLF endings so Windows reads them; the
+script has no labels, so LF would work too. `docs/firm-deployment.md` gains "Start without a
+terminal": Send to → Desktop, double-click, upload, sign off, close. A test reads the command
+inside the script, parses it with the real argparse, checks it is `serve` with no file and
+`--agent`, runs the same per-file-option check as `main`, and builds `Settings` from every
+`set AUDITOR_AI_*` line (an unknown name fails, and the backend must be `local`); another
+test checks the `.gitattributes` line.
+
+Why. Rule 6: the accountant never opens a terminal. The model tag and the run settings stay in
+`.env` (deployment step 5), so the launcher never needs editing.
+
+Red, then green:
+
+```
+FAILED tests/unit/test_docs_commands.py::test_the_launcher_starts_serve_without_a_file_on_the_local_backend
+FAILED tests/unit/test_docs_commands.py::test_the_launcher_reaches_windows_with_crlf_line_endings
+2 failed, 6 passed in 0.83s
+```
+
+```
+TOTAL                                         4728      0   1016      0   100%
+==================== 1356 passed, 11 deselected in 41.91s =====================
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

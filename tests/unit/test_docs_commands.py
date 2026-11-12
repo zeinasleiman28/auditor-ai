@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from auditor_ai.cli import build_parser
+from auditor_ai.cli import _check_serve_args, build_parser
 from auditor_ai.config import Settings
 from auditor_ai.evals.runner import build_parser as build_eval_parser
 
@@ -100,3 +100,40 @@ def test_the_demo_agent_run_sets_the_batch_size_and_timeout_the_eval_rows_used()
         settings = Settings(_env_file=None, **env_assignments(before))
         assert settings.llm_batch_size <= 10, "one request would carry more than 10 accounts"
         assert settings.local_llm_timeout_seconds >= 900, "a slow batch would time out"
+
+
+# --- The desktop launcher (increment 6) ---------------------------------------------------------
+
+LAUNCHER = ROOT / "scripts" / "Start Auditor AI.cmd"
+
+
+def test_the_launcher_starts_serve_without_a_file_on_the_local_backend() -> None:
+    """The firm double-clicks the launcher and never types a command, so the command inside it
+    is checked against the real argparse: `serve` with no file (the start screen), `--agent`,
+    no per-file option, and every `set AUDITOR_AI_*` line a real setting with the local
+    backend selected."""
+    text = LAUNCHER.read_text(encoding="utf-8")
+    commands = [
+        line.strip().removeprefix("uv run ")
+        for line in text.splitlines()
+        if line.strip().startswith("uv run auditor-ai")
+    ]
+    assert len(commands) == 1, "the launcher runs exactly one auditor-ai command"
+    parser = build_parser()
+    args = parser.parse_args(shlex.split(commands[0], posix=False)[1:])
+    assert args.command == "serve"
+    assert args.file is None  # the start screen: the file is uploaded in the browser
+    assert args.agent is True
+    _check_serve_args(parser, args)  # raises SystemExit if a per-file option slipped in
+    assignments = dict(re.findall(r"^set AUDITOR_AI_(\w+)=(\S*)\s*$", text, re.M))
+    assert assignments, "the launcher selects the backend"
+    for name in assignments:
+        assert name.lower() in Settings.model_fields, f"unknown setting {name}"
+    settings = Settings(_env_file=None, **{k.lower(): v for k, v in assignments.items()})
+    assert settings.llm_backend == "local"
+    assert "goto" not in text.lower()  # labels need CRLF; the script must not depend on them
+
+
+def test_the_launcher_reaches_windows_with_crlf_line_endings() -> None:
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert re.search(r"^\*\.cmd\s+text\s+eol=crlf\s*$", attributes, re.M)
