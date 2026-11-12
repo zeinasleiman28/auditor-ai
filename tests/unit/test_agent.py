@@ -366,6 +366,20 @@ def test_batches_split_the_accounts() -> None:
     assert len(result.decisions) == 5
 
 
+def test_on_batch_reports_the_accounts_done_after_every_batch_including_a_failed_one() -> None:
+    """The upload screen shows "Classifying accounts, N of M" from these calls (increment 6)."""
+    client = FakeClient([LLMError(LLMErrorKind.TIMEOUT), echo_truth, echo_truth])
+    trial_balance = tb(*(row(str(n), debit="1") for n in range(1, 6)))
+    seen: list[tuple[int, int]] = []
+    result = proposer(client, batch_size=2).propose_accounts(
+        trial_balance, [str(n) for n in range(1, 6)], on_batch=lambda d, t: seen.append((d, t))
+    )
+    assert seen == [(2, 5), (4, 5), (5, 5)]
+    assert result.unproposed == 2
+    without = proposer(FakeClient()).propose_accounts(trial_balance)  # the default: no callback
+    assert len(without.decisions) == 6  # the five accounts and the balancing plug row
+
+
 def test_requested_codes_are_deduplicated_and_must_exist() -> None:
     client = FakeClient()
     result = proposer(client).propose_accounts(ONE, ["512", "512"])

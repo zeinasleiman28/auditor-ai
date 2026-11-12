@@ -7,39 +7,38 @@ otherwise; a request without one is a same-origin fetch from an older browser).
 Every response carries the security headers; every ``/api`` response is
 ``Cache-Control: no-store``. Amounts travel only as the strings of ``AmountView``.
 
+The routes work over a ``Workspace`` (increment 6): ``GET /api/status`` says whether a
+trial balance is open, ``POST /api/upload`` opens one from the browser, and every review
+route answers 409 until the workspace is ready. ``create_app`` still accepts a ready
+``AppState``, which is what ``serve FILE`` builds before the server starts.
+
 Nothing here computes an amount, changes a status except through
 ``ReviewSession.apply`` and ``ReviewSession.correct``, releases except through
-``ReviewSession.release``, or writes a file except through ``finalize_sign_off``.
+``ReviewSession.release``, or writes a file except through ``finalize_sign_off`` (the upload
+writes its bytes to a temporary file through ``state.read_upload`` and removes it).
 Nothing here logs: account codes appear in paths, so the access log is off (server.py).
 """
 
 import secrets
-import threading
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from importlib import resources
-from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from auditor_ai.ingest import IngestNote
-from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
-from auditor_ai.observability.metrics import RunMetrics
+from auditor_ai.mapping import SavedMappingsError
 from auditor_ai.review import (
-    ReleaseStore,
     ReviewAction,
     ReviewError,
-    ReviewSession,
     SignOffResult,
     finalize_sign_off,
     retry_export,
 )
 from auditor_ai.statements import ReleaseResult
-from auditor_ai.taxonomy import Taxonomy
-from auditor_ai.web.events import EventLog, ReviewEvent
+from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.queue import (
     QueueRow,
     QueueStatus,
@@ -49,6 +48,9 @@ from auditor_ai.web.queue import (
     line_options,
     sort_rows,
 )
+from auditor_ai.web.state import AppState, Phase, StatusOut, Workspace
+
+__all__ = ["TOKEN_HEADER", "AppState", "Workspace", "create_app"]
 
 TOKEN_HEADER = "X-Review-Token"  # noqa: S105 (a header name, not a secret)
 SECURITY_HEADERS = {
@@ -60,38 +62,6 @@ YOY_GATE = "yoy_changes"
 STATIC = resources.files("auditor_ai.web") / "static"
 ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 """The only two files ``/static/{name}`` serves; anything else is 404 (no path traversal)."""
-
-
-@dataclass
-class AppState:
-    """Everything one served review needs; one process serves one state."""
-
-    session: ReviewSession
-    rules: ChartRules
-    taxonomy: Taxonomy
-    store: MappingStore
-    releases: ReleaseStore
-    events: EventLog
-    token: str
-    file_name: str
-    notes: tuple[IngestNote, ...]
-    export_path: Path | None
-    propose_summary: str
-    signed: SignOffResult | None = None
-    move_details: dict[str, str] = field(default_factory=dict)
-    """Year-over-year moves seen so far, by line id, so acknowledged ones keep their text."""
-    metrics: RunMetrics | None = None
-    """The agent run that proposed this session's mappings; None when the agent did not run."""
-    agent_ran: bool = False
-    saved_found: bool = False
-    """Whether the agent ran and whether saved mappings existed: the empty queue says why."""
-    lock: threading.Lock = field(default_factory=threading.Lock)
-    """Held for the whole of every mutating request (decision, bulk, acknowledge, sign-off).
-
-    The handlers are plain ``def``, so FastAPI runs them in a thread pool; without the lock a
-    correction could land between the sign-off's gates and its save, and the saved mappings
-    would not describe the signed statements (Codex audit, item 2).
-    """
 
 
 # --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
@@ -231,19 +201,49 @@ class SignOffOut(BaseModel):
     again retries the export alone."""
 
 
-# --- The application -------------------------------------------------------------------------
+# --- Refusals ---------------------------------------------------------------------------------
 
 
 class _UnauthorizedError(Exception):
     """A missing or wrong token: 401 with an empty body, by design."""
 
 
-def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per route)
+class RefusalError(Exception):
+    """A request the server will not carry out, answered for two readers at once: ``detail``
+    is the short constant the tests and the audit trail know, ``message`` is the sentence the
+    page shows the accountant, and ``problems`` lists the rows of a refused file."""
+
+    def __init__(
+        self, status: int, detail: str, message: str, problems: Sequence[str] = ()
+    ) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+        self.message = message
+        self.problems = tuple(problems)
+
+
+def _not_open_message() -> str:
+    return "No trial balance is open yet. Choose a file on the start screen."
+
+
+# --- The application -------------------------------------------------------------------------
+
+
+def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one closure per route)
+    workspace = given if isinstance(given, Workspace) else Workspace.ready(given)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.exception_handler(_UnauthorizedError)
     async def unauthorized(request: Request, exc: _UnauthorizedError) -> Response:
         return Response(status_code=401)
+
+    @app.exception_handler(RefusalError)
+    async def refused(request: Request, exc: RefusalError) -> Response:
+        return JSONResponse(
+            {"detail": exc.detail, "message": exc.message, "problems": list(exc.problems)},
+            status_code=exc.status,
+        )
 
     @app.middleware("http")
     async def security_headers(
@@ -257,8 +257,8 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
         return response
 
     def guard(request: Request) -> None:
-        given = request.headers.get(TOKEN_HEADER, "")
-        if not secrets.compare_digest(given.encode("utf-8"), state.token.encode("utf-8")):
+        given_token = request.headers.get(TOKEN_HEADER, "")
+        if not secrets.compare_digest(given_token.encode("utf-8"), workspace.token.encode("utf-8")):
             raise _UnauthorizedError
         origin = request.headers.get("origin")
         own = "http://" + request.headers.get("host", "")  # the server's own origin
@@ -267,35 +267,51 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     api = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 
+    # --- the workspace ---
+
+    def current() -> AppState:
+        """The open review, or a 409 the start screen understands."""
+        if workspace.phase is not Phase.READY or workspace.state is None:
+            raise RefusalError(409, "no trial balance is open", _not_open_message())
+        return workspace.state
+
     # --- helpers over the session (never over the domain directly) ---
 
-    def rows() -> list[QueueRow]:
+    def rows(state: AppState) -> list[QueueRow]:
         return sort_rows(build_queue(state.session, state.rules))
 
-    def row_for(code: str) -> QueueRow:
-        for row in rows():
+    def row_for(state: AppState, code: str) -> QueueRow:
+        for row in rows(state):
             if row.code == code:
                 return row
         raise HTTPException(404, "unknown account")
 
-    def tally() -> dict[str, int]:
-        return {status.value: n for status, n in counts(rows()).items()}
+    def tally(state: AppState) -> dict[str, int]:
+        return {status.value: n for status, n in counts(rows(state)).items()}
 
-    def not_signed() -> None:
+    def not_signed(state: AppState) -> None:
         if state.signed is not None:
             raise HTTPException(409, "already signed off")
 
-    def record(action: str, code: str, old: str | None, new: str | None, note: str | None) -> None:
+    def record(  # noqa: PLR0913 (one audit event, every field named)
+        state: AppState,
+        action: str,
+        code: str,
+        *,
+        old: str | None,
+        new: str | None,
+        note: str | None,
+    ) -> None:
         state.events.append(
             ReviewEvent(datetime.now(UTC), state.session.reviewer, action, code, old, new, note)
         )
 
-    def current_line(code: str) -> str | None:
+    def current_line(state: AppState, code: str) -> str | None:
         return next(
             (d.target_line_id for d in state.session.decisions if d.account.code == code), None
         )
 
-    def release() -> ReleaseResult:
+    def release(state: AppState) -> ReleaseResult:
         released = state.session.release()
         for result in released.report.failures:
             if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
@@ -317,10 +333,17 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             raise HTTPException(404, "no such file")
         return Response((STATIC / name).read_text(encoding="utf-8"), media_type=media_type)
 
-    # --- routes ---
+    # --- the workspace routes ---
+
+    @api.get("/status")
+    def status() -> StatusOut:
+        return workspace.status()
+
+    # --- the review routes ---
 
     @api.get("/engagement")
     def engagement() -> EngagementOut:
+        state = current()
         tb = state.session.tb
         return EngagementOut(
             entity=tb.entity,
@@ -330,29 +353,32 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             client_id=state.session.client_id,
             reviewer=state.session.reviewer,
             file_name=state.file_name,
-            counts=tally(),
+            counts=tally(state),
             propose_summary=state.propose_summary,
             signed=state.signed is not None,
             empty_reason=empty_queue_reason(
-                rows(), agent_ran=state.agent_ran, saved_found=state.saved_found
+                rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
             ),
         )
 
     @api.get("/queue")
     def queue() -> QueueOut:
-        return QueueOut(rows=tuple(RowOut.model_validate(r) for r in rows()))
+        state = current()
+        return QueueOut(rows=tuple(RowOut.model_validate(r) for r in rows(state)))
 
     @api.get("/accounts/{code}")
     def account(code: str) -> AccountOut:
+        state = current()
         return AccountOut(
-            row=RowOut.model_validate(row_for(code)),
+            row=RowOut.model_validate(row_for(state, code)),
             events=tuple(EventOut.model_validate(e) for e in state.events.for_code(code)),
             notes_count=len(state.notes),
         )
 
     @api.get("/accounts/{code}/lines")
     def lines(code: str, q: str = "") -> list[LineOptionOut]:
-        row_for(code)
+        state = current()
+        row_for(state, code)
         return [
             LineOptionOut.model_validate(o)
             for o in line_options(state.session, state.rules, code, q)
@@ -360,10 +386,11 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     @api.post("/accounts/{code}/decision")
     def decide(code: str, body: DecisionIn) -> DecisionOut:
+        state = current()
         with state.lock:
-            not_signed()
-            row_for(code)
-            old = current_line(code)
+            not_signed(state)
+            row_for(state, code)
+            old = current_line(state, code)
             try:
                 if body.action == "correct":
                     if body.line_id is None or body.note is None:
@@ -373,33 +400,35 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                     warnings = state.session.apply(code, ReviewAction(body.action))
             except ReviewError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            record(body.action, code, old, current_line(code), body.note)
+            record(state, body.action, code, old=old, new=current_line(state, code), note=body.note)
             return DecisionOut(
-                row=RowOut.model_validate(row_for(code)), counts=tally(), warnings=tuple(warnings)
+                row=RowOut.model_validate(row_for(state, code)),
+                counts=tally(state),
+                warnings=tuple(warnings),
             )
 
     @api.post("/decisions/bulk")
     def bulk(body: BulkIn) -> BulkOut:
+        state = current()
         with state.lock:
-            not_signed()
-            known = {r.code for r in rows()}
+            not_signed(state)
+            known = {r.code for r in rows(state)}
             proposed = {d.account.code for d in state.session.decisions}
             codes = list(dict.fromkeys(body.codes))  # a repeated code is applied once
             bad = sorted(c for c in codes if c not in known or c not in proposed)
             if bad:
                 raise HTTPException(400, f"no proposal for: {', '.join(bad)}")
             for code in codes:
-                old = current_line(code)
+                old = current_line(state, code)
                 try:
                     state.session.apply(code, ReviewAction(body.action))
                 except ReviewError as exc:  # pragma: no cover (every code was checked above)
                     raise HTTPException(400, str(exc)) from exc
-                record(body.action, code, old, current_line(code), None)
-            return BulkOut(applied=len(codes), counts=tally())
+                record(state, body.action, code, old=old, new=current_line(state, code), note=None)
+            return BulkOut(applied=len(codes), counts=tally(state))
 
-    @api.get("/release")
-    def release_view() -> ReleaseOut:
-        released = release()
+    def release_view(state: AppState) -> ReleaseOut:
+        released = release(state)
         pending = {
             d.partition(":")[0]
             for r in released.report.results
@@ -419,31 +448,37 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             signed=state.signed is not None,
         )
 
+    @api.get("/release")
+    def release_route() -> ReleaseOut:
+        return release_view(current())
+
     @api.post("/release/acknowledge")
     def acknowledge(body: AcknowledgeIn) -> ReleaseOut:
+        state = current()
         with state.lock:
-            not_signed()
+            not_signed(state)
             try:
                 state.session.acknowledge(body.line_id)
             except ReviewError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            record("acknowledge", "", body.line_id, body.line_id, None)
-            return release_view()
+            record(state, "acknowledge", "", old=body.line_id, new=body.line_id, note=None)
+            return release_view(state)
 
     @api.post("/sign-off")
     def sign_off(body: SignOffIn) -> SignOffOut:
+        state = current()
         with state.lock:
-            return sign_off_locked(body)
+            return sign_off_locked(state, body)
 
-    def sign_off_locked(body: SignOffIn) -> SignOffOut:
+    def sign_off_locked(state: AppState, body: SignOffIn) -> SignOffOut:
         if not body.confirm:
             raise HTTPException(422, "confirm must be true")
         if body.reviewer != state.session.reviewer:
             raise HTTPException(403, "the reviewer's name does not match this session")
         if state.signed is not None and state.signed.export_error is not None:
-            return export_again(state.signed)
-        not_signed()
-        released = release()
+            return export_again(state, state.signed)
+        not_signed(state)
+        released = release(state)
         if not released.ready_for_sign_off:
             raise HTTPException(409, "the gates have not all passed")
         try:
@@ -467,20 +502,20 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 409, "the release could not be saved: a file for this period exists"
             ) from exc
         state.signed = result
-        record("sign-off", "", None, None, None)
+        record(state, "sign-off", "", old=None, new=None, note=None)
         return sign_off_out(result)
 
-    def export_again(signed: SignOffResult) -> SignOffOut:
+    def export_again(state: AppState, signed: SignOffResult) -> SignOffOut:
         """The release is saved but its workbook is not: write it, nothing else."""
         result = retry_export(
             signed,
             state.session,
-            release(),  # the session is locked once signed, so this is the signed release
+            release(state),  # the session is locked once signed, so this is the signed release
             taxonomy=state.taxonomy,
             notes=[(n.row, n.message) for n in state.notes],
         )
         state.signed = result
-        record("export", "", None, None, result.export_error)
+        record(state, "export", "", old=None, new=None, note=result.export_error)
         return sign_off_out(result)
 
     def sign_off_out(result: SignOffResult) -> SignOffOut:
@@ -495,12 +530,14 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     @api.get("/events")
     def events() -> tuple[EventOut, ...]:
+        state = current()
         return tuple(EventOut.model_validate(e) for e in state.events.all())
 
     @api.get("/metrics")
     def metrics() -> dict[str, Any]:
         """The agent run's metrics (``RunMetrics.to_dict``): counts, seconds, tokens, cost as
         text, ids. For the demo and for curl; the page does not read it (week plan B7)."""
+        state = current()
         if state.metrics is None:
             raise HTTPException(404, "the agent did not run in this session")
         return state.metrics.to_dict()

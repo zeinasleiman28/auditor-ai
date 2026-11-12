@@ -1184,3 +1184,188 @@ def test_a_metrics_file_that_cannot_be_written_is_reported_not_raised(
     assert len(summary_lines(err)) == 1
     assert f"metrics: could not write {target}" in err
     assert not target.exists()
+
+
+# --- serve without a file (increment 6) ---------------------------------------------------------
+
+
+def test_serve_without_a_file_starts_an_empty_workspace(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda ws: given.append(ws) or object())
+    runner = RecordingRunner()
+    code, out, err = serve(runner, "serve", "--port", "9002")
+    assert code == EXIT_BLOCKED, err  # served, nothing signed
+    assert len(runner.calls) == 1
+    assert runner.calls[0][1]["port"] == 9002
+    (workspace,) = given
+    assert workspace.status().phase.value == "empty"
+    assert workspace.state is None
+    assert workspace.pipeline is not None
+    url = next(line for line in out.splitlines() if line.startswith("Review queue: "))
+    assert url.startswith("Review queue: http://127.0.0.1:9002/#token=")
+    assert no_real_browser == [url.removeprefix("Review queue: ")]
+    assert "Read " not in out  # no file was read
+    assert summary_lines(err) == []
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--entity", "X"],
+        ["--period-start", "2025-01-01"],
+        ["--currency", "USD"],
+        ["--client", "demo"],
+        ["--reviewer", "Zeina"],
+        ["--sheet", "TB"],
+        ["--no-parent-detection"],
+        ["--number-format", "1 234,50"],
+        ["--encoding", "cp1256"],
+    ],
+)
+def test_serve_without_a_file_refuses_the_per_file_options(
+    capsys: pytest.CaptureFixture[str], extra: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["serve", "--no-browser", *extra])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert extra[0] in err
+    assert "start screen" in err
+
+
+def test_serve_with_a_file_still_requires_the_per_file_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for omit in ("--entity", "--period-start", "--period-end", "--client", "--reviewer"):
+        argv = list(SERVE_ARGS)
+        at = argv.index(omit)
+        del argv[at : at + 2]
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 2
+        assert omit in capsys.readouterr().err
+
+
+def test_serve_without_a_file_refuses_a_non_loopback_host(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    runner = RecordingRunner()
+    code, out, err = serve(runner, "serve", "--no-browser", "--host", "0.0.0.0")  # noqa: S104 (refused)
+    assert code == EXIT_USAGE
+    assert "loopback" in err
+    assert runner.calls == []
+    assert "#token=" not in out
+
+
+def test_serve_without_a_file_checks_the_backend_before_the_url(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    runner = RecordingRunner()
+    code, out, err = serve(runner, "serve", "--agent", "--no-browser")  # backend none
+    assert code == EXIT_USAGE
+    assert "the agent cannot run" in err
+    assert runner.calls == []
+    assert "#token=" not in out
+    assert "Review queue:" not in out
+
+
+def test_upload_builds_the_same_decisions_as_serve_with_the_file(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor_ai.web.state import UploadForm  # noqa: PLC0415 (the increment-6 form)
+
+    fake_backend(monkeypatch, GuessingAdapter())
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
+    serve(RecordingRunner(), "serve", "--no-browser", "--agent")
+    with_file, workspace = given
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+    seen: list[tuple[int, int]] = []
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda d, t: seen.append((d, t))
+    )
+
+    def key(state: Any) -> list[tuple[str, str, str]]:
+        return sorted(
+            (d.account.code, d.status.value, d.target_line_id) for d in state.session.decisions
+        )
+
+    assert key(uploaded) == key(with_file)
+    assert len(key(uploaded)) == 19
+    assert uploaded.token == workspace.token
+    assert uploaded.file_name == "tb_small_usd.csv"
+    assert uploaded.session.reviewer == "Zeina"
+    assert uploaded.session.client_id == "sample_sal"
+    assert uploaded.propose_summary == with_file.propose_summary
+    assert len(uploaded.notes) == len(with_file.notes) == 3
+    assert uploaded.agent_ran is True
+    assert uploaded.metrics is not None
+    assert uploaded.metrics.total_accounts == 19
+    assert seen[0] == (0, 19)
+    assert seen[-1] == (19, 19)
+
+
+def test_serve_without_a_file_prints_the_summary_line_for_the_uploaded_run(
+    private_dir: Path, no_real_browser: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor_ai.web.state import UploadForm  # noqa: PLC0415 (the increment-6 form)
+
+    fake_backend(monkeypatch, GuessingAdapter())
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+
+    def uploads_then_stops(app: Any, **kwargs: Any) -> None:
+        (workspace,) = given
+        assert workspace.claim(form.file_name)
+        result = workspace.pipeline.read(form, SMALL)
+        workspace.finish(
+            workspace.pipeline.review(
+                form, result, token=workspace.token, progress=workspace.progress
+            )
+        )
+
+    target = tmp_path / "metrics.json"
+    code, _, err = serve(
+        uploads_then_stops, "serve", "--no-browser", "--agent", "--metrics-out", str(target)
+    )
+    assert code == EXIT_BLOCKED  # ready, not signed
+    (line,) = summary_lines(err)
+    assert line.startswith("agent: 19 accounts, 19 proposed")
+    assert err.rstrip().splitlines()[-1].startswith("agent: ")
+    assert json.loads(target.read_text(encoding="utf-8"))["trace_id"] == line.rsplit(" ", 1)[1]
+    assert "Sample Trading" not in err
+    assert "tb_small_usd" not in err
+
+
+def test_serve_without_a_file_exits_0_when_the_uploaded_session_signed_off(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+
+    def signs_off(app: Any, **kwargs: Any) -> None:
+        state = type("State", (), {"signed": object(), "metrics": None})()
+        given[0].finish(state)
+
+    assert main(["serve", "--no-browser"], out=io.StringIO(), runner=signs_off) == EXIT_READY
