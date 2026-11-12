@@ -247,6 +247,30 @@ code{font-family:var(--mono);font-size:11.5px}
 .signoff .paths{font-family:var(--mono);font-size:11px;white-space:pre-wrap;word-break:break-all;color:var(--fg-2)}
 .locked{padding:8px 10px;border-radius:6px;background:var(--green-bg);border:1px solid var(--green-br);color:var(--green);font-weight:500}
 
+/* ---------- start screen, progress, failure (increment 6) ---------- */
+.start{position:fixed;inset:0;display:flex;align-items:flex-start;justify-content:center;padding:48px 16px;overflow:auto;background:var(--bg);z-index:25}
+.start .card{width:100%;max-width:640px;padding:28px 32px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:var(--shadow)}
+.start h1{margin:0 0 6px;font-size:18px;font-weight:600;letter-spacing:-.01em}
+.start .lead{margin:0 0 18px;color:var(--fg-2);font-size:13px;line-height:1.5}
+.drop{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;padding:26px 16px;border:2px dashed var(--border-strong);border-radius:8px;background:var(--surface-2);cursor:pointer;text-align:center}
+.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.drop input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.drop .link{color:var(--accent);text-decoration:underline}
+.drop-name{color:var(--muted);font-size:12px;word-break:break-all}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px;margin-top:16px}
+.fields label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--fg-2)}
+.fields input,.fields select{height:30px;padding:0 8px;font:inherit;font-size:13px;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px}
+.fields label.check{flex-direction:row;align-items:center;gap:8px;grid-column:1 / -1}
+.fields label.check input{height:auto}
+.start details{margin-top:14px}
+.start summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+.start .actions{display:flex;justify-content:flex-end;margin-top:20px}
+.start .actions .btn{height:34px;padding:0 18px;font-size:13px}
+.pbar{height:8px;border-radius:4px;background:var(--bar-track);border:1px solid var(--border);overflow:hidden;margin:6px 0 10px}
+.pbar i{display:block;height:100%;width:0;background:var(--accent)}
+.problems{margin:0 0 8px;padding:10px 14px 10px 28px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-family:var(--mono);font-size:11.5px;max-height:260px;overflow:auto}
+.problems li{margin:2px 0}
+
 /* ---------- toast and blocker ---------- */
 .toast{position:fixed;left:50%;top:56px;transform:translateX(-50%);max-width:640px;padding:9px 14px;border-radius:8px;background:var(--red-bg);border:1px solid var(--red-br);color:var(--red);box-shadow:var(--shadow);z-index:20;font-weight:500;white-space:pre-wrap;word-break:break-word}
 .toast.ok{background:var(--green-bg);border-color:var(--green-br);color:var(--green)}

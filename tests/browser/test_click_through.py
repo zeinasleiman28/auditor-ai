@@ -314,12 +314,14 @@ def test_09_three_files_under_data_private_and_not_in_git_status(seeded_server: 
     assert "data/private" not in status
 
 
-# 10. The URL without the fragment → the page says "open the URL printed by auditor-ai serve".
+# 10. The URL without the fragment → the page says to open the review from its desktop shortcut
+#     (no command name on screen, UI rule 3).
 
 
 def test_10_url_without_the_fragment_shows_the_blocker(page: Any, cli_server: Served) -> None:
     page.goto(cli_server.base)
     page.wait_for_selector("#blocker:not(.hidden)")
     text = page.inner_text("#blocker")
-    assert "Open the URL printed by auditor-ai serve" in text
+    assert "open the review again from its desktop shortcut" in text
+    assert "auditor-ai" not in text
     assert page.query_selector("#rows .row") is None

@@ -90,6 +90,53 @@ Machine note: two runs of the suite on this machine took 155 s and 982 s with no
 slower than 0.6 s when timed (`--durations`); the same files run in 16 to 48 s otherwise.
 Nothing in the suite waits; the slowness is the machine, not a test.
 
+## Step 3: the start screen and the progress screen
+
+What changed. The page now begins by asking `GET /api/status`. When nothing is open it shows
+one card: one sentence saying what to do, a drop area with a "choose a file" link (`.csv` or
+`.xlsx`), the client's name and code, the period, the currency, the reviewer's name, a folded
+"More options" (number format, sheet, Arabic Windows CSV, summary accounts) and one primary
+button, Start. The file goes up as the raw body with the fields as query parameters
+(`uploadRequest`). While the server works the card reads "Reading the file…" and then
+"Classifying accounts, 12 of 19", polled every 1.5 s, with a bar whose width is set through
+the CSSOM (the only way the CSP allows). A refused file shows the server's sentence and its
+row problems, one per line, with "Try another file", which returns to the start card; the
+server keeps the failed state, so a reload shows the same. When the review is ready the card
+closes and the existing queue loads exactly as before. The page opened without its key now
+says "This page was not opened the right way. Close it and open the review again from its
+desktop shortcut." (no command name). No inline script, handler or style was added; the
+static CSP tests are unchanged and pass. Keyboard shortcuts are ignored until the review is
+open.
+
+Why. Rule 6: the accountant uploads in the browser and never sees an empty table while the
+model works; rule 3: a refused file says which rows to fix.
+
+Smoke in a real browser (scratch script on the synthetic file, not committed): the start card
+rendered, `tb_small_usd.csv` uploaded through the form, the review opened with 19 accounts
+and the header showed the file and the entity; a second tab went straight to the review. The
+browser console reported one error, a `pattern` attribute whose hyphen the browsers' `v`
+flag rejects; fixed by escaping it.
+
+Red, then green:
+
+```
+FAILED tests/unit/test_web_static.py::test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker
+FAILED tests/unit/test_web_static.py::test_the_blocker_names_no_command_or_url
+FAILED tests/unit/test_web_static.py::test_upload_request_sends_the_raw_file_and_the_fields_as_query_parameters
+FAILED tests/unit/test_web_static.py::test_working_text_counts_accounts_in_words
+FAILED tests/unit/test_web_static.py::test_failed_card_lists_each_problem_and_offers_another_file
+5 failed, 11 passed in 0.96s
+```
+
+```
+TOTAL                                         4728      0   1016      0   100%
+==================== 1354 passed, 11 deselected in 39.81s =====================
+```
+
+(One detour: the node helper in `test_web_static.py` decoded node's output with the Windows
+code page, so "…" came back as U+FFFD; it now decodes UTF-8. A helper fix, no assertion
+changed.)
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

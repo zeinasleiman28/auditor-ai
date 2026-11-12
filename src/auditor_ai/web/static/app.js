@@ -23,12 +23,16 @@
 
   // ---------- state ----------
   const S = {
-    engagement: null, rows: [], counts: {}, tab: "needs_review", filter: "",
+    ready: false, engagement: null, rows: [], counts: {}, tab: "needs_review", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false,
   };
 
   // ---------- api ----------
+  function serverGone() {
+    return new Error("the server did not answer; is auditor-ai serve still running?");
+  }
+
   async function api(method, path, body) {
     const init = { method, headers: { "X-Review-Token": token } };
     if (body !== undefined) {
@@ -39,7 +43,7 @@
     try {
       response = await fetch(path, init);
     } catch (err) {
-      throw new Error("the server did not answer; is auditor-ai serve still running?");
+      throw serverGone();
     }
     const text = await response.text();
     let data = null;
@@ -421,6 +425,7 @@
   document.addEventListener("click", guarded(async (ev) => {
     const t = ev.target.closest("button, .row");
     if (!t) return;
+    if (t.id === "try-again") return showScreen("start");
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-release") return showRelease();
     if (t.id === "sel-approve") return bulk("approve");
@@ -467,6 +472,7 @@
   }));
 
   document.addEventListener("keydown", guarded(async (ev) => {
+    if (!S.ready) return; // the start, progress and failure screens have no shortcuts
     const typing = ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA");
     if (ev.key === "Escape") {
       if (S.editing) { ev.preventDefault(); return closeEdit(); }
@@ -501,6 +507,136 @@
     if (k === "c" && (ev.ctrlKey || ev.metaKey) && S.selected.size) { ev.preventDefault(); return copyTsv(); }
   }));
 
+  // ---------- start screen, progress and failure (increment 6) ----------
+  const NO_FILE_YET = "No file chosen yet. Excel (.xlsx) or CSV.";
+
+  function uploadRequest(file, fields) {
+    // The file travels as the raw body; the fields and the file's name as query parameters.
+    const query = Object.entries(Object.assign({ file_name: file.name }, fields))
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+    return {
+      url: `/api/upload?${query}`,
+      init: {
+        method: "POST",
+        headers: { "X-Review-Token": token, "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+    };
+  }
+
+  function workingText(status) {
+    return status.total ? `Classifying accounts, ${status.done} of ${status.total}` : "Reading the file…";
+  }
+
+  function failedHtml(status) {
+    const rows = status.problems && status.problems.length
+      ? `<ul class="problems">${status.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
+    return `<h1>The file could not be used</h1><p class="lead">${esc(status.message)}</p>${rows}` +
+      '<div class="actions"><button class="btn btn-accent" id="try-again" type="button">Try another file</button></div>';
+  }
+
+  function showScreen(which) {
+    // "start", "working", "failed", or null for the review itself.
+    for (const id of ["start", "working", "failed"]) $(id).classList.toggle("hidden", id !== which);
+  }
+
+  function showWorking(status) {
+    showScreen("working");
+    $("working-text").textContent = workingText(status);
+    $("working-bar").style.width = status.total ? `${Math.round((100 * status.done) / status.total)}%` : "0%";
+  }
+
+  function showFailed(status) {
+    $("failed-card").innerHTML = failedHtml(status);
+    showScreen("failed");
+  }
+
+  let statusTimer = null;
+  async function refreshStatus() {
+    clearTimeout(statusTimer);
+    const status = await api("GET", "/api/status");
+    if (status.phase === "ready") {
+      showScreen(null);
+      S.ready = true;
+      await loadQueue();
+    } else if (status.phase === "working") {
+      showWorking(status);
+      statusTimer = setTimeout(guarded(refreshStatus), 1500);
+    } else if (status.phase === "failed") {
+      showFailed(status);
+    } else {
+      showScreen("start");
+    }
+  }
+
+  function chosenFile() {
+    const input = $("f-file");
+    return input.files && input.files[0] ? input.files[0] : null;
+  }
+
+  function formFields() {
+    const fields = {
+      entity: $("f-entity").value.trim(),
+      client_id: $("f-client").value.trim().toLowerCase(),
+      period_start: $("f-start").value,
+      period_end: $("f-end").value,
+      currency: $("f-currency").value.trim().toUpperCase(),
+      reviewer: $("f-reviewer").value.trim(),
+      number_format: $("f-format").value,
+      encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
+      detect_parent_accounts: $("f-parents").checked ? "true" : "false",
+    };
+    const sheet = $("f-sheet").value.trim();
+    if (sheet) fields.sheet = sheet;
+    return fields;
+  }
+
+  async function startUpload(ev) {
+    ev.preventDefault();
+    const file = chosenFile();
+    if (!file) { toast("Choose the trial balance file first."); return; }
+    const { url, init } = uploadRequest(file, formFields());
+    $("start-button").disabled = true;
+    showWorking({ done: 0, total: 0 });
+    let response;
+    try {
+      response = await fetch(url, init);
+    } catch (err) {
+      $("start-button").disabled = false;
+      showScreen("start");
+      throw serverGone();
+    }
+    $("start-button").disabled = false;
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      showFailed({
+        message: (data && data.message) || "The file could not be used.",
+        problems: (data && data.problems) || [],
+      });
+      return;
+    }
+    await refreshStatus();
+  }
+
+  $("start-form").addEventListener("submit", guarded(startUpload));
+  $("f-file").addEventListener("change", () => {
+    const file = chosenFile();
+    $("drop-name").textContent = file ? file.name : NO_FILE_YET;
+  });
+  const drop = $("drop");
+  for (const type of ["dragenter", "dragover"]) {
+    drop.addEventListener(type, (ev) => { ev.preventDefault(); drop.classList.add("over"); });
+  }
+  for (const type of ["dragleave", "drop"]) {
+    drop.addEventListener(type, (ev) => { ev.preventDefault(); drop.classList.remove("over"); });
+  }
+  drop.addEventListener("drop", (ev) => {
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+      $("f-file").files = ev.dataTransfer.files;
+      $("drop-name").textContent = ev.dataTransfer.files[0].name;
+    }
+  });
+
   // ---------- start ----------
-  guarded(loadQueue)();
+  guarded(refreshStatus)();
 })();

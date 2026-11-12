@@ -63,10 +63,55 @@
 
 <div class="toast hidden" id="toast" role="alert"></div>
 
+<div class="start hidden" id="start">
+  <div class="card">
+    <h1>Review a trial balance</h1>
+    <p class="lead">Choose the trial balance export, fill in the client and the period, then press Start.</p>
+    <form id="start-form" autocomplete="off">
+      <label class="drop" id="drop">
+        <input id="f-file" type="file" accept=".csv,.xlsx">
+        <span class="drop-text"><b>Drop the file here</b> or <span class="link">choose a file</span></span>
+        <span class="drop-name" id="drop-name">No file chosen yet. Excel (.xlsx) or CSV.</span>
+      </label>
+      <div class="fields">
+        <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
+        <label>Client code<input id="f-client" type="text" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}" placeholder="Short, letters and digits, the same every year"></label>
+        <label>Period from<input id="f-start" type="date" required></label>
+        <label>Period to<input id="f-end" type="date" required></label>
+        <label>Currency<input id="f-currency" type="text" required maxlength="3" value="USD"></label>
+        <label>Your name<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
+      </div>
+      <details>
+        <summary>More options</summary>
+        <div class="fields">
+          <label>Numbers in the file are written as<select id="f-format"><option value="1,234.50">1,234.50</option><option value="1 234,50">1 234,50</option><option value="1.234,50">1.234,50</option></select></label>
+          <label>Sheet to read (only for a workbook with several sheets)<input id="f-sheet" type="text"></label>
+          <label class="check"><input id="f-cp1256" type="checkbox"> The CSV comes from an Arabic Windows program</label>
+          <label class="check"><input id="f-parents" type="checkbox" checked> Skip summary accounts that repeat their sub-accounts</label>
+        </div>
+      </details>
+      <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Start</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="start hidden" id="working">
+  <div class="card">
+    <h1>Preparing the review</h1>
+    <p class="lead" id="working-text">Reading the file…</p>
+    <div class="pbar"><i id="working-bar"></i></div>
+    <p class="note">Keep this window open. A large file takes a few minutes.</p>
+  </div>
+</div>
+
+<div class="start hidden" id="failed">
+  <div class="card" id="failed-card"></div>
+</div>
+
 <div class="blocker hidden" id="blocker">
   <div class="card">
-    <h2>No token in this address</h2>
-    <p>Open the URL printed by <code>auditor-ai serve</code>; it ends with <code>#token=…</code>.</p>
+    <h2>This page was not opened the right way</h2>
+    <p>Close it and open the review again from its desktop shortcut.</p>
   </div>
 </div>
 
