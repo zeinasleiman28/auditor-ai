@@ -262,6 +262,42 @@ TOTAL                                         4993      0   1068      0   100%
 =============== 1378 passed, 12 deselected in 106.12s (0:01:46) ===============
 ```
 
+### Part 3: the forbidden words are a test
+
+What changed. `tests/unit/test_web_ui_words.py` holds the list from UI rule 1 (agent,
+proposer, confidence, conf, triage, flag, unproposed, auto-pass, threshold, token, session,
+plus model, llm, taxonomy, rationale, command names, option names, Windows paths, raw line
+ids, raw flags, raw scores) and fails if one appears, as a whole word, in the visible text and
+shown attributes of `index.html`, in any string or template literal of `app.js` that could
+reach the screen (markup and interpolations stripped; a bare key or path is not a sentence),
+in the wording tables, or in any derived field of any API body: the status, the queue, an
+account, the line options, the release, every refusal, a sign-off, the events, and the
+upload's refusals (wrong type, wrong media type, a missing field, an unbalanced file, a file
+over the cap). The AI's explanation is data and is excluded; the raw `detail` of a refusal is
+never shown and is excluded.
+
+Why. Rule 1 enforced by CI: a word that comes back in a later change fails the suite instead
+of reaching the accountant.
+
+What it caught at once. The toast for a correction against the chart rule said "Recorded as
+an exception to the chart of accounts": "exception" reads as a software word, so it now says
+"a departure from the chart of accounts". The test also showed that the raw rule text in a
+decision's `warnings` is never displayed (the page shows a fixed sentence), so `warnings` is
+not a screen field.
+
+Red, then green:
+
+```
+FAILED tests/unit/test_web_ui_words.py::test_the_script_shows_no_forbidden_word
+FAILED tests/unit/test_web_ui_words.py::test_no_api_message_for_the_screen_carries_a_forbidden_word
+2 failed, 3 passed in 1.56s
+```
+
+```
+TOTAL                                         4993      0   1068      0   100%
+=============== 1383 passed, 12 deselected in 108.38s (0:01:48) ===============
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

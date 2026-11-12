@@ -351,7 +351,7 @@
     const reply = await api("POST", `/api/accounts/${encodeURIComponent(code)}/decision`, body);
     S.counts = reply.counts;
     S.rows = S.rows.map((r) => (r.code === code ? reply.row : r));
-    const overrode = reply.warnings && reply.warnings.length ? ". Recorded as an exception to the chart of accounts" : "";
+    const overrode = reply.warnings && reply.warnings.length ? ". Recorded as a departure from the chart of accounts" : "";
     const line = action === "skip" || !reply.row.line_title ? "" : `: ${reply.row.line_title}`;
     toast(`${code} ${ACTION_WORDS[action]}${line}${overrode}`, !overrode);
   }
