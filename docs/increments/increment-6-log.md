@@ -219,6 +219,49 @@ TOTAL                                         4993      0   1068      0   100%
 =============== 1377 passed, 11 deselected in 104.76s (0:01:44) ===============
 ```
 
+### Part 2: the page in plain words, five columns
+
+What changed. The page now shows only the derived words. Tabs: To check (both waiting
+statuses), Accepted automatically, Approved, Rejected, No suggestion yet, All. Five columns:
+Code, Account, Amount, Goes to, Why flagged (the reasons, rule breaks in red); no class, side,
+score, flag count or status chip per row. One sentence at the top of each screen says what to
+do there. The panel shows "From the trial balance", "Suggested line" with a coloured dot and
+its word (Sure, Fairly sure, Unsure), who suggested it, the one line for a sure suggestion
+that still waits, the AI's explanation (or last year's approval, or the reviewer's note),
+"Why this needs your check", and a History in words ("Changed from Cash and cash
+equivalents to Revenue"). The buttons read Approve, Reject, Change line, Later; the picker
+greys a line with "Not allowed for a class 7 (revenue) account" and records "Zeina changes X
+to Y". The keyboard legend sits behind a "?" button (and the ? key); the footer keeps the
+counts. "Statements and sign-off" lists the checks as OK / Not yet with their titles and
+plain details, the large changes since last year as "Inventories: 100.00 → 250.00", and a
+sign-off form in plain words; after signing it says the decisions are saved and shows no
+file path. Every error toast is the server's message. A lost connection shows a banner that
+stays ("This window has lost its connection to the review. If the review was closed,
+decisions not yet signed off are lost. Press Retry") instead of an eight-second toast, and a
+401 after a restart says to open the review again from the desktop shortcut.
+
+The browser click-through (`tests/browser/`) was rewritten for the new words, assertion for
+assertion, and every server it starts now writes under a temporary private folder, never
+`data/private/` (STOP 1, question 1); item 9's `git status` check became a unit test that
+asks `git check-ignore` about the three release paths. `docs/demo.md` changed only the words
+that name things on screen; every command line is untouched and its guarding test still
+reads the gate name and detail from part (b).
+
+Why. Rules 1, 2, 3 and 5. The raw values stay in the API for the audit trail; nothing the
+accountant reads carries a score, a flag, a line id, a path or a command.
+
+Red, then green (the static tests of part 1 already covered the page's new strings; the
+browser run is the proof):
+
+```
+12 passed in 10.34s     (uv run pytest -m browser tests/browser, after the rewrite)
+```
+
+```
+TOTAL                                         4993      0   1068      0   100%
+=============== 1378 passed, 12 deselected in 106.12s (0:01:46) ===============
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

@@ -128,10 +128,13 @@ def test_the_three_files_ship_in_the_wheel(tmp_path: Path) -> None:
         assert f"auditor_ai/web/static/{name}" in names
 
 
-def test_the_empty_state_shows_the_engagement_reason() -> None:
+def test_the_empty_state_shows_the_plain_message_never_the_raw_reason() -> None:
     render = js_function("render")
     assert "empty-state" in render
-    assert "S.engagement.empty_reason" in render
+    assert "S.engagement.empty_message" in render
+    assert "empty_reason" not in read(
+        "app.js"
+    )  # the raw reason names an option; the page never shows it
 
 
 # --- The start screen (increment 6) -----------------------------------------------------------

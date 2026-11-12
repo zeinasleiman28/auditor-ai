@@ -3,32 +3,35 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Review queue</title>
+<title>Review</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 
 <header class="topbar">
-  <div class="brand"><span class="mark">A</span><span id="brand">Review queue</span></div>
+  <div class="brand"><span class="mark">A</span><span id="brand">Review</span></div>
   <div class="vdiv"></div>
   <div class="engagement" id="engagement">
     <b id="eng-entity">Loading</b><span class="sep">·</span><span id="eng-period"></span><span class="sep">·</span>
     <span class="ccy" id="eng-ccy"></span>
   </div>
   <nav class="nav">
-    <button class="active" id="nav-queue" type="button">Review queue <span class="badge" id="nav-badge">0</span></button>
-    <button id="nav-release" type="button">Release <span class="dot" id="nav-dot"></span></button>
+    <button class="active" id="nav-queue" type="button">Accounts <span class="badge" id="nav-badge">0</span></button>
+    <button id="nav-release" type="button">Statements and sign-off <span class="dot" id="nav-dot"></span></button>
   </nav>
   <div class="right">
     <span class="file" id="eng-file"></span>
     <div class="user"><span class="avatar" id="avatar">?</span><span class="name" id="reviewer"></span></div>
+    <button class="btn help-btn" id="help-button" type="button" title="Keyboard shortcuts">?</button>
   </div>
 </header>
+
+<div class="guide" id="guide">Check each account's statement line: approve what is right, change what is not.</div>
 
 <div class="toolbar">
   <div class="tabs" id="tabs"></div>
   <div class="tools">
-    <label class="filter-input"><input id="filter" type="search" placeholder="Filter by code or name" autocomplete="off"><kbd>/</kbd></label>
+    <label class="filter-input"><input id="filter" type="search" placeholder="Find an account by code or name" autocomplete="off"><kbd>/</kbd></label>
   </div>
 </div>
 
@@ -36,19 +39,18 @@
   <div class="grid-wrap" id="queue-view">
     <div class="grid" id="grid">
       <div class="ghead">
-        <div class="cell c"><span class="chk hdr"></span></div>
-        <div class="cell">Code</div><div class="cell">Account name</div><div class="cell c">Cls</div><div class="cell c">Side</div>
-        <div class="cell r">Amount</div><div class="cell">Proposed line</div>
-        <div class="cell r">Conf</div><div class="cell c">Flags</div><div class="cell">Status</div>
+        <div class="cell c"><span class="chk hdr" id="select-all" title="Select every account shown"></span></div>
+        <div class="cell">Code</div><div class="cell">Account</div>
+        <div class="cell r">Amount</div><div class="cell">Goes to</div><div class="cell">Why flagged</div>
       </div>
       <div class="rows" id="rows"></div>
     </div>
     <div class="selbar hidden" id="selbar">
       <span><span class="n" id="sel-count">0</span> selected</span><span class="vsep"></span>
-      <button class="btn" id="sel-approve" type="button">Approve <kbd>A</kbd></button>
-      <button class="btn" id="sel-reject" type="button">Reject <kbd>R</kbd></button>
-      <button class="btn" id="sel-copy" type="button">Copy as TSV <kbd>⌃C</kbd></button>
-      <button class="btn" id="sel-clear" type="button">Clear <kbd>Esc</kbd></button>
+      <button class="btn" id="sel-approve" type="button">Approve selected</button>
+      <button class="btn" id="sel-reject" type="button">Reject selected</button>
+      <button class="btn" id="sel-copy" type="button">Copy rows</button>
+      <button class="btn" id="sel-clear" type="button">Clear</button>
     </div>
   </div>
   <aside class="panel detail" id="panel"></aside>
@@ -57,9 +59,30 @@
 
 <footer class="statusbar">
   <div id="sb-left"></div>
-  <div class="keys"><kbd>↑</kbd><kbd>↓</kbd><span>move</span><kbd>A</kbd><span>approve</span><kbd>R</kbd><span>reject</span><kbd>E</kbd><span>edit</span><kbd>S</kbd><span>skip</span><kbd>⇧</kbd><kbd>↕</kbd><span>select</span><kbd>Esc</kbd><span>close</span></div>
   <div class="right" id="sb-right"></div>
 </footer>
+
+<div class="help hidden" id="help">
+  <div class="card">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move to the next or previous account</dd>
+      <dt><kbd>A</kbd></dt><dd>Approve the account (or the selected accounts)</dd>
+      <dt><kbd>R</kbd></dt><dd>Reject the account (or the selected accounts)</dd>
+      <dt><kbd>E</kbd></dt><dd>Change the statement line</dd>
+      <dt><kbd>S</kbd></dt><dd>Leave the account for later</dd>
+      <dt><kbd>⇧</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Select several accounts</dd>
+      <dt><kbd>/</kbd></dt><dd>Find an account</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close this, cancel a change, clear the selection</dd>
+    </dl>
+    <div class="actions"><button class="btn" id="help-close" type="button">Close</button></div>
+  </div>
+</div>
+
+<div class="offline hidden" id="offline" role="alert">
+  <span id="offline-text"></span>
+  <button class="btn" id="offline-retry" type="button">Retry</button>
+</div>
 
 <div class="toast hidden" id="toast" role="alert"></div>
 
