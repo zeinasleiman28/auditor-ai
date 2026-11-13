@@ -484,6 +484,33 @@ flag was not applied: the column header "Why flagged" is the name rule 5 itself 
 the agent noted that rule 1's list ("flag") and rule 5 contradict each other there. See the
 questions.
 
+## STOP 2: Zeina's answers (13 Nov 2026)
+
+- Q1, Q2, Q7: as decided, no change. Q3: `.xlsm` stays refused by the upload. Q5: 0.70 stays
+  a placeholder to confirm with the firm. Q6: bulk rejection of pinned accounts stays allowed.
+- Q4: 500 stays separate from 422. The 500 path now logs where the failure happened:
+  `log_failure(event, exc, with_traceback=True)` writes the exception's class and the frames
+  it passed through as file, line and function. Not the source lines, and never the
+  exception's own text: the sentinel test showed that a source line echoes a literal from code,
+  and the text may hold a sheet name or a cell (principle 8). Say if you want the text anyway.
+  Tests: `test_log_failure_can_add_the_frames_it_passed_through_but_still_not_the_text`;
+  the two upload tests assert the frames and the absence of the sentinels. Failure-matrix row
+  55 and the threat-model table say so.
+- Q8: the launcher checks `where uv` and `if not exist ".env"` before starting; a missing one
+  prints what is missing and which step of `docs\firm-deployment.md` fixes it (1 or 5) and
+  `pause`s until a key is pressed. Test:
+  `test_the_launcher_checks_for_uv_and_dot_env_and_names_the_deployment_step` (the step
+  numbers are checked against the deployment page).
+- Q9: the fifth column is "Why this needs your check", on the page and in CLAUDE.md rule 5;
+  rules 1 and 5 no longer contradict each other. (The panel section of the same name keeps
+  it; the words test passes with the old name gone.)
+
+```
+TOTAL                                         5096      0   1106      0   100%
+=============== 1407 passed, 13 deselected in 118.67s (0:01:58) ===============
+13 passed in 18.70s     (uv run pytest -m browser tests/browser)
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...
