@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import MappingDecision, MappingSource, MappingStatus
 from auditor_ai.mapping import FIRST_SIGHT_FLAG, RULE_PREFIX, TriagePolicy
+from auditor_ai.mapping.explanation import EXPLANATION_FLAG
 from auditor_ai.review import ReviewError
 from auditor_ai.statements import GateResult
 from auditor_ai.taxonomy import Taxonomy
@@ -67,6 +68,7 @@ EMPTY_MESSAGE = (
 )
 UNKNOWN_REFUSAL = "That cannot be done. Nothing was changed."
 NO_PRIOR_YEAR = "No signed prior year to compare with."
+HIDDEN_EXPLANATION = "The AI's explanation did not match this account and was hidden"
 
 _LINE_ID = re.compile(r"\b(?:sofp|pl)\.[a-z0-9_]+")
 _RULE_CLASS = re.compile(r"^class (\d) account cannot map to '([^']+)'")
@@ -194,9 +196,7 @@ def _rule_unknown(body: str, hard: bool, ctx: _Context) -> Reason:
 
 def _explanation(body: str, hard: bool, ctx: _Context) -> Reason:
     why = "the AI's explanation does not match this account"
-    return Reason(
-        "explanation", "The AI's explanation does not match this account", why, True, True
-    )
+    return Reason("explanation", HIDDEN_EXPLANATION, why, True, True)
 
 
 def _renamed(body: str, hard: bool, ctx: _Context) -> Reason:
@@ -227,7 +227,7 @@ _REASON_RULES: tuple[_ReasonRule, ...] = (
     (lambda body, hard: hard and _RULE_CLASS.match(body) is not None, _rule_class),
     (lambda body, hard: hard and "is a subtotal" in body, _rule_subtotal),
     (lambda body, hard: hard and "is not a line of taxonomy" in body, _rule_unknown),
-    (lambda body, hard: hard and body.startswith("the explanation does not match"), _explanation),
+    (lambda body, hard: hard and body.startswith(EXPLANATION_FLAG), _explanation),
     (lambda body, hard: _RENAMED.match(body) is not None, _renamed),
     (lambda body, hard: _SIDE.match(body) is not None, _side),
     (lambda body, hard: body.startswith("saved target line "), _stale),
@@ -274,6 +274,8 @@ def explanation(decision: MappingDecision) -> str | None:
     the reviewer's note. The audit suffix ``[approved by X]`` is not the AI's text."""
     text = decision.rationale
     if decision.source is MappingSource.AGENT:
+        if any(f.startswith(RULE_PREFIX + EXPLANATION_FLAG) for f in decision.flags):
+            return None  # it contradicts the account (UI rule 7): the reason says so instead
         return _AUDIT_SUFFIX.sub("", text)
     if decision.source is MappingSource.PRIOR_YEAR:
         match = _PRIOR.match(text)

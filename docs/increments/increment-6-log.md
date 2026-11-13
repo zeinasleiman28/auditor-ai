@@ -381,6 +381,45 @@ TOTAL                                         5037      0   1082      0   100%
 (The wall clock is the machine, which slept during the run overnight; the suite itself runs
 in about two minutes, as the earlier lines show.)
 
+## Step 7: the explanation must match the account
+
+The cause. Account 101 is "Share capital", class 1, a credit balance; its explanation on screen
+read "Share capital is a class 4 credit balance". Nothing of ours writes a class number into
+a rationale: the agent copies the model's text as data and only collapses whitespace, and the
+prompt's chart hints tell the model that class 1 maps to equity. A test replays a recorded
+model reply with that exact sentence through the real `AgentProposer` and shows the decision's
+rationale is the sentence verbatim: the class is the model's own mistake, so the fix is a
+deterministic check, not a code fix (and not a prompt change: rule 4 of this run).
+
+What changed. `mapping/explanation.py` has one function, `mismatches(text, code,
+chart_class, side)`, that compares every chart class ("class 4", "classe 4"), balance side
+("debit balance", "credit side", "solde débiteur") and account code ("account 401", "code
+401", "compte 401") the explanation names with the account's own, and returns a plain clause
+per difference. `triage` runs it on every proposal that is not a human decision, after the
+existing validators, and adds the hard flag `RULE: the explanation does not match this
+account (names class 4; the account is class 1)`. On the page the text is hidden (the
+`explanation` field is None; the raw rationale stays in the API for the audit trail), the
+reason reads "The AI's explanation did not match this account and was hidden", the account
+is pinned to an individual decision, and group or bulk approval refuses it. An explanation
+that names nothing passes; a zero balance names no side and a code outside the chart names
+no class. Failure-matrix row 50.
+
+Why. Rule 7: a reviewer who reads a wrong class next to a right line, or the reverse, cannot
+tell which to trust. The check is strict on purpose: a false alarm costs one individual
+check, never a wrong figure. The oracle's rationale ("ground truth") names nothing, so the
+evaluation in CI is unchanged.
+
+Red, then green:
+
+```
+ERROR tests/unit/test_explanation.py          (ModuleNotFoundError: auditor_ai.mapping.explanation)
+```
+
+```
+TOTAL                                         5074      0   1102      0   100%
+=============== 1401 passed, 12 deselected in 118.40s (0:01:58) ===============
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

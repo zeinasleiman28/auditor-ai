@@ -481,7 +481,7 @@ def test_the_remaining_flags_and_fallbacks(ifrs: Taxonomy) -> None:
         CERTAINTY,
     )
     assert (mismatch.kind, mismatch.hard, mismatch.pins) == ("explanation", True, True)
-    assert mismatch.text == "The AI's explanation does not match this account"
+    assert mismatch.text == "The AI's explanation did not match this account and was hidden"
     for gate, detail in (
         ("mapping_coverage", "something new"),
         ("mappings_final", "something new"),
