@@ -1,6 +1,6 @@
 # Threat model
 
-Status: **current for the code on main (9 Nov 2026)**: the LLM boundary, the local web UI and
+Status: **current for the code on main (13 Nov 2026)**: the LLM boundary, the local web UI and
 the existing controls below are the ones the tests enforce (`docs/failure-matrix.md` names
 the test per row). It is revisited before the first real client TB is processed.
 
@@ -87,6 +87,27 @@ folder), a reviewer who shares the printed URL, and anything on the path
 between the browser and a server that is not this one (there is no HTTPS,
 because nothing leaves the loopback interface). Authentication beyond the token
 and HTTPS are deliberately out of scope for this increment (ADR 0007).
+
+## The upload endpoint (increment 6)
+
+`POST /api/upload` is the one place the server accepts a file from the browser. It reuses
+the ingest checks unchanged and adds nothing the terminal path did not have, except the
+request itself. What an attacker (a hostile page, a script on the machine, a bad file) can
+send, what stops it, and the test that proves it:
+
+| Sent | Stopped by | Test |
+|---|---|---|
+| A request without the key, or from another origin | The same guard as every `/api` route: 401 without the per-run key, 403 for a foreign `Origin` | `tests/unit/test_web_app.py::test_every_api_route_needs_the_token`, `::test_every_api_route_refuses_a_foreign_origin` (the route is in the list) |
+| A body larger than the ingest cap, with a `Content-Length` that lies | The body is read as a stream and counted; reading stops at the cap plus one byte and answers 413; nothing is written | `tests/unit/test_web_upload.py::test_the_body_stops_at_the_cap_whatever_content_length_says` |
+| A file name that is a path (`..\\`, `/etc/`, a drive letter, bidi marks) | The name never becomes a path: the bytes are written as `upload.csv` or `upload.xlsx` in a new private temporary folder; only a cleaned display name is kept, and the folder is removed in a `finally` | `::test_the_file_name_never_becomes_a_path`, `::test_the_temporary_file_is_gone_after_success_and_after_failure` |
+| A file that is not a trial balance (wrong type, zip bomb, unbalanced, an unreadable cell, XML entities, a macro workbook) | The extension allow-list (`.csv`, `.xlsx`), the media type, then the unchanged ingest: size, row and column caps, the uncompressed-size guard, defusedxml, formulas never evaluated | `::test_a_wrong_extension_is_refused_before_anything_is_written`, `::test_a_wrong_content_type_is_refused`, `::test_a_zip_bomb_is_refused`, `::test_an_unbalanced_tb_is_refused_with_a_plain_message_and_the_row_problems`, `::test_an_unreadable_amount_names_its_row`; the ingest rows of this matrix |
+| A second upload while a review is being built or open | 409; one trial balance per run (ADR 0009) | `::test_progress_is_shown_while_working_and_a_second_upload_is_refused`, `::test_upload_is_409_once_a_trial_balance_is_open` |
+| Field values that are not valid (a client id with a path, an unknown number format, an extra field) | The `UploadForm` model (extra fields forbidden); a 422 names the field, never the value | `::test_a_bad_form_names_the_field_and_never_the_value` |
+| Anything the file holds, reaching the log | Nothing under `web/` names the logger; the one call is `observability.log_failure(event, exc)`, which writes the exception's class only; a refused file logs `ingest_refused: IngestError` | `::test_nothing_from_a_refused_file_reaches_the_log`, `::test_a_failing_review_ends_failed_with_a_plain_message_and_logs_only_the_class`, `tests/unit/test_observability_log.py::test_the_web_layer_never_touches_the_logger` |
+
+The upload changes nothing about the model boundary: the uploaded accounts go to the local
+model exactly as a file given on the command line would (same `CliPipeline`), and the host
+guard is checked before the URL is printed.
 
 ## Existing controls
 

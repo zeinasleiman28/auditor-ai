@@ -98,7 +98,9 @@ screen, where the trial balance is chosen and uploaded.
    code, the period, the currency and your name, and press **Start**. The page says
    `Classifying accounts, N of M` while the model works (minutes, see step 5), then the
    review opens.
-4. When you have signed off, close the browser tab and the black window.
+4. When you have signed off, press **Download the Excel file** to save the signed
+   statements where you keep the client's files, then close the browser tab and the black
+   window.
 
 The model address, the model tag and the run settings still come from `.env` (step 5); the
 shortcut only selects the local backend. One window reviews one trial balance: for the next

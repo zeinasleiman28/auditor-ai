@@ -420,6 +420,56 @@ TOTAL                                         5074      0   1102      0   100%
 =============== 1401 passed, 12 deselected in 118.40s (0:01:58) ===============
 ```
 
+## Step 8: the download, the browser test, the documents, the self-check
+
+A1, the download (approved at STOP 1). `GET /api/workbook` builds the signed statements as an
+Excel file in memory (`export.workbook_bytes`, the same workbook `--export` writes) and the
+page's "Download the Excel file" button, shown once signed, fetches it with the key and lets
+the browser save it as `statements-<client>-<period>.xlsx`. Nothing is written into the
+project folder; before the sign-off the route answers 409 with "Sign off first". A test loads
+the downloaded bytes with openpyxl, reads "Signed off by Zeina" on the cover and checks that
+no `.xlsx` exists anywhere under the test's folder. (A first version compared two downloads
+byte for byte; an xlsx carries its creation time, so the test compares the content.)
+
+The browser test. `tests/browser/test_upload_to_sign_off.py` starts `auditor-ai serve
+--agent` with no file, the local backend on a fake model that answers the fixture's truth
+lines (one account unsure, so one is pinned), and a temporary private folder; then, in a real
+browser: the start screen, the upload of `tb_small_usd.csv`, "Preparing the review", the
+grouped queue with the unsure account on top, every group approved through its button, the
+pinned account decided on its own after reading "AI unsure", every check OK, the sign-off,
+the download (the saved file starts with `PK`), and a fresh visit that goes straight to the
+signed review. The suite-wide fixture that deletes every `AUDITOR_AI_*` variable during a
+test is overridden in that module (the server reads them while the test runs); the
+developer's `.env` stays unread. Both browser modules together:
+
+```
+13 passed in 10.89s     (uv run pytest -m browser tests/browser)
+```
+
+One run before the fixture override failed the click-through's item 7 as well as the new
+test; items 1 to 7 and the whole suite passed on every run since (three runs), and item 7
+now prints the undecided accounts if it ever fails again. Not reproduced.
+
+The documents. `docs/threat-model.md` gains "The upload endpoint": what an attacker can send,
+what stops it, the test that proves it. `docs/failure-matrix.md` rows 51 to 58: the lying
+`Content-Length`, the wrong kind of file, the file name as a path, the second upload, a
+failure while preparing, a pinned account in a group or bulk approval, the server stopping
+while the page is open, a developer word coming back. ADR 0009 records the raw-body upload
+(no new dependency; multipart rejected), one trial balance per run (several clients rejected
+for now), group approval as its own event (reusing `approve` rejected; page-only enforcement
+rejected), the wording derived on the server, and the download. `docs/roadmap.md`: increment
+6 done, "save work as you go" first, several clients at once planned, the 0.70 threshold
+among the thresholds to confirm with the firm. `docs/demo.md` gains an optional part (g) with
+no command line; `docs/firm-deployment.md` names the download button.
+
+Green, on the tree with the download, the browser test and the documents:
+
+```
+TOTAL                                         5091      0   1104      0   100%
+==================== 1405 passed, 13 deselected in 42.29s =====================   (code and tests)
+============== 1405 passed, 13 deselected in 2818.27s (0:46:58) ===============   (with the documents; the machine slept again)
+```
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...
@@ -438,3 +488,17 @@ TOTAL                                         5074      0   1102      0   100%
 4. **An unexpected error while reading the file answers 500** with the plain "Something went
    wrong" message and `preparing the review failed`; the exception's class goes to the log.
    A refused file (ingest problems) is 422 with the rows. Say if 500 should also be 422.
+5. **The "Fairly sure" threshold is 0.70, a placeholder.** It sits in `config.py` beside the
+   other firm thresholds and in `.env.example`; the roadmap lists it among the questions for
+   the firm. Confirm it, or change `AUDITOR_AI_FAIRLY_SURE_CONFIDENCE`.
+6. **Bulk rejection of a pinned account is allowed; bulk approval is not.** Rule 4 excludes
+   pinned accounts from group approval; I read a rejection as a decision the reviewer may
+   make for several accounts at once. Say if rejection should be one by one too.
+7. **The server's own flags apply to whatever is uploaded.** With no file, `--agent`,
+   `--mappings`, `--export` and `--metrics-out` stay on the command line (the launcher passes
+   `--agent` only); the start screen carries the per-file options and nothing else, as
+   decided. A `--mappings` file given to the launcher would apply to every upload of that
+   run.
+8. **The desktop launcher assumes `uv` on the PATH and `.env` in the project folder**
+   (deployment steps 1 and 5). It sets only the backend; a missing model tag is refused
+   before the URL with the usual message, in the black window.
