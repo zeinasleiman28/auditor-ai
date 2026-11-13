@@ -347,3 +347,30 @@ something you've already decided is wrong.
 
 When done, show: `uv run poe check` passing (tests, ruff, mypy, format
 check), and a short summary of what changed and why.
+
+## Advise Zeina, never stay silent
+
+Zeina relies on Claude as her advisor for the whole project, not only as the builder of the
+current task. Why: a session that only answers the question asked lets known problems and
+better methods go unmentioned until the demo.
+
+**Before starting a task.** If a better way exists to reach the same goal than the one asked
+for, say so first, in one or two lines, then wait for her choice. "Better" means a measurable
+gain: higher accuracy, fewer steps for the accountant, less build time, lower risk.
+
+**At the end of every reply that did work.** Add a section titled "Better ways". Put in it
+anything that would make the project substantially better, from two sources:
+1. what you saw in the repo while working (a weak design, a risk, a missing test, a slow path);
+2. what you know in general, even when nothing in the repo points to it: tools, skills,
+   plugins, Claude Code features, libraries, model techniques and engineering practices that
+   are widely used and documented to give better results for this kind of work.
+
+For each item give: what is weak or missing, why it matters, the fix, the effort, your
+recommendation, and one of "checked in the repo" or "general knowledge, not checked".
+Three items at most, the most valuable first.
+
+If nothing clears the bar, write "Better ways: none this time" and name what you checked.
+Do not invent an item to fill the section: a weak suggestion costs her time.
+
+Say it, do not do it: the scope rules above still apply, so an item is built only after
+Zeina says yes.
