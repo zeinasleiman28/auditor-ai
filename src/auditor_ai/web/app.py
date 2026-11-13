@@ -271,7 +271,7 @@ def _not_open_message() -> str:
 
 
 SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
-UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance."
+UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance. Reload the page."
 WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
 
 
@@ -461,7 +461,11 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         if extension is None:
             raise RefusalError(422, "unsupported file type", "Choose a .csv or .xlsx file.")
         if request.headers.get("content-type", "").split(";")[0].strip() != UPLOAD_MEDIA_TYPE:
-            raise RefusalError(415, "unsupported media type", "The file was not sent as a file.")
+            raise RefusalError(
+                415,
+                "unsupported media type",
+                "The file could not be received. Choose it again and press Start.",
+            )
         if workspace.phase is Phase.WORKING:
             raise RefusalError(
                 409,
@@ -609,7 +613,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 raise RefusalError(
                     400,
                     f"unknown: {', '.join(unknown)}",
-                    f"Some accounts are not in the trial balance: {', '.join(unknown)}.",
+                    f"Some accounts are not in the trial balance: {', '.join(unknown)}. "
+                    "Reload the page and try again.",
                 )
             elsewhere = [c for c in codes if by_code[c].line_id != line_id]
             if elsewhere:
@@ -699,7 +704,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             raise RefusalError(
                 403,
                 "the reviewer's name does not match this session",
-                "The name does not match the name entered when this file was opened.",
+                "Type your name exactly as you entered it on the start screen.",
             )
         if state.signed is not None and state.signed.export_error is not None:
             return export_again(state, state.signed)
@@ -731,7 +736,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             raise RefusalError(
                 409,
                 "the release could not be saved: a file for this period exists",
-                "This client and period were already signed off earlier. Nothing new was saved.",
+                "This client and period were already signed off earlier. Nothing new was "
+                "saved. Close this window; the earlier sign-off stands.",
             ) from exc
         state.signed = result
         record(state, "sign-off", "", old=None, new=None, note=None)
@@ -774,7 +780,9 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             )
         released = release(state)  # the session is locked once signed: the signed release
         if released.statements is None:  # pragma: no cover (a signed release has statements)
-            raise RefusalError(409, "no statements", "The statements are not available.")
+            raise RefusalError(
+                409, "no statements", "The statements are not available. Reload the page."
+            )
         content = workbook_bytes(
             released.statements,
             state.taxonomy,

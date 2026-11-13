@@ -470,6 +470,20 @@ TOTAL                                         5091      0   1104      0   100%
 ============== 1405 passed, 13 deselected in 2818.27s (0:46:58) ===============   (with the documents; the machine slept again)
 ```
 
+The self-check. A fresh-context, read-only agent read the page files and every message the
+API sends against the eight rules (the first attempt stalled on the slow machine; the second
+answered). MATCH on rules 2, 4, 6, 7 and 8; FLAG on 1, 3 and 5, fifteen items, all fixed in
+`fix(web): wording after the self-check`: the History count said "events" (now "entries");
+ten refusal messages said what happened but not what to do ("That cannot be done. Nothing
+was changed." now ends "Reload the page and try again"; "The file was not sent as a file"
+is now "The file could not be received. Choose it again and press Start"; the sign-off name
+mismatch now says "Type your name exactly as you entered it on the start screen"; and so on);
+the signed screen with a failed export showed two primary buttons (Retry is a plain button
+now); the "Later" action had four names (its history label is "Left for later" now). One
+flag was not applied: the column header "Why flagged" is the name rule 5 itself prescribes;
+the agent noted that rule 1's list ("flag") and rule 5 contradict each other there. See the
+questions.
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...
@@ -502,3 +516,7 @@ TOTAL                                         5091      0   1104      0   100%
 8. **The desktop launcher assumes `uv` on the PATH and `.env` in the project folder**
    (deployment steps 1 and 5). It sets only the backend; a missing model tag is refused
    before the URL with the usual message, in the black window.
+9. **"Why flagged" against rule 1's "flag".** Rule 5 names the fifth column "Why flagged";
+   rule 1 forbids "flag". The column keeps rule 5's name (the forbidden-words test matches
+   whole words, so "flagged" passes). Say "Why check" if you prefer, and I will change both
+   the page and rule 5.

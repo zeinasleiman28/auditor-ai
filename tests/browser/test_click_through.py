@@ -283,7 +283,7 @@ def test_08_sign_off_refuses_a_wrong_name_then_locks_the_session(
     page.fill("#so-name", "Someone Else")
     page.check("#so-confirm")
     page.click("#so-button")
-    wait_toast(page, "does not match")
+    wait_toast(page, "Type your name exactly")
     assert page.query_selector("#release-view .locked") is None
     page.fill("#so-name", "Zeina")
     page.click("#so-button")

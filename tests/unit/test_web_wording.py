@@ -390,13 +390,13 @@ def test_every_review_error_the_session_raises_has_a_message(
         "This account has no suggested line yet. Choose one with Change line.",
         "That is a total, not a line accounts can go to. Choose another line.",
         "Write a short note saying why, then save.",
-        "This account is not in the trial balance.",
+        "This account is not in the trial balance. Reload the page.",
         "The note contains characters that cannot be saved. Remove them and try again.",
-        "That line does not exist.",
+        "That line does not exist. Choose another line.",
     ]
     assert (
         review_message(ReviewError("never seen before"))
-        == "That cannot be done. Nothing was changed."
+        == "That cannot be done. Nothing was changed. Reload the page and try again."
     )
 
 

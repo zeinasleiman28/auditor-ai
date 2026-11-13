@@ -83,7 +83,7 @@
       throw new Error(RESTARTED);
     }
     if (!response.ok) {
-      const message = data && data.message ? data.message : "That could not be done. Nothing was changed.";
+      const message = data && data.message ? data.message : "That could not be done. Nothing was changed. Reload the page and try again.";
       throw new Error(message);
     }
     return data;
@@ -321,7 +321,7 @@
       ${r.explanation ? `<div class="lbl">${esc(explanationHeading(r))}</div><p class="reason">${esc(r.explanation)}</p>` : ""}
       ${r.abstain_reason ? `<div class="lbl">The AI did not suggest a line</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
       <div class="lbl">Why this needs your check</div>${reasons}</section>`;
-    const hist = `<section class="sec"><div class="sec-h">History <span class="right">${detail.events.length} event${detail.events.length === 1 ? "" : "s"}</span></div>
+    const hist = `<section class="sec"><div class="sec-h">History <span class="right">${detail.events.length} ${detail.events.length === 1 ? "entry" : "entries"}</span></div>
       ${detail.events.length ? `<ul class="hist">${detail.events.map(historyLine).join("")}</ul>` : '<div class="note">Nothing yet.</div>'}</section>`;
     const edit = S.editing ? editHtml(r) : "";
     const canAct = !S.signed;
@@ -513,7 +513,7 @@
     const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "OK" : "Not yet"}</span><div><div>${esc(g.title)}</div>${g.plain.length ? `<div class="details">${esc(g.plain.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
     const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.text)}</span>${m.acknowledged ? '<span class="chip st-approved">Acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large change since last year, or no signed prior year to compare with.</div>';
     const exportAgain = S.exportError
-      ? `<div class="note warn">The Excel file could not be written. Your sign-off is saved. If the file is open in Excel, close it, then press Retry.</div><div><button class="btn btn-accent" id="so-retry" type="button">Retry</button></div>`
+      ? `<div class="note warn">The Excel file could not be written. Your sign-off is saved. If the file is open in Excel, close it, then press Retry.</div><div><button class="btn" id="so-retry" type="button">Retry</button></div>`
       : "";
     const signoff = S.signed || rel.signed
       ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download the Excel file</button></div>`
@@ -551,7 +551,7 @@
     }
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      throw new Error((data && data.message) || "The Excel file could not be prepared.");
+      throw new Error((data && data.message) || "The Excel file could not be prepared. Try again; if it happens twice, ask for help.");
     }
     const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
     const blob = await response.blob();

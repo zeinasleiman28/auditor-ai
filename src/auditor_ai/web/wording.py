@@ -55,7 +55,7 @@ EVENT_LABELS = {
     "approve": "Approved",
     "reject": "Rejected",
     "correct": "Changed",
-    "skip": "Set aside",
+    "skip": "Left for later",
     "acknowledge": "Acknowledged",
     "sign-off": "Signed off",
     "export": "Excel file written",
@@ -66,7 +66,7 @@ EMPTY_MESSAGE = (
     "No suggestions were made for this file. Choose a statement line for each account under "
     "No suggestion yet."
 )
-UNKNOWN_REFUSAL = "That cannot be done. Nothing was changed."
+UNKNOWN_REFUSAL = "That cannot be done. Nothing was changed. Reload the page and try again."
 NO_PRIOR_YEAR = "No signed prior year to compare with."
 HIDDEN_EXPLANATION = "The AI's explanation did not match this account and was hidden"
 
@@ -395,12 +395,12 @@ _REVIEW_MESSAGES: tuple[tuple[str, str], ...] = (
     ("has no proposal to", "This account has no suggested line yet. Choose one with Change line."),
     ("is not a leaf line", "That is a total, not a line accounts can go to. Choose another line."),
     ("a correction needs a note", "Write a short note saying why, then save."),
-    ("is not in the trial balance", "This account is not in the trial balance."),
+    ("is not in the trial balance", "This account is not in the trial balance. Reload the page."),
     (
         "invalid note",
         "The note contains characters that cannot be saved. Remove them and try again.",
     ),
-    ("is not a line of the taxonomy", "That line does not exist."),
+    ("is not a line of the taxonomy", "That line does not exist. Choose another line."),
 )
 
 
