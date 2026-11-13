@@ -235,3 +235,36 @@ console.log(JSON.stringify([
     assert "Try another file" in with_rows
     assert "<li>" not in without
     assert 'id="try-again"' in without
+
+
+# --- The queue grouped by statement line (increment 6, UI rule 4) ---------------------------
+
+
+def test_group_rows_pins_first_then_one_group_per_line_in_taxonomy_order(tmp_path: Path) -> None:
+    script = f"""
+{js_function("groupRows")}
+const rows = [
+  {{ code: "641", line_id: "pl.admin", line_title: "Admin", line_order: 9, pinned: false }},
+  {{ code: "701", line_id: "sofp.cash", line_title: "Cash", line_order: 2, pinned: true }},
+  {{ code: "512", line_id: "sofp.cash", line_title: "Cash", line_order: 2, pinned: false }},
+  {{ code: "622", line_id: "pl.admin", line_title: "Admin", line_order: 9, pinned: false }},
+  {{ code: "531", line_id: null, line_title: null, line_order: null, pinned: true }},
+];
+const g = groupRows(rows);
+console.log(JSON.stringify({{
+  pinned: g.pinned.map((r) => r.code),
+  groups: g.groups.map((x) => [x.line_id, x.rows.map((r) => r.code)]),
+}}));
+"""
+    assert run_node(tmp_path, script) == {
+        "pinned": ["701", "531"],
+        "groups": [["sofp.cash", ["512"]], ["pl.admin", ["622", "641"]]],
+    }
+
+
+def test_the_grid_has_an_approve_group_button_per_group_and_a_pinned_section() -> None:
+    grouped = js_function("groupedHtml")
+    assert "Check these one by one" in grouped
+    assert 'data-group="${esc(g.line_id)}"' in grouped
+    assert "Approve group (${n})" in grouped
+    assert 'S.signed ? "" :' in grouped  # no approve button once signed off

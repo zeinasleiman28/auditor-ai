@@ -350,6 +350,37 @@ TOTAL                                         5037      0   1082      0   100%
 (One detour: `from conftest import ...` in a unit test resolves to the browser conftest in
 the full run, so the property test builds its session from the synthetic CSV and truth file.)
 
+### Part 2: the queue grouped by statement line
+
+What changed. On the "To check" tab the accounts are no longer one flat list. A pinned
+section, "Check these one by one", comes first with the accounts that need an individual
+decision; then one group per statement line, in the taxonomy's order, each with a header
+("Property, plant and equipment · 2 accounts") and one "Approve group (N)" button that sends
+that group's codes to the new route. The toast says "2 accounts approved under Property,
+plant and equipment" and the history reads "Approved with its group". The header checkbox
+selects every account shown; the selection bar's "Approve selected" and "Reject selected"
+are visible buttons. Keyboard movement follows the displayed order. The other tabs stay
+flat. A node test checks the grouping function (pinned first, one group per line in
+taxonomy order, codes sorted) and a static test the group markup; the click-through still
+passes; a headless-browser run on the seeded session approved a group through its button.
+
+Why. Rule 4: accountants read by statement line, so a misplaced account stands out inside
+its group; the pinned ones cannot ride along.
+
+One layout defect found on the screenshot and fixed before the commit: the group headers were
+sticky with the grid header's offset although the list is its own scroll box, which hid the
+first pinned account behind a blank band.
+
+Green:
+
+```
+TOTAL                                         5037      0   1082      0   100%
+============= 1395 passed, 12 deselected in 47873.88s (13:17:53) ==============
+```
+
+(The wall clock is the machine, which slept during the run overnight; the suite itself runs
+in about two minutes, as the earlier lines show.)
+
 ## QUESTIONS FOR ZEINA
 
 1. **`serve FILE` and UI rule 6.** The Commands section says "`auditor-ai serve FILE ...

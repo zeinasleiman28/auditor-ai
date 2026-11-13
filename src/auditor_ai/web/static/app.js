@@ -120,11 +120,32 @@
     return tab ? tab.statuses : null;
   }
 
+  function groupRows(rows) {
+    // The pinned accounts first (each needs its own decision), then one group per statement
+    // line in the taxonomy's order; a group holds the accounts the page may approve together.
+    const pinned = rows.filter((r) => r.pinned);
+    const groups = [];
+    const byLine = new Map();
+    for (const r of rows.filter((r) => !r.pinned)) {
+      if (!byLine.has(r.line_id)) {
+        byLine.set(r.line_id, { line_id: r.line_id, title: r.line_title, order: r.line_order, rows: [] });
+        groups.push(byLine.get(r.line_id));
+      }
+      byLine.get(r.line_id).rows.push(r);
+    }
+    groups.sort((a, b) => (a.order - b.order) || a.title.localeCompare(b.title));
+    for (const g of groups) g.rows.sort((a, b) => a.code.localeCompare(b.code));
+    return { pinned, groups };
+  }
+
   function visibleRows() {
     const q = S.filter.trim().toLowerCase();
     const statuses = tabStatuses(S.tab);
-    return S.rows.filter((r) => (statuses === null || statuses.includes(r.status)) &&
+    const rows = S.rows.filter((r) => (statuses === null || statuses.includes(r.status)) &&
       (!q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
+    if (S.tab !== "check") return rows;
+    const { pinned, groups } = groupRows(rows);
+    return pinned.concat(...groups.map((g) => g.rows)); // the order the grid shows
   }
 
   function rowByCode(code) { return S.rows.find((r) => r.code === code) || null; }
@@ -191,6 +212,34 @@
     </div>`;
   }
 
+  function groupedHtml(visible) {
+    const { pinned, groups } = groupRows(visible);
+    let html = "";
+    if (pinned.length) {
+      html += `<div class="ghdr pinned-h"><span class="t">Check these one by one</span><span class="n">${pinned.length}</span></div>`;
+      html += pinned.map(rowHtml).join("");
+    }
+    for (const g of groups) {
+      const n = g.rows.length;
+      const approve = S.signed ? "" : `<button class="btn btn-sm" type="button" data-group="${esc(g.line_id)}" data-title="${esc(g.title)}">Approve group (${n})</button>`;
+      html += `<div class="ghdr"><span class="t">${esc(g.title)}</span><span class="n">${n} account${n === 1 ? "" : "s"}</span>${approve}</div>`;
+      html += g.rows.map(rowHtml).join("");
+    }
+    return html;
+  }
+
+  async function approveGroup(lineId, title) {
+    const codes = groupRows(visibleRows()).groups.filter((g) => g.line_id === lineId).flatMap((g) => g.rows.map((r) => r.code));
+    if (!codes.length) { toast("Nothing left to approve under this line."); return; }
+    const reply = await api("POST", `/api/lines/${encodeURIComponent(lineId)}/approve`, { codes });
+    S.counts = reply.counts;
+    const queue = await api("GET", "/api/queue");
+    S.rows = queue.rows;
+    S.selected.clear();
+    toast(`${reply.applied} account${reply.applied === 1 ? "" : "s"} approved under ${title}`, true);
+    render();
+  }
+
   function applyBars(root) {
     root.querySelectorAll("i[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
   }
@@ -209,7 +258,7 @@
     if (!S.focus && visible.length) S.focus = visible[0].code;
     const rows = $("rows");
     if (visible.length) {
-      rows.innerHTML = visible.map(rowHtml).join("");
+      rows.innerHTML = S.tab === "check" ? groupedHtml(visible) : visible.map(rowHtml).join("");
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
@@ -523,6 +572,7 @@
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
+    if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
     if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
