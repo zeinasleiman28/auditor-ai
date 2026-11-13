@@ -93,7 +93,9 @@ screen, where the trial balance is chosen and uploaded.
 1. In the project folder, open `scripts`, right-click **Start Auditor AI.cmd**, choose
    **Send to → Desktop (create shortcut)**. Rename the shortcut if you like.
 2. Double-click the shortcut. A black window opens and says `Keep this window open while you
-   work`; the browser opens on **Review a trial balance**.
+   work`; the browser opens on **Review a trial balance**. If `uv` (step 1) or `.env`
+   (step 5) is missing, the window says which one and which step fixes it, and waits for a
+   key before it closes.
 3. Drop the export on the page (or click *choose a file*), fill in the client's name and
    code, the period, the currency and your name, and press **Start**. The page says
    `Classifying accounts, N of M` while the model works (minutes, see step 5), then the

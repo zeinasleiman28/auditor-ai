@@ -134,6 +134,27 @@ def test_the_launcher_starts_serve_without_a_file_on_the_local_backend() -> None
     assert "goto" not in text.lower()  # labels need CRLF; the script must not depend on them
 
 
+def test_the_launcher_checks_for_uv_and_dot_env_and_names_the_deployment_step() -> None:
+    """Q8 at STOP 2: before starting, the launcher checks that `uv` is on the PATH and that
+    `.env` is in the project folder; a missing one prints what is missing and which step of
+    docs/firm-deployment.md fixes it, and waits for a key before the window closes."""
+    text = LAUNCHER.read_text(encoding="utf-8")
+    deployment = (ROOT / "docs/firm-deployment.md").read_text(encoding="utf-8")
+    checks = {
+        "where uv >nul 2>nul": 1,  # step 1 installs uv
+        'if not exist ".env"': 5,  # step 5 creates .env
+    }
+    for check, step in checks.items():
+        assert check in text, check
+        after = text[text.index(check) :]
+        block = after[: after.index("exit /b 1")]
+        assert f"step {step} of docs\\firm-deployment.md" in block, (check, block)
+        assert "pause" in block  # the window stays open until a key is pressed
+        assert re.search(rf"^{step}\. \*\*", deployment, re.M), f"deployment step {step} exists"
+    assert text.index("where uv") < text.index("uv run auditor-ai")
+    assert text.index('if not exist ".env"') < text.index("uv run auditor-ai")
+
+
 def test_the_launcher_reaches_windows_with_crlf_line_endings() -> None:
     attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert re.search(r"^\*\.cmd\s+text\s+eol=crlf\s*$", attributes, re.M)
