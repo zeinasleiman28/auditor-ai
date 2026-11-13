@@ -141,6 +141,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/status", None),
     ("POST", "/api/upload", None),
     ("POST", "/api/lines/pl.revenue/approve", {"codes": []}),
+    ("GET", "/api/workbook", None),
 ]
 
 
@@ -177,7 +178,8 @@ def test_every_api_route_needs_the_token(
     right = bare.request(method, path, json=body, headers={TOKEN_HEADER: state.token})
     assert right.status_code not in (401, 403), right.text
     if method == "GET":
-        assert right.status_code == 200
+        served = 409 if path == "/api/workbook" else 200  # nothing signed to download yet
+        assert right.status_code == served
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[r[1] for r in ROUTES])
@@ -854,3 +856,45 @@ def test_rows_events_gates_and_moves_carry_the_plain_fields(
         "No suggestions were made for this file. Choose a statement line for each account "
         "under No suggestion yet."
     )
+
+
+# --- The signed workbook as a download (increment 6, A1) -------------------------------------
+
+
+def test_the_workbook_is_built_from_the_signed_statements_and_never_written_to_disk(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    import io  # noqa: PLC0415
+
+    from openpyxl import load_workbook  # noqa: PLC0415
+
+    state = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path)
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    early = client.get("/api/workbook")
+    assert early.status_code == 409
+    assert early.json()["detail"] == "not signed off"
+    assert "Sign off first" in early.json()["message"]
+    approve_everything(client)
+    signed = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert signed.status_code == 200
+    reply = client.get("/api/workbook")
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["Content-Type"].startswith(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert reply.headers["Content-Disposition"] == (
+        'attachment; filename="statements-sample_sal-2025-12-31.xlsx"'
+    )
+    assert reply.headers["Cache-Control"] == "no-store"
+    assert reply.content.startswith(b"PK")
+    book = load_workbook(io.BytesIO(reply.content))
+    cover = {row[0].value: row[1].value for row in book["Cover"].iter_rows()}
+    assert cover["Entity"] == "Sample Trading SAL"
+    assert str(cover["Status"]).startswith("Signed off by Zeina")
+    assert "Mappings" in book.sheetnames
+    assert list(tmp_path.rglob("*.xlsx")) == []  # nothing written anywhere
+    again = load_workbook(io.BytesIO(client.get("/api/workbook").content))  # the same statements
+    assert again.sheetnames == book.sheetnames
+    assert [r[2].value for r in again["Mappings"].iter_rows()] == [
+        r[2].value for r in book["Mappings"].iter_rows()
+    ]

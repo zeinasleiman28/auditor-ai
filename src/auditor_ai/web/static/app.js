@@ -516,7 +516,7 @@
       ? `<div class="note warn">The Excel file could not be written. Your sign-off is saved. If the file is open in Excel, close it, then press Retry.</div><div><button class="btn btn-accent" id="so-retry" type="button">Retry</button></div>`
       : "";
     const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}`
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download the Excel file</button></div>`
       : `<div class="signoff">
           <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
           <label><input id="so-confirm" type="checkbox"> I have checked every account and every check above, and I sign off these statements.</label>
@@ -539,6 +539,30 @@
     await loadRelease();
     await loadQueue();
     $("sb-right").textContent = "Signed off";
+  }
+
+  async function downloadWorkbook() {
+    // The signed statements as an Excel file, fetched with the key and saved by the browser.
+    let response;
+    try {
+      response = await fetch("/api/workbook", { headers: { "X-Review-Token": token } });
+    } catch (err) {
+      throw serverGone();
+    }
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error((data && data.message) || "The Excel file could not be prepared.");
+    }
+    const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
+    const blob = await response.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = match ? match[1] : "statements.xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    toast("Excel file downloaded.", true);
   }
 
   async function exportAgain() {
@@ -572,6 +596,7 @@
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
+    if (t.id === "so-download") return downloadWorkbook();
     if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }

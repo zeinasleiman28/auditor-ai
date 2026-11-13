@@ -12,6 +12,7 @@ binary doubles, which is why the authoritative figures stay in the
 ``FinancialStatements`` object and this file is a presentation copy.
 """
 
+import io
 from collections.abc import Iterable, Sequence
 from decimal import Decimal
 from pathlib import Path
@@ -187,10 +188,36 @@ def export_excel(  # noqa: PLR0913 (two optional extras, keyword-only)
     signoff: SignOff | None = None,
 ) -> Path:
     """Write the workbook to ``path`` and return it. Overwrites an existing file."""
+    _build(fs, taxonomy, mappings, notes=notes, signoff=signoff).save(path)
+    return path
+
+
+def workbook_bytes(
+    fs: FinancialStatements,
+    taxonomy: Taxonomy,
+    mappings: Sequence[MappingDecision],
+    *,
+    notes: Sequence[tuple[int | None, str]] = (),
+    signoff: SignOff | None = None,
+) -> bytes:
+    """The same workbook as bytes, for the browser's download (increment 6): nothing is
+    written to disk, so the project folder never holds a client's statements by accident."""
+    buffer = io.BytesIO()
+    _build(fs, taxonomy, mappings, notes=notes, signoff=signoff).save(buffer)
+    return buffer.getvalue()
+
+
+def _build(
+    fs: FinancialStatements,
+    taxonomy: Taxonomy,
+    mappings: Sequence[MappingDecision],
+    *,
+    notes: Sequence[tuple[int | None, str]],
+    signoff: SignOff | None,
+) -> Workbook:
     book = Workbook()
     _cover(book, fs, signoff)
     _statements(book, fs, taxonomy)
     _mappings(book, mappings)
     _notes(book, notes)
-    book.save(path)
-    return path
+    return book

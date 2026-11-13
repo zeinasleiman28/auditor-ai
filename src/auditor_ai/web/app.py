@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from auditor_ai.config import get_settings
+from auditor_ai.export import workbook_bytes
 from auditor_ai.ingest import reader
 from auditor_ai.mapping import SavedMappingsError
 from auditor_ai.review import (
@@ -757,6 +758,35 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             signoff_path=str(result.signoff_path),
             export_path=str(result.export_path) if result.export_path is not None else None,
             export_error=result.export_error,
+        )
+
+    @api.get("/workbook")
+    def workbook() -> Response:
+        """The signed statements as an Excel file, built in memory for the browser's download
+        (increment 6, A1). Nothing is written to disk; before the sign-off there is nothing
+        signed to download."""
+        state = current()
+        if state.signed is None:
+            raise RefusalError(
+                409,
+                "not signed off",
+                "Sign off first; the Excel file is built from the signed statements.",
+            )
+        released = release(state)  # the session is locked once signed: the signed release
+        if released.statements is None:  # pragma: no cover (a signed release has statements)
+            raise RefusalError(409, "no statements", "The statements are not available.")
+        content = workbook_bytes(
+            released.statements,
+            state.taxonomy,
+            state.session.decisions,
+            notes=[(n.row, n.message) for n in state.notes],
+            signoff=state.signed.signoff,
+        )
+        name = f"statements-{state.session.client_id}-{released.statements.period_end}.xlsx"
+        return Response(
+            content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
         )
 
     @api.get("/events")
