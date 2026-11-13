@@ -4,7 +4,7 @@ The page's visible text and attributes, every string the script can show, and ev
 the API sends for the screen are checked against the list below. The AI's own explanation and
 the raw ``detail`` of a refusal are excluded: the first is data, the second is for the tests
 and the audit trail and never shown. Whole-word, case-insensitive matches only, so "flagged" in
-"Why flagged" is not "flag" and "confirm" is not "conf"."""
+"flagged" would not be "flag" and "confirm" is not "conf"."""
 
 import re
 import secrets

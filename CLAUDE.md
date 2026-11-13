@@ -240,7 +240,7 @@ Apply these rules to every change under src/auditor_ai/web/ and static/.
      (see the ADR).
 
 5. Minimal layout.
-   - The table has five columns: Code, Account, Amount, Goes to, Why flagged.
+   - The table has five columns: Code, Account, Amount, Goes to, Why this needs your check.
    - No Class column and no Side column: the code and the Dr/Cr prefix already show both.
    - Certainty is one coloured dot plus its word in the detail panel, not a number and a bar.
    - The keyboard legend lives behind a "?" button, not in the footer.
