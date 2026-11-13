@@ -264,7 +264,9 @@ def test_07_checks_fail_then_pass_after_the_fixes(page: Any, seeded_server: Serv
             page.wait_for_selector(f'#rows .row[data-code="{code}"]', state="detached")
     page.click("#nav-release")
     chips = gate_chips(page)
-    assert set(chips.values()) == {"OK"}, chips
+    decisions = seeded_server.state.session.decisions if seeded_server.state else []
+    left = [(d.account.code, d.status.value) for d in decisions if d.status.value != "approved"]
+    assert set(chips.values()) == {"OK"}, (chips, left, page.inner_text("#release-view .gates"))
     page.wait_for_selector("#nav-dot.ready")
 
 

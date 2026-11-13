@@ -268,3 +268,29 @@ def test_the_grid_has_an_approve_group_button_per_group_and_a_pinned_section() -
     assert 'data-group="${esc(g.line_id)}"' in grouped
     assert "Approve group (${n})" in grouped
     assert 'S.signed ? "" :' in grouped  # no approve button once signed off
+
+
+# --- The connection banner (increment 6, UI rule 3) ------------------------------------------
+
+
+def test_the_connection_banner_stays_and_names_no_command() -> None:
+    """A lost connection shows a banner that stays until Retry, not an eight-second toast, and
+    a 401 after a restart says to open the review again from the desktop shortcut."""
+    js = read("app.js")
+    gone = js_function("serverGone")
+    assert "showOffline(CONNECTION_LOST, true)" in gone  # with a Retry button
+    api = js_function("api")
+    assert "response.status === 401" in api
+    assert "showOffline(RESTARTED, false)" in api  # no retry: the key has changed
+    for name in ("CONNECTION_LOST", "RESTARTED"):
+        match = re.search(rf'const {name} = ("[^;]*);', js, re.S)
+        assert match is not None, name
+        text = match.group(1)
+        assert "auditor-ai" not in text
+        assert "serve" not in text
+        assert "Retry" in text or "desktop shortcut" in text
+    assert "decisions not yet signed off are lost" in js  # honest: nothing is saved before sign-off
+    html = read("index.html")
+    assert 'id="offline"' in html
+    assert 'id="offline-retry"' in html
+    assert "setTimeout" not in js_function("showOffline")  # it stays
