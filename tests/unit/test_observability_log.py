@@ -111,6 +111,32 @@ def test_log_failure_writes_the_event_and_the_class_never_the_text(
     assert set(data) <= ALLOWED_KEYS
 
 
+def test_log_failure_can_add_the_frames_it_passed_through_but_still_not_the_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An unexpected failure (the 500 path of the upload) logs where it happened: the frames
+    as file, line and function; never a source line (a literal in code would be echoed, as the
+    sentinel below shows), a value or the message."""
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "WARNING")
+    get_settings.cache_clear()
+
+    def deep_inside_the_pipeline() -> None:
+        raise RuntimeError("SENTINELSHEET 987654.321")
+
+    try:
+        deep_inside_the_pipeline()
+    except RuntimeError as exc:
+        log_failure("read_failed", exc, with_traceback=True)
+    err = capsys.readouterr().err
+    data = json.loads(err)
+    assert data["event"].startswith("read_failed: RuntimeError\n")
+    assert "deep_inside_the_pipeline" in data["event"]
+    assert 'File "' in data["event"]
+    assert "SENTINELSHEET" not in err
+    assert "987654" not in err
+    assert set(data) <= ALLOWED_KEYS
+
+
 def test_the_web_layer_never_touches_the_logger() -> None:
     """Static: no module under ``web/`` names ``get_logger`` or ``logging``, so it cannot install
     a handler or emit a record, at import or in a route. (A runtime check would prove nothing:

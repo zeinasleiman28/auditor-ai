@@ -15,6 +15,7 @@ handler, and uvicorn's own loggers are untouched (its access log is off).
 import json
 import logging
 import sys
+import traceback
 from datetime import UTC, datetime
 from typing import Any
 
@@ -52,11 +53,17 @@ class StderrHandler(logging.Handler):
         sys.stderr.write(self.format(record) + "\n")
 
 
-def log_failure(event: str, exc: BaseException) -> None:
+def log_failure(event: str, exc: BaseException, *, with_traceback: bool = False) -> None:
     """One WARNING record for a failure in a layer that must not touch the logger itself (the
-    web layer, increment 6): ``event`` and the exception's class name, never its text, which
-    may hold a file name, a sheet name or a row. ``event`` is one of our own identifiers."""
-    get_logger().warning("%s: %s", event, type(exc).__name__)
+    web layer, increment 6): ``event`` and the exception's class name, and with
+    ``with_traceback`` the frames it passed through as file, line and function. Not the source
+    lines (a literal in code would be echoed) and never the exception's own text: it may hold
+    a file name, a sheet name or a cell. ``event`` is one of our own identifiers."""
+    where = ""
+    if with_traceback and exc.__traceback__ is not None:
+        frames = traceback.extract_tb(exc.__traceback__)
+        where = "".join(f'\n  File "{f.filename}", line {f.lineno}, in {f.name}' for f in frames)
+    get_logger().warning("%s: %s%s", event, type(exc).__name__, where)
 
 
 def get_logger() -> logging.Logger:

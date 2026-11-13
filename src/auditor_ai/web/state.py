@@ -11,7 +11,8 @@ The uploaded bytes go to a new private temporary folder under a generated name
 (``upload.csv`` or ``upload.xlsx``), never under the name the browser sent, and the folder is
 removed in a ``finally``. The file name is client data: only a cleaned display name is kept,
 and nothing here logs it. The only log records go through ``observability.log_failure``,
-which takes an event name and an exception and writes the exception's class, never its text
+which takes an event name and an exception and writes the exception's class and, for an
+unexpected failure, the frames it passed through (file, line, function), never its text
 (``review_failed: RuntimeError``); nothing under ``web/`` names the logger itself.
 """
 
@@ -253,7 +254,7 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
         return False
     except Exception as exc:
         workspace.fail(FAILED_MESSAGE)
-        log_failure("read_failed", exc)
+        log_failure("read_failed", exc, with_traceback=True)
         return False
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -268,7 +269,7 @@ def _review(
         state = pipeline.review(form, result, token=workspace.token, progress=workspace.progress)
     except Exception as exc:
         workspace.fail(FAILED_MESSAGE)
-        log_failure("review_failed", exc)
+        log_failure("review_failed", exc, with_traceback=True)
         return
     state.file_name = workspace.file_name
     workspace.finish(state)

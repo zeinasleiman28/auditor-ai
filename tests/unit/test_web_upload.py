@@ -420,7 +420,10 @@ def test_a_failing_review_ends_failed_with_a_plain_message_and_logs_only_the_cla
     assert status["problems"] == []
     logged = capsys.readouterr().err
     records = [json.loads(line) for line in logged.splitlines() if line.startswith("{")]
-    assert [r["event"] for r in records] == ["review_failed: RuntimeError"]
+    (event,) = [r["event"] for r in records]
+    assert event.startswith("review_failed: RuntimeError\n")
+    assert 'File "' in event  # where it failed: code frames, never a value
+    assert "raise_in_review" in event or "review" in event
     assert SENTINEL_NAME not in logged
     assert "987654" not in logged
     assert "Sample Trading" not in logged
@@ -448,6 +451,7 @@ def test_a_read_that_breaks_for_another_reason_is_500_with_the_plain_message(
     assert (status["phase"], status["problems"]) == ("failed", [])
     logged = capsys.readouterr().err
     assert "read_failed: OSError" in logged
+    assert 'File \\"' in logged  # the frames, JSON-escaped, on the same log line
     assert SENTINEL_NAME not in logged
 
 
@@ -461,7 +465,7 @@ def test_nothing_from_a_refused_file_reaches_the_log(
     assert reply.status_code == 422
     logged = capsys.readouterr().err
     records = [json.loads(line) for line in logged.splitlines() if line.startswith("{")]
-    assert [r["event"] for r in records] == ["ingest_refused: IngestError"]
+    assert [r["event"] for r in records] == ["ingest_refused: IngestError"]  # no frames: not a bug
     for value in (SENTINEL_NAME, "999123", "987654"):
         assert value not in logged
         assert value not in reply.json()["message"]
