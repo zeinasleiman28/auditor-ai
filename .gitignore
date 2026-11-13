@@ -45,3 +45,7 @@ mutants/
 .idea/
 .DS_Store
 Thumbs.db
+
+# --- Local audit notes and Claude outputs (never committed) ---
+AUDIT*.md
+Claude outputs/
