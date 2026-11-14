@@ -177,9 +177,6 @@
     $("eng-file").textContent = e.file_name;
     $("reviewer").textContent = e.reviewer;
     $("avatar").textContent = e.reviewer.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
-    const waiting = (e.counts.needs_review || 0) + (e.counts.proposed || 0);
-    $("nav-badge").textContent = waiting;
-    $("nav-badge").classList.toggle("hidden", waiting === 0);
     document.title = `Review: ${e.entity}`;
     $("ai-banner").innerHTML = aiBannerHtml(e);
     $("ai-banner").classList.toggle("hidden", !e.ai_message);
@@ -201,6 +198,10 @@
   function renderTabs() {
     $("tabs").innerHTML = TABS.map((t) => t === null ? '<span class="tab-sep"></span>' :
       `<button class="tab ${t.id === S.tab ? "active" : ""}" type="button" data-tab="${t.id}">${esc(t.label)} <b>${tabCount(t)}</b></button>`).join("");
+    // The count beside "Accounts" is what is still to check, redrawn with every change.
+    const waiting = (S.counts.needs_review || 0) + (S.counts.proposed || 0);
+    $("nav-badge").textContent = waiting;
+    $("nav-badge").classList.toggle("hidden", waiting === 0);
   }
 
   function renderStatus(visible) {
@@ -284,7 +285,11 @@
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
-      const why = S.engagement && S.engagement.empty_message && !S.filter ? `<p>${esc(S.engagement.empty_message)}</p>` : "";
+      // Under the empty list: why nothing was suggested, or, once every account has a line,
+      // what comes next (the accountant should not have to hunt for it).
+      const nothingOpen = S.tab === "check" && !S.filter && !(S.counts.unproposed || 0);
+      const why = S.engagement && S.engagement.empty_message && !S.filter ? `<p>${esc(S.engagement.empty_message)}</p>`
+        : nothingOpen && !S.signed ? "<p>Next: open Statements and sign-off, at the top, to read the statements and sign.</p>" : "";
       rows.innerHTML = `<div class="empty-state"><div class="card"><h2>${esc(emptyText())}</h2>${why}</div></div>`;
     }
     $("select-all").classList.toggle("on", visible.length > 0 && visible.every((r) => S.selected.has(r.code)));
@@ -437,6 +442,11 @@
     const overrode = reply.warnings && reply.warnings.length ? ". Recorded as a departure from the chart of accounts" : "";
     const line = action === "skip" || !reply.row.line_title ? "" : `: ${reply.row.line_title}`;
     toast(`${code} ${ACTION_WORDS[action]}${line}${overrode}`, !overrode);
+    if (S.engagement.ai_missing) {
+      // A line chosen by hand is one account fewer for "Try again": keep the count true.
+      S.engagement = await api("GET", "/api/engagement");
+      renderHeader();
+    }
   }
 
   async function act(action) {
@@ -520,7 +530,6 @@
     $("queue-view").classList.add("hidden");
     $("panel").classList.add("hidden");
     $("release-view").classList.remove("hidden");
-    $("guide").textContent = "Every check below must be OK before you sign off. Acknowledge each large change since last year.";
     renderSelbar();
     await loadRelease();
   }
@@ -547,7 +556,7 @@
     // Every amount is printed as it was sent: nothing is added up or rounded here.
     if (!st.ready) {
       const waiting = st.blocked_by.map((b) => esc(b.title)).join("; ");
-      return `<div class="note warn">The statements appear here once every check below is OK. Not OK yet: ${waiting}. Each check below lists the accounts involved.</div>`;
+      return `<div class="note warn">The statements appear here once every check below is OK. Still waiting for: ${waiting}. Each check below lists the accounts involved.</div>`;
     }
     const account = (a) => `<li><span class="code">${esc(a.code)}</span><span>${esc(a.name)}</span><span class="a">${esc(a.amount)}</span></li>`;
     const row = (r) => `<details class="fs-row${r.total ? " total" : ""}"><summary><span>${esc(r.title)}</span><span class="a">${esc(r.amount)}</span></summary><ul class="fs-accounts">${r.accounts.map(account).join("")}</ul></details>`;
@@ -570,6 +579,12 @@
     // is the one primary button). After it: the result first, with Download Excel as the one
     // primary button, then the same statements and checks, now signed.
     const done = S.signed || rel.signed;
+    if (S.view === "release") {
+      // The one sentence at the top says what to do now, so it changes once signed.
+      $("guide").textContent = done
+        ? "These statements are signed off. Download the Excel file to use them."
+        : "Read the statements, then the checks below them. Every check must be OK, and each large change since last year acknowledged, before you sign off.";
+    }
     // A review opened from the start screen can be followed by another without a restart.
     const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">New trial balance</button>' : "";
     const result = done
@@ -596,6 +611,7 @@
     if (S.exportError) toast("Signed off. The Excel file could not be written; see below.");
     else toast("Signed off.", true);
     await loadRelease();
+    $("release-view").scrollTop = 0; // the result and its downloads are at the top
     await loadQueue();
     $("sb-right").textContent = "Signed off";
   }
@@ -903,6 +919,7 @@
     const file = chosenFile();
     if (!file) { toast("Choose the trial balance file first."); return; }
     const { url, init } = uploadRequest(file, formFields());
+    $("toast").classList.add("hidden"); // an earlier message is about an earlier attempt
     $("start-button").disabled = true;
     showWorking({ done: 0, total: 0 });
     let response;

@@ -424,6 +424,36 @@ console.log(JSON.stringify({{
     assert 'id="ai-banner"' in read("index.html")
 
 
+def test_what_the_screenshots_of_increment_7_showed_is_fixed() -> None:
+    """Found by looking at the screens (step 8), not by a failing behaviour test:
+    the results sat out of view after signing; the count beside "Accounts" was only right
+    after a reload; a statement line gave no sign that it opens; the guide of the sign-off
+    screen did not mention the statements; an empty "To check" did not say what comes next."""
+    assert '$("release-view").scrollTop = 0' in js_function("signOff")
+    tabs = js_function("renderTabs")
+    assert '$("nav-badge")' in tabs  # redrawn with every change, not only on a reload
+    assert '$("nav-badge")' not in js_function("renderHeader")
+    css = read("app.css")
+    assert ".fs-row>summary::before" in css
+    assert ".fs-row[open]>summary::before" in css
+    assert "Read the statements" in js_function("renderRelease")
+    render = js_function("render")
+    assert "Next: open Statements and sign-off" in render
+
+
+def test_what_the_second_look_at_the_screens_showed_is_fixed() -> None:
+    """The screens the pilot walk does not pass through (step 8): an earlier message stayed
+    on top of the card of a refused file; after signing, the top sentence still said what to
+    do before signing; "Not OK yet: Every account is decided" read as if it were decided."""
+    assert '$("toast").classList.add("hidden")' in js_function("startUpload")
+    release = js_function("renderRelease")
+    assert "These statements are signed off." in release
+    assert '"guide"' not in js_function("showRelease")  # one place writes that sentence
+    waiting = js_function("statementsHtml")
+    assert "Still waiting for:" in waiting
+    assert "Not OK yet:" not in waiting
+
+
 def test_messages_show_above_the_start_screens() -> None:
     """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
     with no file showed nothing. The message and the connection banner are above it now."""
