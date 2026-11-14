@@ -1,20 +1,38 @@
-/* Review queue page. Plain JavaScript, no framework, no build step, no external URL.
+/* The review page. Plain JavaScript, no framework, no build step, no external URL.
    Works under Content-Security-Policy "default-src 'self'": no inline script, no inline
    style attribute (widths are set through the CSSOM), no inline event handler.
-   The token comes from the fragment and is sent as X-Review-Token; it never goes in a URL. */
+   The key comes from the fragment and is sent as X-Review-Token; it never goes in a URL.
+   Every word on screen follows the UI rules in CLAUDE.md: accounting words, a reason per
+   account, errors that say what happened and what to do. The raw score and the raw flags
+   stay in the API; the page shows the words the server derived. */
 "use strict";
 
 (function () {
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const AUTO_PASS = 0.9;
-  const TABS = [
-    ["needs_review", "Needs review"], ["proposed", "Proposed"], ["auto_passed", "Auto-passed"],
-    ["approved", "Approved"], ["rejected", "Rejected"], ["unproposed", "Unproposed"], null, ["all", "All"],
-  ];
 
-  // ---------- token ----------
+  // One entry per tab: which statuses it shows. "To check" holds both waiting statuses.
+  const TABS = [
+    { id: "check", label: "To check", statuses: ["needs_review", "proposed"] },
+    { id: "auto", label: "Accepted automatically", statuses: ["auto_passed"] },
+    { id: "approved", label: "Approved", statuses: ["approved"] },
+    { id: "rejected", label: "Rejected", statuses: ["rejected"] },
+    { id: "none", label: "No suggestion yet", statuses: ["unproposed"] },
+    null,
+    { id: "all", label: "All", statuses: null },
+  ];
+  const STATUS_WORDS = {
+    needs_review: "To check", proposed: "To check", auto_passed: "Accepted automatically",
+    approved: "Approved", rejected: "Rejected", unproposed: "No suggestion yet",
+  };
+  const EXPLANATION_HEADINGS = { ai: "AI's explanation", last: "Last year", note: "Note" };
+  const CONNECTION_LOST = "This window has lost its connection to the review. If the review was closed, " +
+    "decisions not yet signed off are lost. Press Retry to reconnect.";
+  const RESTARTED = "This window is no longer connected to the review. Close it and open the review " +
+    "again from its desktop shortcut.";
+
+  // ---------- key ----------
   const token = (new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "").trim();
   if (!token) {
     $("blocker").classList.remove("hidden");
@@ -23,12 +41,27 @@
 
   // ---------- state ----------
   const S = {
-    engagement: null, rows: [], counts: {}, tab: "needs_review", filter: "",
+    ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false,
   };
 
   // ---------- api ----------
+  function serverGone() {
+    showOffline(CONNECTION_LOST, true);
+    return new Error("Connection lost.");
+  }
+
+  function showOffline(text, retry) {
+    $("offline-text").textContent = text;
+    $("offline-retry").classList.toggle("hidden", !retry);
+    $("offline").classList.remove("hidden");
+  }
+
+  function hideOffline() {
+    $("offline").classList.add("hidden");
+  }
+
   async function api(method, path, body) {
     const init = { method, headers: { "X-Review-Token": token } };
     if (body !== undefined) {
@@ -39,15 +72,19 @@
     try {
       response = await fetch(path, init);
     } catch (err) {
-      throw new Error("the server did not answer; is auditor-ai serve still running?");
+      throw serverGone();
     }
+    hideOffline();
     const text = await response.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
+    if (response.status === 401) {
+      showOffline(RESTARTED, false);
+      throw new Error(RESTARTED);
+    }
     if (!response.ok) {
-      const detail = data && data.detail !== undefined ? data.detail : text;
-      const message = typeof detail === "string" ? detail : JSON.stringify(detail);
-      throw new Error(`${response.status}: ${message || response.statusText || "request refused"}`);
+      const message = data && data.message ? data.message : "That could not be done. Nothing was changed. Reload the page and try again.";
+      throw new Error(message);
     }
     return data;
   }
@@ -78,10 +115,37 @@
     render();
   }
 
+  function tabStatuses(tabId) {
+    const tab = TABS.find((t) => t && t.id === tabId);
+    return tab ? tab.statuses : null;
+  }
+
+  function groupRows(rows) {
+    // The pinned accounts first (each needs its own decision), then one group per statement
+    // line in the taxonomy's order; a group holds the accounts the page may approve together.
+    const pinned = rows.filter((r) => r.pinned);
+    const groups = [];
+    const byLine = new Map();
+    for (const r of rows.filter((r) => !r.pinned)) {
+      if (!byLine.has(r.line_id)) {
+        byLine.set(r.line_id, { line_id: r.line_id, title: r.line_title, order: r.line_order, rows: [] });
+        groups.push(byLine.get(r.line_id));
+      }
+      byLine.get(r.line_id).rows.push(r);
+    }
+    groups.sort((a, b) => (a.order - b.order) || a.title.localeCompare(b.title));
+    for (const g of groups) g.rows.sort((a, b) => a.code.localeCompare(b.code));
+    return { pinned, groups };
+  }
+
   function visibleRows() {
     const q = S.filter.trim().toLowerCase();
-    return S.rows.filter((r) => (S.tab === "all" || r.status === S.tab) &&
+    const statuses = tabStatuses(S.tab);
+    const rows = S.rows.filter((r) => (statuses === null || statuses.includes(r.status)) &&
       (!q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
+    if (S.tab !== "check") return rows;
+    const { pinned, groups } = groupRows(rows);
+    return pinned.concat(...groups.map((g) => g.rows)); // the order the grid shows
   }
 
   function rowByCode(code) { return S.rows.find((r) => r.code === code) || null; }
@@ -93,6 +157,12 @@
     return `Dr ${a.debit} / Cr ${a.credit}`;
   }
 
+  function certaintyHtml(r) {
+    if (r.certainty === null) return "";
+    const cls = r.certainty === "Sure" ? "sure" : r.certainty === "Fairly sure" ? "fairly" : "unsure";
+    return `<span class="cert ${cls}"><i></i>${esc(r.certainty)}</span>`;
+  }
+
   // ---------- header, tabs, status bar ----------
   function renderHeader() {
     const e = S.engagement;
@@ -102,49 +172,83 @@
     $("eng-file").textContent = e.file_name;
     $("reviewer").textContent = e.reviewer;
     $("avatar").textContent = e.reviewer.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
-    $("nav-badge").textContent = e.counts.needs_review;
-    $("nav-badge").classList.toggle("hidden", e.counts.needs_review === 0);
-    document.title = `Review queue: ${e.entity}`;
+    const waiting = (e.counts.needs_review || 0) + (e.counts.proposed || 0);
+    $("nav-badge").textContent = waiting;
+    $("nav-badge").classList.toggle("hidden", waiting === 0);
+    document.title = `Review: ${e.entity}`;
+  }
+
+  function tabCount(tab) {
+    const total = Object.values(S.counts).reduce((a, b) => a + b, 0);
+    if (tab.statuses === null) return total;
+    return tab.statuses.reduce((n, s) => n + (S.counts[s] || 0), 0);
   }
 
   function renderTabs() {
-    const total = Object.values(S.counts).reduce((a, b) => a + b, 0);
     $("tabs").innerHTML = TABS.map((t) => t === null ? '<span class="tab-sep"></span>' :
-      `<button class="tab ${t[0] === S.tab ? "active" : ""}" type="button" data-tab="${t[0]}">${t[1]} <b>${t[0] === "all" ? total : (S.counts[t[0]] || 0)}</b></button>`).join("");
+      `<button class="tab ${t.id === S.tab ? "active" : ""}" type="button" data-tab="${t.id}">${esc(t.label)} <b>${tabCount(t)}</b></button>`).join("");
   }
 
   function renderStatus(visible) {
     const sel = S.selected.size ? ` · ${S.selected.size} selected` : "";
-    $("sb-left").textContent = `${visible.length} item${visible.length === 1 ? "" : "s"} · sorted by severity, then confidence ↑${sel}`;
+    const total = Object.values(S.counts).reduce((a, b) => a + b, 0);
+    $("sb-left").textContent = `${visible.length} of ${total} account${total === 1 ? "" : "s"} shown${sel}`;
     const c = S.counts;
-    const total = Object.values(c).reduce((a, b) => a + b, 0);
-    $("sb-right").textContent = S.signed ? "Signed off · locked" :
-      `${total} accounts · ${c.auto_passed || 0} auto-passed · ${c.approved || 0} approved · ${c.unproposed || 0} unproposed`;
+    $("sb-right").textContent = S.signed ? "Signed off" :
+      `${c.auto_passed || 0} accepted automatically · ${c.approved || 0} approved · ${c.unproposed || 0} with no suggestion yet`;
   }
 
   // ---------- grid ----------
   function rowHtml(r) {
-    const low = r.confidence !== null && r.confidence < AUTO_PASS;
-    const conf = r.confidence === null ? '<span class="faint">—</span>' :
-      `<span class="conf ${low ? "low" : ""}"><span class="n">${r.confidence.toFixed(2)}</span><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span></span>`;
-    const flags = r.flags.length ? `<span class="flag ${r.hard_flags ? "hard" : ""} count" title="${esc(r.flags.join("\n"))}">${r.flags.length}</span>` : "";
     const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
+    const why = r.reasons.length ? r.reasons.map((t) => `<span class="why ${t.startsWith("Breaks a rule") ? "hard" : ""}">${esc(t)}</span>`).join('<span class="sep">·</span>') : "";
     return `<div class="row ${r.code === S.focus ? "focused" : ""} ${S.selected.has(r.code) ? "selected" : ""}" data-code="${esc(r.code)}" tabindex="-1">
       <div class="cell c"><span class="chk"></span></div>
       <div class="cell code">${esc(r.code)}</div>
       <div class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
-      <div class="cell c cls ${r.chart_class === null ? "faint" : ""}">${r.chart_class === null ? "—" : esc(r.chart_class)}</div>
-      <div class="cell c side">${r.balance_side === "debit" ? "Dr" : "Cr"}</div>
       <div class="cell r"><span class="amts">${amounts}</span></div>
-      <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_id || "")}">${r.line_title === null ? "no proposal" : esc(r.line_title)}</div>
-      <div class="cell r">${conf}</div>
-      <div class="cell c"><span class="flags">${flags}</span></div>
-      <div class="cell"><span class="chip st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span></div>
+      <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_title || "")}">${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</div>
+      <div class="cell whys" title="${esc(r.reasons.join("; "))}">${why}</div>
     </div>`;
+  }
+
+  function groupedHtml(visible) {
+    const { pinned, groups } = groupRows(visible);
+    let html = "";
+    if (pinned.length) {
+      html += `<div class="ghdr pinned-h"><span class="t">Check these one by one</span><span class="n">${pinned.length}</span></div>`;
+      html += pinned.map(rowHtml).join("");
+    }
+    for (const g of groups) {
+      const n = g.rows.length;
+      const approve = S.signed ? "" : `<button class="btn btn-sm" type="button" data-group="${esc(g.line_id)}" data-title="${esc(g.title)}">Approve group (${n})</button>`;
+      html += `<div class="ghdr"><span class="t">${esc(g.title)}</span><span class="n">${n} account${n === 1 ? "" : "s"}</span>${approve}</div>`;
+      html += g.rows.map(rowHtml).join("");
+    }
+    return html;
+  }
+
+  async function approveGroup(lineId, title) {
+    const codes = groupRows(visibleRows()).groups.filter((g) => g.line_id === lineId).flatMap((g) => g.rows.map((r) => r.code));
+    if (!codes.length) { toast("Nothing left to approve under this line."); return; }
+    const reply = await api("POST", `/api/lines/${encodeURIComponent(lineId)}/approve`, { codes });
+    S.counts = reply.counts;
+    const queue = await api("GET", "/api/queue");
+    S.rows = queue.rows;
+    S.selected.clear();
+    toast(`${reply.applied} account${reply.applied === 1 ? "" : "s"} approved under ${title}`, true);
+    render();
   }
 
   function applyBars(root) {
     root.querySelectorAll("i[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
+  }
+
+  function emptyText() {
+    const tab = TABS.find((t) => t && t.id === S.tab);
+    if (S.filter) return "No account matches what you typed.";
+    if (S.tab === "check") return "Nothing left to check here.";
+    return `No account is under "${tab ? tab.label : ""}".`;
   }
 
   function render() {
@@ -154,14 +258,14 @@
     if (!S.focus && visible.length) S.focus = visible[0].code;
     const rows = $("rows");
     if (visible.length) {
-      rows.innerHTML = visible.map(rowHtml).join("");
-      applyBars(rows);
+      rows.innerHTML = S.tab === "check" ? groupedHtml(visible) : visible.map(rowHtml).join("");
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
-      const why = S.engagement && S.engagement.empty_reason && !S.filter ? `<p>${esc(S.engagement.empty_reason)}</p>` : "";
-      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>Nothing here</h2><p>No account has status "${esc(S.tab.replace("_", " "))}"${S.filter ? " matching the filter" : ""}.</p>${why}</div></div>`;
+      const why = S.engagement && S.engagement.empty_message && !S.filter ? `<p>${esc(S.engagement.empty_message)}</p>` : "";
+      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>${esc(emptyText())}</h2>${why}</div></div>`;
     }
+    $("select-all").classList.toggle("on", visible.length > 0 && visible.every((r) => S.selected.has(r.code)));
     renderStatus(visible);
     renderSelbar();
     renderPanel();
@@ -173,6 +277,24 @@
   }
 
   // ---------- panel ----------
+  function explanationHeading(r) {
+    if (r.source === "human") return EXPLANATION_HEADINGS.note;
+    if (r.source === "prior_year") return EXPLANATION_HEADINGS.last;
+    return EXPLANATION_HEADINGS.ai;
+  }
+
+  function historyLine(e) {
+    const when = esc(e.at.replace("T", " ").slice(0, 16));
+    let what = esc(e.label);
+    if (e.old_line_title || e.new_line_title) {
+      what += e.action === "correct" && e.old_line_title
+        ? ` from ${esc(e.old_line_title)} to ${esc(e.new_line_title)}`
+        : ` · ${esc(e.new_line_title || e.old_line_title)}`;
+    }
+    if (e.note) what += ` · ${esc(e.note)}`;
+    return `<li><span class="t">${when}</span><span class="w">${esc(e.who)}</span><span>${what}</span></li>`;
+  }
+
   async function renderPanel() {
     const panel = $("panel");
     const r = S.focus ? rowByCode(S.focus) : null;
@@ -180,34 +302,33 @@
       panel.innerHTML = '<div class="p-head"><div class="p-title"><span class="nm">No account selected</span></div></div>';
       return;
     }
-    let detail = { events: [], notes_count: 0 };
+    let detail = { events: [] };
     try { detail = await api("GET", `/api/accounts/${encodeURIComponent(r.code)}`); } catch (err) { toast(err.message); }
     if (S.focus !== r.code) return; // the focus moved while loading
-    const low = r.confidence !== null && r.confidence < AUTO_PASS;
     const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join('<span class="sep">·</span>');
     const head = `<div class="p-head">
-      <div class="p-title"><span class="code">${esc(r.code)}</span><span class="nm" title="${esc(r.name)}">${esc(r.name)}</span><span class="chip st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span></div>
-      <div class="p-sub"><span>Class <b>${r.chart_class === null ? "—" : esc(r.chart_class)}</b></span><span class="sep">·</span><span><b>${r.balance_side === "debit" ? "Dr" : "Cr"}</b> side</span><span class="sep">·</span>${amounts}<span class="sep">·</span><span>${r.line_title === null ? "no proposal" : `proposed → <b>${esc(r.line_title)}</b>`}</span></div>
+      <div class="p-title"><span class="code">${esc(r.code)}</span><span class="nm" title="${esc(r.name)}">${esc(r.name)}</span><span class="chip st-${esc(r.status)}">${esc(STATUS_WORDS[r.status] || r.status)}</span></div>
+      <div class="p-sub">${amounts}<span class="sep">·</span><span>${r.line_title === null ? "No suggestion yet" : `Goes to <b>${esc(r.line_title)}</b>`}</span></div>
     </div>`;
-    const source = `<section class="sec"><div class="sec-h">Source <span class="right">exactly as ingested</span></div>
-      <div class="raw"><div class="cap"><span>${esc(S.engagement.file_name)}</span><span class="right">${detail.notes_count} file note${detail.notes_count === 1 ? "" : "s"}</span></div>
-      ${r.amounts.map((a) => `<div class="cellrow"><span class="hdr">${esc(a.currency)}</span><span class="val">debit ${esc(a.debit)}</span><span class="val">credit ${esc(a.credit)}</span></div>`).join("")}</div>
-      <div class="note">Raw cell text and row numbers arrive with increment 5b.</div></section>`;
-    const flags = r.flags.length ? `<ul class="flist">${r.flags.map((f) => { const hard = f.startsWith("RULE: "); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(f)}</span></li>`; }).join("")}</ul>` : '<div class="note">No flags.</div>';
-    const why = `<section class="sec"><div class="sec-h">Why?</div>
-      <dl class="kv"><dt>Proposer</dt><dd>${r.source === null ? "nobody: no proposal" : esc(r.source)}</dd><dt>Confidence</dt><dd>${r.confidence === null ? "—" :
-        `<div class="confline ${low ? "low" : ""}"><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span><span class="n">${r.confidence.toFixed(2)}</span><span class="thr">auto-pass ≥ ${AUTO_PASS.toFixed(2)}</span></div>`}</dd></dl>
-      <div class="lbl">Rationale</div>${r.rationale === null ? '<div class="note">None.</div>' : `<p class="reason">${esc(r.rationale)}</p>`}
-      ${r.abstain_reason ? `<div class="lbl">The model abstained</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
-      <div class="lbl">Triage flags</div>${flags}</section>`;
-    const hist = `<section class="sec"><div class="sec-h">History <span class="right">${detail.events.length} event${detail.events.length === 1 ? "" : "s"}</span></div>
-      ${detail.events.length ? `<ul class="hist">${detail.events.map((e) => `<li><span class="t">${esc(e.at.replace("T", " ").slice(0, 16))}</span><span class="w">${esc(e.who)}</span><span>${esc(e.action.toUpperCase())} ${e.old_line_id || e.new_line_id ? `· ${esc(e.old_line_id || "—")} → ${esc(e.new_line_id || "—")}` : ""}${e.note ? ` · ${esc(e.note)}` : ""}</span></li>`).join("")}</ul>` : '<div class="note">Nothing yet this session.</div>'}</section>`;
+    const source = `<section class="sec"><div class="sec-h">From the trial balance</div>
+      <div class="raw">${r.amounts.map((a) => `<div class="cellrow"><span class="hdr">${esc(a.currency)}</span><span class="val">debit ${esc(a.debit)}</span><span class="val">credit ${esc(a.credit)}</span></div>`).join("")}</div></section>`;
+    const reasons = r.reasons.length
+      ? `<ul class="flist">${r.reasons.map((t) => { const hard = t.startsWith("Breaks a rule"); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(t)}</span></li>`; }).join("")}</ul>`
+      : '<div class="note">Nothing to check: this line was accepted.</div>';
+    const suggestion = `<section class="sec"><div class="sec-h">Suggested line <span class="right">${certaintyHtml(r)}</span></div>
+      <dl class="kv"><dt>Goes to</dt><dd>${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</dd><dt>From</dt><dd>${esc(r.suggested_by)}</dd></dl>
+      ${r.why_not_automatic ? `<p class="note">${esc(r.why_not_automatic)}</p>` : ""}
+      ${r.explanation ? `<div class="lbl">${esc(explanationHeading(r))}</div><p class="reason">${esc(r.explanation)}</p>` : ""}
+      ${r.abstain_reason ? `<div class="lbl">The AI did not suggest a line</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
+      <div class="lbl">Why this needs your check</div>${reasons}</section>`;
+    const hist = `<section class="sec"><div class="sec-h">History <span class="right">${detail.events.length} ${detail.events.length === 1 ? "entry" : "entries"}</span></div>
+      ${detail.events.length ? `<ul class="hist">${detail.events.map(historyLine).join("")}</ul>` : '<div class="note">Nothing yet.</div>'}</section>`;
     const edit = S.editing ? editHtml(r) : "";
     const canAct = !S.signed;
     const foot = S.editing
-      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save correction</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saving sets status → APPROVED (your decision)</span>`
-      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>Edit <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Skip <kbd>S</kbd></button><span class="hint">${S.signed ? "signed off: read only" : "↑↓ updates this panel"}</span>`;
-    panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : why}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
+      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saving approves this account under your name.</span>`
+      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>Change line <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Later <kbd>S</kbd></button><span class="hint">${S.signed ? "Signed off: nothing can be changed" : ""}</span>`;
+    panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : suggestion}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
     applyBars(panel);
     if (S.editing) {
       const q = panel.querySelector("#pick-q");
@@ -218,15 +339,15 @@
   function editHtml(r) {
     const opts = S.options.map((o) => {
       const chosen = o.line_id === S.chosen;
-      const bad = o.violates.length > 0;
-      return `<button class="popt ${chosen ? "chosen" : ""} ${bad ? "violates" : ""}" type="button" data-line="${esc(o.line_id)}" title="${esc(bad ? o.violates.join("\n") : o.line_id)}"><span class="rad"></span><span>${esc(o.title)}</span><span class="id">${esc(o.line_id)}</span>${o.line_id === r.line_id ? '<span class="tag">current</span>' : bad ? `<span class="tag">${esc(o.violates[0])}</span>` : ""}</button>`;
+      const bad = o.reason !== null;
+      return `<button class="popt ${chosen ? "chosen" : ""} ${bad ? "violates" : ""}" type="button" data-line="${esc(o.line_id)}" title="${esc(bad ? o.reason : o.title)}"><span class="rad"></span><span>${esc(o.title)}</span>${o.line_id === r.line_id ? '<span class="tag">current</span>' : bad ? `<span class="tag">${esc(o.reason)}</span>` : ""}</button>`;
     }).join("");
-    const chosenTitle = (S.options.find((o) => o.line_id === S.chosen) || {}).title || S.chosen || "…";
-    return `<section class="sec"><div class="sec-h">Edit target line <span class="right">leaf lines of the taxonomy</span></div>
-      <div class="picker"><div class="pf"><input id="pick-q" type="search" placeholder="Type to filter lines" autocomplete="off"><kbd>↑↓</kbd></div><div class="popts">${opts || '<div class="popt faint">No line matches.</div>'}</div></div>
-      <div class="lbl">Note <span class="req">· required, 1 to 500 characters</span></div>
-      <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Why this line? Kept on the decision."></textarea>
-      <div class="change"><div class="l">On save · audit event</div><div><b>${esc(S.engagement.reviewer)}</b> · CORRECT · <span class="old">${esc(r.line_title || "no proposal")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
+    const chosenTitle = (S.options.find((o) => o.line_id === S.chosen) || {}).title || "…";
+    return `<section class="sec"><div class="sec-h">Choose the statement line</div>
+      <div class="picker"><div class="pf"><input id="pick-q" type="search" placeholder="Type to find a line" autocomplete="off"><kbd>↑↓</kbd></div><div class="popts">${opts || '<div class="popt faint">No line matches.</div>'}</div></div>
+      <div class="lbl">Why <span class="req">· required, 1 to 500 characters</span></div>
+      <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Why this line? Kept with the decision."></textarea>
+      <div class="change"><div class="l">What will be recorded</div><div><b>${esc(S.engagement.reviewer)}</b> changes <span class="old">${esc(r.line_title || "no suggestion")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
   }
 
   let linesSeq = 0;
@@ -244,7 +365,7 @@
     if (options === null) return; // a newer search replaced this one
     S.options = options;
     if (S.chosen === null || !S.options.some((o) => o.line_id === S.chosen)) {
-      const first = S.options.find((o) => o.violates.length === 0) || S.options[0];
+      const first = S.options.find((o) => o.reason === null) || S.options[0];
       S.chosen = first ? first.line_id : null;
     }
     S.editing = true;
@@ -260,8 +381,7 @@
   }
 
   async function rerenderEdit(focusNote) {
-    // Re-draw the picker without losing the note already typed or the search text (B4 item 4:
-    // choosing a line after typing the note used to blank the note).
+    // Re-draw the picker without losing the note already typed or the search text.
     const note = $("edit-note") ? $("edit-note").value : "";
     const q = $("pick-q") ? $("pick-q").value : "";
     await renderPanel();
@@ -273,13 +393,16 @@
   }
 
   // ---------- decisions ----------
+  const ACTION_WORDS = { approve: "approved", reject: "rejected", correct: "changed", skip: "left for later" };
+
   async function decide(code, action, extra) {
     const body = Object.assign({ action }, extra || {});
     const reply = await api("POST", `/api/accounts/${encodeURIComponent(code)}/decision`, body);
     S.counts = reply.counts;
     S.rows = S.rows.map((r) => (r.code === code ? reply.row : r));
-    const overrode = reply.warnings && reply.warnings.length ? ` — override recorded: ${reply.warnings.join("; ")}` : "";
-    toast(`${code}: ${action}${reply.row.line_title ? ` → ${reply.row.line_title}` : ""}${overrode}`, !overrode);
+    const overrode = reply.warnings && reply.warnings.length ? ". Recorded as a departure from the chart of accounts" : "";
+    const line = action === "skip" || !reply.row.line_title ? "" : `: ${reply.row.line_title}`;
+    toast(`${code} ${ACTION_WORDS[action]}${line}${overrode}`, !overrode);
   }
 
   async function act(action) {
@@ -294,8 +417,8 @@
   async function saveEdit() {
     const r = rowByCode(S.focus);
     const note = ($("edit-note") ? $("edit-note").value : "").trim();
-    if (!r || !S.chosen) { toast("choose a line first"); return; }
-    if (!note) { toast("a correction needs a note"); $("edit-note").focus(); return; }
+    if (!r || !S.chosen) { toast("Choose a line first."); return; }
+    if (!note) { toast("Write a short note saying why, then save."); $("edit-note").focus(); return; }
     await decide(r.code, "correct", { line_id: S.chosen, note });
     S.editing = false; S.options = []; S.chosen = null;
     moveFocus(1, false);
@@ -304,26 +427,26 @@
 
   async function bulk(action) {
     const codes = [...S.selected].filter((c) => { const r = rowByCode(c); return r && r.line_id !== null; });
-    if (!codes.length) { toast("nothing selected has a proposal to " + action); return; }
+    if (!codes.length) { toast("None of the selected accounts has a suggested line."); return; }
     const reply = await api("POST", "/api/decisions/bulk", { codes, action });
     S.counts = reply.counts;
     S.selected.clear();
     const queue = await api("GET", "/api/queue");
     S.rows = queue.rows;
-    toast(`${reply.applied} account${reply.applied === 1 ? "" : "s"} ${action}d`, true);
+    toast(`${reply.applied} account${reply.applied === 1 ? "" : "s"} ${ACTION_WORDS[action]}`, true);
     render();
   }
 
   async function copyTsv() {
-    // Three columns, code / name / proposed line, so a paste into a sheet lines up (B4 item 6).
+    // Three columns, code / name / line, so a paste into a sheet lines up.
     const lines = [...S.selected].map(rowByCode).filter(Boolean)
       .map((r) => [r.code, r.name, r.line_title || ""].join("\t"));
     const text = lines.join("\n");
     try {
       await navigator.clipboard.writeText(text);
-      toast(`copied ${lines.length} row${lines.length === 1 ? "" : "s"} as TSV`, true);
+      toast(`${lines.length} row${lines.length === 1 ? "" : "s"} copied`, true);
     } catch (err) {
-      toast("the browser refused clipboard access; select the rows and copy by hand");
+      toast("Copying is blocked in this browser. Select the rows and press Ctrl+C.");
     }
   }
 
@@ -345,7 +468,16 @@
     S.focus = code;
   }
 
-  // ---------- release view ----------
+  function toggleSelectAll() {
+    const visible = visibleRows();
+    const all = visible.length > 0 && visible.every((r) => S.selected.has(r.code));
+    if (all) visible.forEach((r) => S.selected.delete(r.code));
+    else visible.forEach((r) => S.selected.add(r.code));
+    S.anchor = null;
+    render();
+  }
+
+  // ---------- statements and sign-off ----------
   async function showRelease() {
     S.view = "release";
     $("nav-queue").classList.remove("active");
@@ -353,6 +485,7 @@
     $("queue-view").classList.add("hidden");
     $("panel").classList.add("hidden");
     $("release-view").classList.remove("hidden");
+    $("guide").textContent = "Every check below must be OK before you sign off. Acknowledge each large change since last year.";
     renderSelbar();
     await loadRelease();
   }
@@ -364,6 +497,7 @@
     $("release-view").classList.add("hidden");
     $("queue-view").classList.remove("hidden");
     $("panel").classList.remove("hidden");
+    $("guide").textContent = "Check each account's statement line: approve what is right, change what is not.";
     render();
   }
 
@@ -376,51 +510,84 @@
     const rel = S.release;
     const view = $("release-view");
     $("nav-dot").classList.toggle("ready", rel.ready);
-    const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "PASS" : "FAIL"}</span><div><div>${esc(g.gate)}</div>${g.details.length ? `<div class="details">${esc(g.details.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
-    const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.detail)}</span>${m.acknowledged ? '<span class="chip st-approved">acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large year-over-year moves, or no signed prior period.</div>';
+    const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "OK" : "Not yet"}</span><div><div>${esc(g.title)}</div>${g.plain.length ? `<div class="details">${esc(g.plain.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
+    const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.text)}</span>${m.acknowledged ? '<span class="chip st-approved">Acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large change since last year, or no signed prior year to compare with.</div>';
     const exportAgain = S.exportError
-      ? `<div class="paths">export failed: ${esc(S.exportError)}</div><div><button class="btn btn-accent" id="so-retry" type="button">Export again</button> <span class="note">The release is saved; only the workbook is missing.</span></div>`
+      ? `<div class="note warn">The Excel file could not be written. Your sign-off is saved. If the file is open in Excel, close it, then press Retry.</div><div><button class="btn" id="so-retry" type="button">Retry</button></div>`
       : "";
     const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. The mappings, the statements and the sign-off record are saved; this session is read only.</div>${S.signedPaths ? `<div class="paths">${esc(S.signedPaths)}</div>` : ""}${exportAgain}`
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download the Excel file</button></div>`
       : `<div class="signoff">
-          <label>Type your name exactly as the session knows it: <input id="so-name" type="text" autocomplete="off" placeholder="${esc(S.engagement.reviewer)}"></label>
-          <label><input id="so-confirm" type="checkbox"> I have reviewed every mapping and the gates above; release these statements.</label>
-          <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Enabled when every gate passes and every move is acknowledged.</span>'}</div>
+          <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
+          <label><input id="so-confirm" type="checkbox"> I have checked every account and every check above, and I sign off these statements.</label>
+          <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Available when every check is OK.</span>'}</div>
         </div>`;
-    view.innerHTML = `<h2>Release · ${esc(S.engagement.entity)} · ${esc(S.engagement.period_end)}</h2>
-      <h3>Gates</h3>${gates}<h3>Year-over-year moves</h3>${moves}<h3>Sign-off</h3>${signoff}`;
+    view.innerHTML = `<h2>${esc(S.engagement.entity)} · year ending ${esc(S.engagement.period_end)}</h2>
+      <h3>Checks before sign-off</h3>${gates}<h3>Large changes since last year</h3>${moves}<h3>Sign-off</h3>${signoff}`;
   }
 
   async function signOff() {
     const name = ($("so-name") ? $("so-name").value : "").trim();
     const confirm = $("so-confirm") ? $("so-confirm").checked : false;
-    if (!confirm) { toast("tick the confirmation first"); return; }
+    if (!confirm) { toast("Tick the confirmation box first."); return; }
     const reply = await api("POST", "/api/sign-off", { reviewer: name, confirm: true });
     S.signed = true;
     S.signedAs = name;
-    S.signedPaths = ["mappings:   " + reply.mappings_path, "statements: " + reply.statements_path, "sign-off:   " + reply.signoff_path, reply.export_path && !reply.export_error ? "export:     " + reply.export_path : ""].filter(Boolean).join("\n");
     S.exportError = reply.export_error || null;
-    if (S.exportError) toast(`signed off, but the workbook was not written: ${S.exportError}`);
-    else toast(`signed off; mapping version ${reply.mappings_version}`, true);
+    if (S.exportError) toast("Signed off. The Excel file could not be written; see below.");
+    else toast("Signed off.", true);
     await loadRelease();
     await loadQueue();
-    $("sb-right").textContent = "Signed off · locked";
+    $("sb-right").textContent = "Signed off";
+  }
+
+  async function downloadWorkbook() {
+    // The signed statements as an Excel file, fetched with the key and saved by the browser.
+    let response;
+    try {
+      response = await fetch("/api/workbook", { headers: { "X-Review-Token": token } });
+    } catch (err) {
+      throw serverGone();
+    }
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error((data && data.message) || "The Excel file could not be prepared. Try again; if it happens twice, ask for help.");
+    }
+    const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
+    const blob = await response.blob();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = match ? match[1] : "statements.xlsx";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    toast("Excel file downloaded.", true);
   }
 
   async function exportAgain() {
-    // The release is saved; a second sign-off request retries the workbook alone.
+    // The sign-off is saved; the same request writes the Excel file again.
     const reply = await api("POST", "/api/sign-off", { reviewer: S.signedAs, confirm: true });
     S.exportError = reply.export_error || null;
-    if (S.exportError) { toast(`the workbook was not written: ${S.exportError}`); }
-    else { S.signedPaths += "\nexport:     " + reply.export_path; toast("workbook written", true); }
+    if (S.exportError) { toast("The Excel file could not be written. Close it in Excel and try again."); }
+    else { toast("Excel file written.", true); }
     renderRelease();
+  }
+
+  // ---------- help ----------
+  function toggleHelp(show) {
+    $("help").classList.toggle("hidden", !show);
   }
 
   // ---------- events ----------
   document.addEventListener("click", guarded(async (ev) => {
-    const t = ev.target.closest("button, .row");
+    const t = ev.target.closest("button, .row, #select-all");
     if (!t) return;
+    if (t.id === "try-again") return showScreen("start");
+    if (t.id === "offline-retry") return refreshStatus();
+    if (t.id === "help-button") return toggleHelp($("help").classList.contains("hidden"));
+    if (t.id === "help-close") return toggleHelp(false);
+    if (t.id === "select-all") return toggleSelectAll();
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-release") return showRelease();
     if (t.id === "sel-approve") return bulk("approve");
@@ -429,6 +596,8 @@
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
+    if (t.id === "so-download") return downloadWorkbook();
+    if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
     if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
@@ -457,7 +626,7 @@
       const options = await fetchLines(S.focus, q);
       if (options === null) return; // a newer keystroke's search replaced this one
       S.options = options;
-      if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.violates.length === 0) || S.options[0]; S.chosen = first ? first.line_id : null; }
+      if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.reason === null) || S.options[0]; S.chosen = first ? first.line_id : null; }
       const note = $("edit-note") ? $("edit-note").value : "";
       await renderPanel();
       const input = $("pick-q");
@@ -467,8 +636,10 @@
   }));
 
   document.addEventListener("keydown", guarded(async (ev) => {
+    if (!S.ready) return; // the start, progress and failure screens have no shortcuts
     const typing = ev.target && (ev.target.tagName === "INPUT" || ev.target.tagName === "TEXTAREA");
     if (ev.key === "Escape") {
+      if (!$("help").classList.contains("hidden")) { toggleHelp(false); return; }
       if (S.editing) { ev.preventDefault(); return closeEdit(); }
       if (typing) { ev.target.blur(); return; }
       if (S.selected.size) { S.selected.clear(); S.anchor = null; return render(); }
@@ -484,6 +655,7 @@
       if (ev.target.id === "edit-note" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); return saveEdit(); }
       return;
     }
+    if (ev.key === "?") { ev.preventDefault(); return toggleHelp($("help").classList.contains("hidden")); }
     if (S.view !== "queue") return;
     if (ev.key === "/") { ev.preventDefault(); return $("filter").focus(); }
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
@@ -501,6 +673,137 @@
     if (k === "c" && (ev.ctrlKey || ev.metaKey) && S.selected.size) { ev.preventDefault(); return copyTsv(); }
   }));
 
+  // ---------- start screen, progress and failure (increment 6) ----------
+  const NO_FILE_YET = "No file chosen yet. Excel (.xlsx) or CSV.";
+
+  function uploadRequest(file, fields) {
+    // The file travels as the raw body; the fields and the file's name as query parameters.
+    const query = Object.entries(Object.assign({ file_name: file.name }, fields))
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&");
+    return {
+      url: `/api/upload?${query}`,
+      init: {
+        method: "POST",
+        headers: { "X-Review-Token": token, "Content-Type": "application/octet-stream" },
+        body: file,
+      },
+    };
+  }
+
+  function workingText(status) {
+    return status.total ? `Classifying accounts, ${status.done} of ${status.total}` : "Reading the file…";
+  }
+
+  function failedHtml(status) {
+    const rows = status.problems && status.problems.length
+      ? `<ul class="problems">${status.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
+    return `<h1>The file could not be used</h1><p class="lead">${esc(status.message)}</p>${rows}` +
+      '<div class="actions"><button class="btn btn-accent" id="try-again" type="button">Try another file</button></div>';
+  }
+
+  function showScreen(which) {
+    // "start", "working", "failed", or null for the review itself.
+    for (const id of ["start", "working", "failed"]) $(id).classList.toggle("hidden", id !== which);
+  }
+
+  function showWorking(status) {
+    showScreen("working");
+    $("working-text").textContent = workingText(status);
+    $("working-bar").style.width = status.total ? `${Math.round((100 * status.done) / status.total)}%` : "0%";
+  }
+
+  function showFailed(status) {
+    $("failed-card").innerHTML = failedHtml(status);
+    showScreen("failed");
+  }
+
+  let statusTimer = null;
+  async function refreshStatus() {
+    clearTimeout(statusTimer);
+    const status = await api("GET", "/api/status");
+    if (status.app_name) { $("brand").textContent = status.app_name; }
+    if (status.phase === "ready") {
+      showScreen(null);
+      S.ready = true;
+      await loadQueue();
+    } else if (status.phase === "working") {
+      showWorking(status);
+      statusTimer = setTimeout(guarded(refreshStatus), 1500);
+    } else if (status.phase === "failed") {
+      showFailed(status);
+    } else {
+      showScreen("start");
+    }
+  }
+
+  function chosenFile() {
+    const input = $("f-file");
+    return input.files && input.files[0] ? input.files[0] : null;
+  }
+
+  function formFields() {
+    const fields = {
+      entity: $("f-entity").value.trim(),
+      client_id: $("f-client").value.trim().toLowerCase(),
+      period_start: $("f-start").value,
+      period_end: $("f-end").value,
+      currency: $("f-currency").value.trim().toUpperCase(),
+      reviewer: $("f-reviewer").value.trim(),
+      number_format: $("f-format").value,
+      encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
+      detect_parent_accounts: $("f-parents").checked ? "true" : "false",
+    };
+    const sheet = $("f-sheet").value.trim();
+    if (sheet) fields.sheet = sheet;
+    return fields;
+  }
+
+  async function startUpload(ev) {
+    ev.preventDefault();
+    const file = chosenFile();
+    if (!file) { toast("Choose the trial balance file first."); return; }
+    const { url, init } = uploadRequest(file, formFields());
+    $("start-button").disabled = true;
+    showWorking({ done: 0, total: 0 });
+    let response;
+    try {
+      response = await fetch(url, init);
+    } catch (err) {
+      $("start-button").disabled = false;
+      showScreen("start");
+      throw serverGone();
+    }
+    $("start-button").disabled = false;
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      showFailed({
+        message: (data && data.message) || "The file could not be used.",
+        problems: (data && data.problems) || [],
+      });
+      return;
+    }
+    await refreshStatus();
+  }
+
+  $("start-form").addEventListener("submit", guarded(startUpload));
+  $("f-file").addEventListener("change", () => {
+    const file = chosenFile();
+    $("drop-name").textContent = file ? file.name : NO_FILE_YET;
+  });
+  const drop = $("drop");
+  for (const type of ["dragenter", "dragover"]) {
+    drop.addEventListener(type, (ev) => { ev.preventDefault(); drop.classList.add("over"); });
+  }
+  for (const type of ["dragleave", "drop"]) {
+    drop.addEventListener(type, (ev) => { ev.preventDefault(); drop.classList.remove("over"); });
+  }
+  drop.addEventListener("drop", (ev) => {
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
+      $("f-file").files = ev.dataTransfer.files;
+      $("drop-name").textContent = ev.dataTransfer.files[0].name;
+    }
+  });
+
   // ---------- start ----------
-  guarded(loadQueue)();
+  guarded(refreshStatus)();
 })();

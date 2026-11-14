@@ -2,6 +2,8 @@
 
 * ``queue``: view models (pure Python, no web framework): one row per TB account,
   amounts as strings, status counts, sort order, the line picker's options.
+* ``state``: the ``Workspace`` of one run (empty, working, ready, failed), the upload form
+  and the upload reader (increment 6).
 * ``events``: the in-memory audit log of what the reviewer did.
 * ``app``: the FastAPI application: JSON routes guarded by a per-run token and an
   origin check, plus the static page.

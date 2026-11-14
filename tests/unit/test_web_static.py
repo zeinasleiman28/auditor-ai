@@ -64,8 +64,8 @@ def run_node(tmp_path: Path, script: str) -> Any:
     path = tmp_path / "probe.js"
     path.write_text('"use strict";\n' + script, encoding="utf-8")
     completed = subprocess.run(  # noqa: S603 (fixed executable, a file this test wrote)
-        [node, str(path)], check=False, capture_output=True, text=True, timeout=30
-    )
+        [node, str(path)], check=False, capture_output=True, encoding="utf-8", timeout=30
+    )  # node prints UTF-8; the console code page must not re-read it
     assert completed.returncode == 0, completed.stderr
     return json.loads(completed.stdout)
 
@@ -128,7 +128,169 @@ def test_the_three_files_ship_in_the_wheel(tmp_path: Path) -> None:
         assert f"auditor_ai/web/static/{name}" in names
 
 
-def test_the_empty_state_shows_the_engagement_reason() -> None:
+def test_the_empty_state_shows_the_plain_message_never_the_raw_reason() -> None:
     render = js_function("render")
     assert "empty-state" in render
-    assert "S.engagement.empty_reason" in render
+    assert "S.engagement.empty_message" in render
+    assert "empty_reason" not in read(
+        "app.js"
+    )  # the raw reason names an option; the page never shows it
+
+
+# --- The start screen (increment 6) -----------------------------------------------------------
+
+
+def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker() -> None:
+    html = read("index.html")
+    start = html[html.index('id="start"') : html.index('id="working"')]
+    for field in (
+        "f-file",
+        "f-entity",
+        "f-client",
+        "f-start",
+        "f-end",
+        "f-currency",
+        "f-reviewer",
+        "f-format",
+        "f-cp1256",
+        "f-sheet",
+        "f-parents",
+    ):
+        assert f'id="{field}"' in start, field
+    assert re.search(r'<input[^>]*id="f-file"[^>]*accept="\.csv,\.xlsx"', start)
+    assert start.count("btn-accent") == 1  # one primary button on the screen
+    assert 'id="start-button"' in start
+    assert "<details" in start  # the rarely needed options are folded away
+    options = re.findall(r'<option value="([^"]*)"', start)
+    assert options == ["1,234.50", "1 234,50", "1.234,50"]  # the ingest number formats
+
+
+def test_the_blocker_names_no_command_or_url() -> None:
+    html = read("index.html")
+    blocker = html[html.index('id="blocker"') :]
+    for word in ("auditor-ai", "serve", "token", "URL", "http"):
+        assert word not in blocker, word
+    assert "desktop" in blocker
+
+
+def test_upload_request_sends_the_raw_file_and_the_fields_as_query_parameters(
+    tmp_path: Path,
+) -> None:
+    script = f"""
+const token = ["t", "ok"].join("");  // a test value (the page reads it from the fragment)
+{js_function("uploadRequest")}
+const file = {{ name: "a b/c.csv", size: 3 }};
+const r = uploadRequest(file, {{ entity: "Sample & Co", client_id: "acme", reviewer: "Z" }});
+console.log(JSON.stringify({{
+  url: r.url, body: r.init.body === file, method: r.init.method,
+  type: r.init.headers["Content-Type"], header: r.init.headers["X-Review-Token"],
+}}));
+"""
+    result = run_node(tmp_path, script)
+    assert result["body"] is True
+    assert result["method"] == "POST"
+    assert result["type"] == "application/octet-stream"
+    assert result["header"] == "tok"  # the page sends the fragment token as X-Review-Token
+    assert result["url"].startswith("/api/upload?")
+    query = dict(p.split("=", 1) for p in result["url"].split("?", 1)[1].split("&"))
+    assert query["file_name"] == "a%20b%2Fc.csv"
+    assert query["entity"] == "Sample%20%26%20Co"
+    assert query["client_id"] == "acme"
+
+
+def test_working_text_counts_accounts_in_words(tmp_path: Path) -> None:
+    script = f"""
+{js_function("workingText")}
+console.log(JSON.stringify([
+  workingText({{ done: 0, total: 0 }}),
+  workingText({{ done: 12, total: 19 }}),
+  workingText({{ done: 19, total: 19 }}),
+]));
+"""
+    assert run_node(tmp_path, script) == [
+        "Reading the file…",
+        "Classifying accounts, 12 of 19",
+        "Classifying accounts, 19 of 19",
+    ]
+
+
+def test_failed_card_lists_each_problem_and_offers_another_file(tmp_path: Path) -> None:
+    script = f"""
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+{js_function("failedHtml")}
+console.log(JSON.stringify([
+  failedHtml({{
+    message: "The file could not be read.", problems: ["row 2: debit: not an amount", "row 9: <b>"],
+  }}),
+  failedHtml({{ message: "Something went wrong.", problems: [] }}),
+]));
+"""
+    with_rows, without = run_node(tmp_path, script)
+    assert "The file could not be read." in with_rows
+    assert with_rows.count("<li>") == 2
+    assert "row 2: debit: not an amount" in with_rows
+    assert "&lt;b&gt;" in with_rows  # escaped, never injected
+    assert 'id="try-again"' in with_rows
+    assert "Try another file" in with_rows
+    assert "<li>" not in without
+    assert 'id="try-again"' in without
+
+
+# --- The queue grouped by statement line (increment 6, UI rule 4) ---------------------------
+
+
+def test_group_rows_pins_first_then_one_group_per_line_in_taxonomy_order(tmp_path: Path) -> None:
+    script = f"""
+{js_function("groupRows")}
+const rows = [
+  {{ code: "641", line_id: "pl.admin", line_title: "Admin", line_order: 9, pinned: false }},
+  {{ code: "701", line_id: "sofp.cash", line_title: "Cash", line_order: 2, pinned: true }},
+  {{ code: "512", line_id: "sofp.cash", line_title: "Cash", line_order: 2, pinned: false }},
+  {{ code: "622", line_id: "pl.admin", line_title: "Admin", line_order: 9, pinned: false }},
+  {{ code: "531", line_id: null, line_title: null, line_order: null, pinned: true }},
+];
+const g = groupRows(rows);
+console.log(JSON.stringify({{
+  pinned: g.pinned.map((r) => r.code),
+  groups: g.groups.map((x) => [x.line_id, x.rows.map((r) => r.code)]),
+}}));
+"""
+    assert run_node(tmp_path, script) == {
+        "pinned": ["701", "531"],
+        "groups": [["sofp.cash", ["512"]], ["pl.admin", ["622", "641"]]],
+    }
+
+
+def test_the_grid_has_an_approve_group_button_per_group_and_a_pinned_section() -> None:
+    grouped = js_function("groupedHtml")
+    assert "Check these one by one" in grouped
+    assert 'data-group="${esc(g.line_id)}"' in grouped
+    assert "Approve group (${n})" in grouped
+    assert 'S.signed ? "" :' in grouped  # no approve button once signed off
+
+
+# --- The connection banner (increment 6, UI rule 3) ------------------------------------------
+
+
+def test_the_connection_banner_stays_and_names_no_command() -> None:
+    """A lost connection shows a banner that stays until Retry, not an eight-second toast, and
+    a 401 after a restart says to open the review again from the desktop shortcut."""
+    js = read("app.js")
+    gone = js_function("serverGone")
+    assert "showOffline(CONNECTION_LOST, true)" in gone  # with a Retry button
+    api = js_function("api")
+    assert "response.status === 401" in api
+    assert "showOffline(RESTARTED, false)" in api  # no retry: the key has changed
+    for name in ("CONNECTION_LOST", "RESTARTED"):
+        match = re.search(rf'const {name} = ("[^;]*);', js, re.S)
+        assert match is not None, name
+        text = match.group(1)
+        assert "auditor-ai" not in text
+        assert "serve" not in text
+        assert "Retry" in text or "desktop shortcut" in text
+    assert "decisions not yet signed off are lost" in js  # honest: nothing is saved before sign-off
+    html = read("index.html")
+    assert 'id="offline"' in html
+    assert 'id="offline-retry"' in html
+    assert "setTimeout" not in js_function("showOffline")  # it stays

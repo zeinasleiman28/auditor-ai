@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from auditor_ai.cli import build_parser
+from auditor_ai.cli import _check_serve_args, build_parser
 from auditor_ai.config import Settings
 from auditor_ai.evals.runner import build_parser as build_eval_parser
 
@@ -100,3 +100,61 @@ def test_the_demo_agent_run_sets_the_batch_size_and_timeout_the_eval_rows_used()
         settings = Settings(_env_file=None, **env_assignments(before))
         assert settings.llm_batch_size <= 10, "one request would carry more than 10 accounts"
         assert settings.local_llm_timeout_seconds >= 900, "a slow batch would time out"
+
+
+# --- The desktop launcher (increment 6) ---------------------------------------------------------
+
+LAUNCHER = ROOT / "scripts" / "Start Auditor AI.cmd"
+
+
+def test_the_launcher_starts_serve_without_a_file_on_the_local_backend() -> None:
+    """The firm double-clicks the launcher and never types a command, so the command inside it
+    is checked against the real argparse: `serve` with no file (the start screen), `--agent`,
+    no per-file option, and every `set AUDITOR_AI_*` line a real setting with the local
+    backend selected."""
+    text = LAUNCHER.read_text(encoding="utf-8")
+    commands = [
+        line.strip().removeprefix("uv run ")
+        for line in text.splitlines()
+        if line.strip().startswith("uv run auditor-ai")
+    ]
+    assert len(commands) == 1, "the launcher runs exactly one auditor-ai command"
+    parser = build_parser()
+    args = parser.parse_args(shlex.split(commands[0], posix=False)[1:])
+    assert args.command == "serve"
+    assert args.file is None  # the start screen: the file is uploaded in the browser
+    assert args.agent is True
+    _check_serve_args(parser, args)  # raises SystemExit if a per-file option slipped in
+    assignments = dict(re.findall(r"^set AUDITOR_AI_(\w+)=(\S*)\s*$", text, re.M))
+    assert assignments, "the launcher selects the backend"
+    for name in assignments:
+        assert name.lower() in Settings.model_fields, f"unknown setting {name}"
+    settings = Settings(_env_file=None, **{k.lower(): v for k, v in assignments.items()})
+    assert settings.llm_backend == "local"
+    assert "goto" not in text.lower()  # labels need CRLF; the script must not depend on them
+
+
+def test_the_launcher_checks_for_uv_and_dot_env_and_names_the_deployment_step() -> None:
+    """Q8 at STOP 2: before starting, the launcher checks that `uv` is on the PATH and that
+    `.env` is in the project folder; a missing one prints what is missing and which step of
+    docs/firm-deployment.md fixes it, and waits for a key before the window closes."""
+    text = LAUNCHER.read_text(encoding="utf-8")
+    deployment = (ROOT / "docs/firm-deployment.md").read_text(encoding="utf-8")
+    checks = {
+        "where uv >nul 2>nul": 1,  # step 1 installs uv
+        'if not exist ".env"': 5,  # step 5 creates .env
+    }
+    for check, step in checks.items():
+        assert check in text, check
+        after = text[text.index(check) :]
+        block = after[: after.index("exit /b 1")]
+        assert f"step {step} of docs\\firm-deployment.md" in block, (check, block)
+        assert "pause" in block  # the window stays open until a key is pressed
+        assert re.search(rf"^{step}\. \*\*", deployment, re.M), f"deployment step {step} exists"
+    assert text.index("where uv") < text.index("uv run auditor-ai")
+    assert text.index('if not exist ".env"') < text.index("uv run auditor-ai")
+
+
+def test_the_launcher_reaches_windows_with_crlf_line_endings() -> None:
+    attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert re.search(r"^\*\.cmd\s+text\s+eol=crlf\s*$", attributes, re.M)

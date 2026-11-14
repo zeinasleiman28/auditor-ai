@@ -138,6 +138,10 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/sign-off", {"reviewer": "Zeina", "confirm": True}),
     ("GET", "/api/events", None),
     ("GET", "/api/metrics", None),
+    ("GET", "/api/status", None),
+    ("POST", "/api/upload", None),
+    ("POST", "/api/lines/pl.revenue/approve", {"codes": []}),
+    ("GET", "/api/workbook", None),
 ]
 
 
@@ -155,7 +159,9 @@ def test_the_route_list_covers_every_api_route(state: AppState) -> None:
         for method in getattr(route, "methods", ())
         if getattr(route, "path", "").startswith("/api")
     }
-    listed = {(m, p.replace("/411", "/{code}")) for m, p, _ in ROUTES}
+    listed = {
+        (m, p.replace("/411", "/{code}").replace("/pl.revenue", "/{line_id}")) for m, p, _ in ROUTES
+    }
     assert served == listed
 
 
@@ -172,7 +178,8 @@ def test_every_api_route_needs_the_token(
     right = bare.request(method, path, json=body, headers={TOKEN_HEADER: state.token})
     assert right.status_code not in (401, 403), right.text
     if method == "GET":
-        assert right.status_code == 200
+        served = 409 if path == "/api/workbook" else 200  # nothing signed to download yet
+        assert right.status_code == served
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[r[1] for r in ROUTES])
@@ -613,7 +620,8 @@ def test_no_amount_in_any_json_response_is_a_number(client: TestClient) -> None:
             elif isinstance(value, float):
                 assert leaf == "confidence", path
             elif isinstance(value, int) and not isinstance(value, bool):
-                assert leaf in ("hard_flags", "notes_count", "applied") or ".counts." in path, path
+                counts = ("hard_flags", "notes_count", "applied", "line_order")  # never an amount
+                assert leaf in counts or ".counts." in path, path
     assert seen_amounts > 0
 
 
@@ -747,3 +755,146 @@ def test_the_demo_reject_step_fails_the_gate_the_script_names(
     release = client.get("/api/release").json()
     assert all(g["passed"] for g in release["gates"])
     assert release["ready"] is True
+
+
+# --- Plain words in the API (increment 6) --------------------------------------------------------
+
+
+def test_every_refusal_carries_a_plain_message_beside_its_detail(client: TestClient) -> None:
+    attempts = [
+        ("POST", "/api/accounts/999/decision", {"action": "approve"}, 404),
+        ("GET", "/api/accounts/999", None, 404),
+        ("POST", "/api/accounts/531/decision", {"action": "approve"}, 400),
+        ("POST", "/api/accounts/701/decision", {"action": "correct", "line_id": "pl.revenue"}, 422),
+        (
+            "POST",
+            "/api/accounts/701/decision",
+            {"action": "correct", "line_id": "sofp.assets", "note": "n"},
+            400,
+        ),
+        ("POST", "/api/decisions/bulk", {"codes": ["531"], "action": "approve"}, 400),
+        ("POST", "/api/release/acknowledge", {"line_id": "sofp.nope"}, 400),
+        ("POST", "/api/sign-off", {"reviewer": "Zeina", "confirm": False}, 422),
+        ("POST", "/api/sign-off", {"reviewer": "Someone", "confirm": True}, 403),
+        ("POST", "/api/sign-off", {"reviewer": "Zeina", "confirm": True}, 409),
+    ]
+    for method, path, body, status in attempts:
+        reply = client.request(method, path, json=body)
+        assert reply.status_code == status, (path, reply.text)
+        data = reply.json()
+        assert data["detail"], path
+        assert data["message"].endswith("."), (path, data["message"])
+        assert data["message"] != data["detail"]
+    foreign = client.get("/api/queue", headers={"Origin": EVIL})  # the demo quotes this body
+    assert foreign.json() == {"detail": "forbidden origin"}
+
+
+def test_rows_events_gates_and_moves_carry_the_plain_fields(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    prior_mappings = make_session(sample_tb, sample_truth, ifrs).decisions
+    last_year = build_statements(
+        sample_tb,
+        [
+            MappingDecision.model_validate({**d.model_dump(), "status": "approved"})
+            for d in prior_mappings
+            if d.account.code != "531"
+        ],
+        ifrs,
+    )
+    state = make_state(
+        make_session(sample_tb, sample_truth, ifrs, PriorYear(last_year)), ifrs, tmp_path
+    )
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    rows = {r["code"]: r for r in client.get("/api/queue").json()["rows"]}
+    assert rows["758"]["certainty"] == "Sure"
+    assert rows["758"]["reasons"] == []
+    assert rows["411"]["certainty"] == "Fairly sure"
+    assert rows["411"]["suggested_by"] == "Suggested by AI"
+    assert rows["411"]["reasons"] == ["New account", "AI fairly sure", "Large balance"]
+    assert rows["531"]["suggested_by"] == "No suggestion yet"
+    engagement = client.get("/api/engagement").json()
+    assert engagement["empty_message"] is None
+    done = client.post(
+        "/api/accounts/701/decision",
+        json={"action": "correct", "line_id": "pl.revenue", "note": "sales, not cash"},
+    )
+    assert done.status_code == 200, done.text
+    event = client.get("/api/events").json()[-1]
+    assert event["label"] == "Changed"
+    assert (event["old_line_title"], event["new_line_title"]) == (
+        "Cash and cash equivalents",
+        "Revenue",
+    )
+    approve_everything(client)
+    release = client.get("/api/release").json()
+    titles = {g["gate"]: g["title"] for g in release["gates"]}
+    assert titles["mappings_final"] == "Every account is decided"
+    assert titles["yoy_changes"] == "Large changes since last year are acknowledged"
+    for gate in release["gates"]:
+        assert isinstance(gate["plain"], list)
+        for text in gate["plain"]:
+            assert "sofp." not in text
+            assert "pl." not in text
+    moves = release["moves"]
+    assert moves, "the corrected account 701 moves revenue since last year"
+    for move in moves:
+        assert "\u2192" in move["text"]
+        assert move["text"].split(":")[0] == ifrs.lines_by_id()[move["line_id"]].title
+    options = client.get("/api/accounts/701/lines").json()
+    cash = next(o for o in options if o["line_id"] == "sofp.cash_and_cash_equivalents")
+    assert cash["reason"] == "Not allowed for a class 7 (revenue) account"
+    bare = make_state(
+        ReviewSession(sample_tb, [], ifrs, reviewer="Zeina", client_id="s"), ifrs, tmp_path
+    )
+    empty = (
+        TestClient(create_app(bare), headers={TOKEN_HEADER: bare.token})
+        .get("/api/engagement")
+        .json()
+    )
+    assert empty["empty_message"] == (
+        "No suggestions were made for this file. Choose a statement line for each account "
+        "under No suggestion yet."
+    )
+
+
+# --- The signed workbook as a download (increment 6, A1) -------------------------------------
+
+
+def test_the_workbook_is_built_from_the_signed_statements_and_never_written_to_disk(
+    sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    import io  # noqa: PLC0415
+
+    from openpyxl import load_workbook  # noqa: PLC0415
+
+    state = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path)
+    client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    early = client.get("/api/workbook")
+    assert early.status_code == 409
+    assert early.json()["detail"] == "not signed off"
+    assert "Sign off first" in early.json()["message"]
+    approve_everything(client)
+    signed = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert signed.status_code == 200
+    reply = client.get("/api/workbook")
+    assert reply.status_code == 200, reply.text
+    assert reply.headers["Content-Type"].startswith(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    assert reply.headers["Content-Disposition"] == (
+        'attachment; filename="statements-sample_sal-2025-12-31.xlsx"'
+    )
+    assert reply.headers["Cache-Control"] == "no-store"
+    assert reply.content.startswith(b"PK")
+    book = load_workbook(io.BytesIO(reply.content))
+    cover = {row[0].value: row[1].value for row in book["Cover"].iter_rows()}
+    assert cover["Entity"] == "Sample Trading SAL"
+    assert str(cover["Status"]).startswith("Signed off by Zeina")
+    assert "Mappings" in book.sheetnames
+    assert list(tmp_path.rglob("*.xlsx")) == []  # nothing written anywhere
+    again = load_workbook(io.BytesIO(client.get("/api/workbook").content))  # the same statements
+    assert again.sheetnames == book.sheetnames
+    assert [r[2].value for r in again["Mappings"].iter_rows()] == [
+        r[2].value for r in book["Mappings"].iter_rows()
+    ]

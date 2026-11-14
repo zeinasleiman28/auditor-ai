@@ -84,6 +84,32 @@ names in angle brackets are yours to replace; the dates shown are the 2025 finan
    Expect the first line `Read 19 account rows for Sample Trading SAL, 2025-01-01 to
    2025-12-31.` and `  USD: debits 228500.00, credits 228500.00`.
 
+## Start without a terminal (the desktop shortcut)
+
+Once steps 1 to 6 are done, nobody needs PowerShell again. `scripts\Start Auditor AI.cmd`
+starts the review program with the model on this machine and opens the browser on the start
+screen, where the trial balance is chosen and uploaded.
+
+1. In the project folder, open `scripts`, right-click **Start Auditor AI.cmd**, choose
+   **Send to → Desktop (create shortcut)**. Rename the shortcut if you like.
+2. Double-click the shortcut. A black window opens and says `Keep this window open while you
+   work`; the browser opens on **Review a trial balance**. If `uv` (step 1) or `.env`
+   (step 5) is missing, the window says which one and which step fixes it, and waits for a
+   key before it closes.
+3. Drop the export on the page (or click *choose a file*), fill in the client's name and
+   code, the period, the currency and your name, and press **Start**. The page says
+   `Classifying accounts, N of M` while the model works (minutes, see step 5), then the
+   review opens.
+4. When you have signed off, press **Download the Excel file** to save the signed
+   statements where you keep the client's files, then close the browser tab and the black
+   window.
+
+The model address, the model tag and the run settings still come from `.env` (step 5); the
+shortcut only selects the local backend. One window reviews one trial balance: for the next
+file, close the window and double-click the shortcut again. The file you upload is read into
+memory and written only to a temporary file that is deleted at once; the saved mappings, the
+signed statements and the sign-off records go under `data\private\` exactly as in step 11.
+
 ## Each client, each period
 
 8. **Put the client's export** under `data\private\` (for example
@@ -104,7 +130,9 @@ names in angle brackets are yours to replace; the dates shown are the 2025 finan
    Add `--number-format "1 234,50"` for French numbers, `--sheet <name>` for a workbook with
    several sheets, and drop `--currency` when the file has a currency column.
 
-10. **Review in the browser**, under your own name:
+10. **Review in the browser**, under your own name. The desktop shortcut (section above) does
+    this with no command: it opens the start screen and you upload the file there. The
+    command below is the same review started from PowerShell with the file as an argument:
     ```powershell
     uv run auditor-ai serve data\private\<client-id>.xlsx --client <client-id> --reviewer "<Your full name>" --entity "<Client name>" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --agent --export data\private\<client-id>-signed.xlsx
     ```

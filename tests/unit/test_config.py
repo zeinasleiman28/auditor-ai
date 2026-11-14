@@ -146,3 +146,17 @@ def test_a_dotenv_selecting_the_local_backend_changes_nothing(
     assert get_settings().llm_backend == "none"
     assert get_settings().local_llm_model is None
     assert Settings().llm_backend == "none"
+
+
+def test_fairly_sure_threshold_defaults_and_must_stay_below_sure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page's three words (increment 6): "Sure" at the auto-pass threshold, "Fairly sure" at
+    this one, "Unsure" below. 0.70 is a placeholder until the firm confirms it."""
+    assert Settings(_env_file=None).fairly_sure_confidence == 0.70
+    monkeypatch.setenv("AUDITOR_AI_FAIRLY_SURE_CONFIDENCE", "0.6")
+    assert Settings(_env_file=None).fairly_sure_confidence == 0.6
+    with pytest.raises(ValidationError, match="fairly_sure"):
+        Settings(_env_file=None, fairly_sure_confidence=0.95)  # above the auto-pass 0.90
+    with pytest.raises(ValidationError, match="fairly_sure"):
+        Settings(_env_file=None, auto_pass_confidence=0.5)  # now below the fairly-sure 0.70

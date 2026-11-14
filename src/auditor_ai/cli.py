@@ -16,6 +16,11 @@ Four commands:
   followed by the review queue in the browser: it binds loopback only, prints a
   URL carrying a per-run token once, and serves one session until stopped. The
   sign-off happens in the browser through the same ``finalize_sign_off``.
+  Without ``FILE`` (increment 6) it serves the start screen instead: the accountant
+  uploads the trial balance and enters the per-file options there, and the same
+  pipeline runs off the request thread (``CliPipeline``). The per-file options are
+  then refused on the command line; ``--agent``, ``--mappings``, ``--export`` and
+  ``--metrics-out`` still apply to whatever is uploaded.
 * ``auditor-ai review FILE --client ID --reviewer NAME ...`` is the same
   pipeline followed by the review screen: every mapping that needs a human is
   decided one by one, large year-over-year moves are acknowledged, and the
@@ -72,6 +77,7 @@ from auditor_ai.ingest import (
 from auditor_ai.mapping import (
     AgentProposer,
     ChartRules,
+    LLMClient,
     LLMError,
     MappingStore,
     PriorYearProposer,
@@ -88,6 +94,7 @@ from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, lo
 from auditor_ai.web import server
 from auditor_ai.web.app import AppState, create_app
 from auditor_ai.web.events import EventLog
+from auditor_ai.web.state import Progress, UploadForm, Workspace
 
 EXIT_READY = 0
 EXIT_BLOCKED = 1
@@ -112,14 +119,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    def file_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("file", type=Path, help="CSV, XLSX or XLSM trial balance export")
-        sub.add_argument("--entity", required=True, help="entity name as it should appear")
+    def file_options(sub: argparse.ArgumentParser, *, required: bool = True) -> None:
+        if required:
+            sub.add_argument("file", type=Path, help="CSV, XLSX or XLSM trial balance export")
+        else:
+            sub.add_argument(
+                "file",
+                type=Path,
+                nargs="?",
+                help="CSV, XLSX or XLSM trial balance export; without it, the browser "
+                "opens on the start screen and the file is uploaded there",
+            )
+        sub.add_argument("--entity", required=required, help="entity name as it should appear")
         sub.add_argument(
-            "--period-start", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD"
+            "--period-start", required=required, type=date.fromisoformat, metavar="YYYY-MM-DD"
         )
         sub.add_argument(
-            "--period-end", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD"
+            "--period-end", required=required, type=date.fromisoformat, metavar="YYYY-MM-DD"
         )
         sub.add_argument("--currency", help="currency of every row (unless the file has a column)")
         sub.add_argument("--number-format", choices=sorted(NUMBER_FORMATS), default=ENGLISH.name)
@@ -134,9 +150,9 @@ def build_parser() -> argparse.ArgumentParser:
     ingest = commands.add_parser("ingest", help="read the file and report what was read")
     file_options(ingest)
 
-    def pipeline_options(sub: argparse.ArgumentParser) -> None:
+    def pipeline_options(sub: argparse.ArgumentParser, *, required: bool = True) -> None:
         sub.add_argument(
-            "--client", required=True, help="client id: lowercase letters, digits, _ and -"
+            "--client", required=required, help="client id: lowercase letters, digits, _ and -"
         )
         sub.add_argument(
             "--mappings", type=Path, help="YAML of quoted code: line id pairs, approved by you"
@@ -162,13 +178,49 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--reviewer", required=True, help="your name, recorded on every decision")
 
     serve = commands.add_parser("serve", help="the pipeline, then the review queue in your browser")
-    file_options(serve)
-    pipeline_options(serve)
-    serve.add_argument("--reviewer", required=True, help="your name, recorded on every decision")
+    file_options(serve, required=False)
+    pipeline_options(serve, required=False)
+    serve.add_argument("--reviewer", help="your name, recorded on every decision")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--host", default="127.0.0.1", help="loopback only (127.0.0.1 or localhost)")
     serve.add_argument("--no-browser", action="store_true", help="print the URL, do not open it")
     return parser
+
+
+PER_FILE_OPTIONS: tuple[tuple[str, str, object], ...] = (
+    ("--entity", "entity", None),
+    ("--period-start", "period_start", None),
+    ("--period-end", "period_end", None),
+    ("--currency", "currency", None),
+    ("--number-format", "number_format", ENGLISH.name),
+    ("--encoding", "encoding", "utf-8"),
+    ("--sheet", "sheet", None),
+    ("--no-parent-detection", "no_parent_detection", False),
+    ("--client", "client", None),
+    ("--reviewer", "reviewer", None),
+)
+"""``serve``'s options that describe one file (flag, attribute, default): required with a
+file argument, refused without one, when the start screen supplies them."""
+REQUIRED_WITH_FILE = ("--entity", "--period-start", "--period-end", "--client", "--reviewer")
+
+
+def _check_serve_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """``serve FILE`` needs the per-file options; ``serve`` alone must not be given any."""
+    if args.file is None:
+        given = [flag for flag, attr, default in PER_FILE_OPTIONS if getattr(args, attr) != default]
+        if given:
+            parser.error(
+                f"{', '.join(given)}: these options describe a file; without a file argument "
+                "the accountant enters them on the start screen"
+            )
+        return
+    missing = [
+        flag
+        for flag, attr, _ in PER_FILE_OPTIONS
+        if flag in REQUIRED_WITH_FILE and getattr(args, attr) is None
+    ]
+    if missing:
+        parser.error(f"the following arguments are required with a file: {', '.join(missing)}")
 
 
 def _options(args: argparse.Namespace) -> IngestOptions:
@@ -283,16 +335,26 @@ def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[
     ]
 
 
-def _agent_decisions(
-    tb: TrialBalance, codes: Sequence[str], ctx: RunContext, out: TextIO
-) -> tuple[list[MappingDecision], dict[str, str], RunMetrics]:
-    """The agent's proposals, its reason for each account it abstained on, and the run's metrics."""
+def _llm_client() -> LLMClient:
     try:
-        client = make_llm_client()
+        return make_llm_client()
     except LLMError as exc:
         raise UsageError(f"the agent cannot run: {exc}") from exc
+
+
+def _agent_decisions(
+    tb: TrialBalance,
+    codes: Sequence[str],
+    ctx: RunContext,
+    out: TextIO,
+    on_batch: Callable[[int, int], None] | None = None,
+) -> tuple[list[MappingDecision], dict[str, str], RunMetrics]:
+    """The agent's proposals, its reason for each account it abstained on, and the run's metrics."""
+    client = _llm_client()
     started = datetime.now(UTC)
-    result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(tb, codes)
+    result = AgentProposer.create(client, ctx.taxonomy, ctx.rules).propose_accounts(
+        tb, codes, on_batch
+    )
     metrics = RunMetrics(result.trace_id, started, result.metrics)
     estimated = result.usage.estimated_requests
     charged = f" ({estimated} request(s) charged at the worst case)" if estimated else ""
@@ -325,13 +387,21 @@ class Proposed:
     """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
 
 
-def _propose(
-    args: argparse.Namespace, tb: TrialBalance, approver: str | None, ctx: RunContext, out: TextIO
+def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callback)
+    args: argparse.Namespace,
+    tb: TrialBalance,
+    approver: str | None,
+    ctx: RunContext,
+    out: TextIO,
+    *,
+    progress: Progress | None = None,
 ) -> Proposed:
     """Saved mappings, then the hand-written file, then the agent; triaged.
 
     Also returns the agent's reason for each account it abstained on, so the review
     screen can show it. An abstained account has no decision and stays unmapped.
+    ``progress(done, total)``, when given, is told how many of the file's accounts are
+    resolved before the agent starts, after each of its batches, and at the end.
     """
     decisions: list[MappingDecision] = []
     saved = ctx.store.load_latest(args.client)
@@ -355,9 +425,16 @@ def _propose(
     remaining = unproposed_codes(tb, decisions)
     abstained: dict[str, str] = {}
     metrics: RunMetrics | None = None
+    total = len({r.account_code for r in tb.rows})
+    resolved = total - len(remaining)
+    if progress is not None:
+        progress(resolved, total)
     if args.agent and remaining:
-        proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
+        on_batch = None if progress is None else (lambda done, _n: progress(resolved + done, total))
+        proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out, on_batch)
         decisions += proposed
+    if progress is not None:
+        progress(total, total)
     return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
 
 
@@ -521,19 +598,8 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         )
     tb = result.trial_balance
     summary = io.StringIO()
-    proposed = _propose(args, tb, args.reviewer, ctx, summary)
-    prior = _prior_year(args, tb, ctx, summary)
+    session, proposed = _session_for(args, tb, ctx, summary)
     out.write(summary.getvalue())
-    session = ReviewSession(
-        tb=tb,
-        decisions=proposed.decisions,
-        taxonomy=ctx.taxonomy,
-        reviewer=args.reviewer,
-        client_id=args.client,
-        prior=prior,
-        abstained=proposed.abstained,
-        rules=ctx.rules,
-    )
     try:
         return _serve_rest(
             args,
@@ -549,6 +615,58 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         _report_metrics(args, proposed.metrics, err)
 
 
+def _session_for(
+    args: argparse.Namespace,
+    tb: TrialBalance,
+    ctx: RunContext,
+    summary: TextIO,
+    progress: Progress | None = None,
+) -> tuple[ReviewSession, Proposed]:
+    """The pipeline up to the session, for ``serve FILE`` and for an upload alike."""
+    proposed = _propose(args, tb, args.reviewer, ctx, summary, progress=progress)
+    prior = _prior_year(args, tb, ctx, summary)
+    session = ReviewSession(
+        tb=tb,
+        decisions=proposed.decisions,
+        taxonomy=ctx.taxonomy,
+        reviewer=args.reviewer,
+        client_id=args.client,
+        prior=prior,
+        abstained=proposed.abstained,
+        rules=ctx.rules,
+    )
+    return session, proposed
+
+
+def _app_state(  # noqa: PLR0913 (every input of the served review, named)
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    *,
+    session: ReviewSession,
+    summary: str,
+    proposed: Proposed,
+    token: str,
+    file_name: str,
+) -> AppState:
+    return AppState(
+        session=session,
+        rules=ctx.rules,
+        taxonomy=ctx.taxonomy,
+        store=ctx.store,
+        releases=ctx.releases,
+        events=EventLog(),
+        token=token,
+        file_name=file_name,
+        notes=tuple(result.notes),
+        export_path=args.export,
+        propose_summary=summary.strip(),
+        metrics=proposed.metrics,
+        agent_ran=proposed.metrics is not None,
+        saved_found=proposed.saved_found,
+    )
+
+
 def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its summary)
     args: argparse.Namespace,
     result: IngestResult,
@@ -560,33 +678,106 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
     summary: str,
     proposed: Proposed,
 ) -> int:
-    state = AppState(
+    state = _app_state(
+        args,
+        result,
+        ctx,
         session=session,
-        rules=ctx.rules,
-        taxonomy=ctx.taxonomy,
-        store=ctx.store,
-        releases=ctx.releases,
-        events=EventLog(),
+        summary=summary,
+        proposed=proposed,
         token=secrets.token_urlsafe(32),
         file_name=args.file.name,
-        notes=tuple(result.notes),
-        export_path=args.export,
-        propose_summary=summary.strip(),
-        metrics=proposed.metrics,
-        agent_ran=proposed.metrics is not None,
-        saved_found=proposed.saved_found,
     )
+    config = _start_server(args, state.token, out)
+    server.run(create_app(state), config, runner=runner)
+    return EXIT_READY if state.signed is not None else EXIT_BLOCKED
+
+
+def _start_server(args: argparse.Namespace, token: str, out: TextIO) -> server.ServeConfig:
+    """Refuse a busy port, print the URL once (the only place the token is shown), open the
+    browser when asked. The caller then runs the server."""
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     _check_port_is_free(args.host, args.port)
-    url = server.start_url(config, state.token)
+    url = server.start_url(config, token)
     print(f"Review queue: {url}", file=out, flush=True)
     print(
         "One process, one trial balance, one reviewer. Stop it with Ctrl+C.", file=out, flush=True
     )
     if config.open_browser:
         webbrowser.open(url)
-    server.run(create_app(state), config, runner=runner)
-    return EXIT_READY if state.signed is not None else EXIT_BLOCKED
+    return config
+
+
+@dataclass(frozen=True)
+class CliPipeline:
+    """The ``serve`` pipeline, run for an uploaded file with the start screen's options.
+
+    ``args`` are the server's own flags (``--agent``, ``--mappings``, ``--export``,
+    ``--metrics-out``); the per-file options come from the form. ``review`` runs the same
+    functions as ``serve FILE``, so the decisions are the same for the same inputs.
+    """
+
+    args: argparse.Namespace
+    ctx: RunContext
+
+    def read(self, form: UploadForm, path: Path) -> IngestResult:
+        return load_trial_balance(
+            path,
+            entity=form.entity,
+            period_start=form.period_start,
+            period_end=form.period_end,
+            options=IngestOptions(
+                currency=form.currency,
+                number_format=NUMBER_FORMATS[form.number_format],
+                encoding=form.encoding,
+                sheet=form.sheet,
+                detect_parent_accounts=form.detect_parent_accounts,
+            ),
+        )
+
+    def review(
+        self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
+    ) -> AppState:
+        args = argparse.Namespace(**vars(self.args))
+        args.client, args.reviewer = form.client_id, form.reviewer
+        summary = io.StringIO()
+        session, proposed = _session_for(args, result.trial_balance, self.ctx, summary, progress)
+        return _app_state(
+            args,
+            result,
+            self.ctx,
+            session=session,
+            summary=summary.getvalue(),
+            proposed=proposed,
+            token=token,
+            file_name=form.file_name,
+        )
+
+
+def _serve_empty(
+    args: argparse.Namespace,
+    ctx: RunContext,
+    out: TextIO,
+    *,
+    err: TextIO,
+    runner: Callable[..., Any] | None,
+) -> int:
+    """``serve`` with no file: the start screen, then whatever the accountant uploads."""
+    if host_kind(f"http://{args.host}:{args.port}/") != "loopback":
+        raise UsageError(
+            f"--host {args.host!r} is not loopback; the review server binds 127.0.0.1 or "
+            "localhost only"
+        )
+    if args.agent:
+        _llm_client()  # a missing backend is refused before the URL, as with a file
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=CliPipeline(args, ctx))
+    config = _start_server(args, workspace.token, out)
+    try:
+        server.run(create_app(workspace), config, runner=runner)
+    finally:
+        state = workspace.state
+        _report_metrics(args, None if state is None else state.metrics, err)
+    return EXIT_READY if state is not None and state.signed is not None else EXIT_BLOCKED
 
 
 def _check_port_is_free(host: str, port: int) -> None:
@@ -627,6 +818,14 @@ def main(
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        _check_serve_args(parser, args)
+        if args.file is None:
+            try:
+                return _serve_empty(args, _context(), out, err=err, runner=runner)
+            except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
+                print(f"error: {exc}", file=err)
+                return EXIT_USAGE
     try:
         result = load_trial_balance(
             args.file,
@@ -642,14 +841,26 @@ def main(
     if args.command == "ingest":
         return EXIT_READY
     try:
-        if args.command == "review":
-            return _review(args, result, _context(), out, err=err, read=read)
-        if args.command == "serve":
-            return _serve(args, result, _context(), out, err=err, runner=runner)
-        return _run(args, result, _context(), out, err)
+        return _dispatch(args, result, out, err=err, read=read, runner=runner)
     except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
         print(f"error: {exc}", file=err)
         return EXIT_USAGE
+
+
+def _dispatch(  # noqa: PLR0913 (main's inputs, passed on)
+    args: argparse.Namespace,
+    result: IngestResult,
+    out: TextIO,
+    *,
+    err: TextIO,
+    read: Callable[[str], str],
+    runner: Callable[..., Any] | None,
+) -> int:
+    if args.command == "review":
+        return _review(args, result, _context(), out, err=err, read=read)
+    if args.command == "serve":
+        return _serve(args, result, _context(), out, err=err, runner=runner)
+    return _run(args, result, _context(), out, err)
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -1,0 +1,209 @@
+"""The whole path with no terminal step (increment 6, UI rule 8): the server starts with no
+file, the accountant uploads the synthetic sample on the start screen, waits for "Classifying
+accounts", approves a group through its button, decides the pinned accounts one by one, signs
+off and downloads the Excel file. The model is a fake local server answering with the
+fixture's truth lines (one account unsure, so one is pinned). Run with
+``uv run pytest -m browser tests/browser -q``."""
+
+import io
+import json
+import os
+import re
+import shutil
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor_ai import cli
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.mapping import local_client as local_client_module
+from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
+
+playwright_api = pytest.importorskip("playwright.sync_api")
+from conftest import FIXTURE, ServerThread, free_port, wait_until_up  # noqa: E402
+
+pytestmark = pytest.mark.browser
+
+TRUTH = load_truth(FIXTURE.with_name(f"tb_small_usd{TRUTH_SUFFIX}")).mappings
+UNSURE = "625"  # Travel and transport: the fake model is unsure about it, so it is pinned
+ENV = ("AUDITOR_AI_PRIVATE_DATA_DIR", "AUDITOR_AI_LLM_BACKEND", "AUDITOR_AI_LOCAL_LLM_MODEL")
+
+
+class FakeBody(io.BytesIO):
+    def __enter__(self) -> "FakeBody":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+
+class FakeLocalModel:
+    """The OpenAI wire shape, answering every account with its truth line."""
+
+    def open(self, http: object, timeout: float) -> FakeBody:
+        sent = json.loads(getattr(http, "data").decode("utf-8"))  # noqa: B009 (http is Any)
+        accounts = json.loads(sent["messages"][1]["content"])["accounts"]
+        mappings = [
+            {
+                "code": a["code"],
+                "abstain": False,
+                "line_id": TRUTH[a["code"]],
+                "confidence": 0.4 if a["code"] == UNSURE else 0.8,
+                "rationale": "the name says so",
+            }
+            for a in accounts
+        ]
+        answer = {"message": {"content": json.dumps({"mappings": mappings})}}
+        body = {
+            "model": "fake",
+            "choices": [answer | {"finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }
+        return FakeBody(json.dumps(body).encode("utf-8"))
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Overrides the suite-wide fixture of the same name, which deletes every ``AUDITOR_AI_*``
+    variable for the test's duration: here the server reads them while the test runs (the
+    upload's pipeline selects the backend then). The developer's ``.env`` stays unread."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(scope="module")
+def empty_server() -> Iterator[str]:
+    """``auditor-ai serve --agent`` with no file, the local backend on a fake model, a
+    temporary private folder. Yields the start URL with its key."""
+    folder = Path(tempfile.mkdtemp(prefix="auditor-ai-upload-"))
+    saved = {key: os.environ.get(key) for key in ENV}
+    os.environ["AUDITOR_AI_PRIVATE_DATA_DIR"] = str(folder)
+    os.environ["AUDITOR_AI_LLM_BACKEND"] = "local"
+    os.environ["AUDITOR_AI_LOCAL_LLM_MODEL"] = "fake"
+    get_settings.cache_clear()
+    real_opener = local_client_module._HTTP_ONLY  # the seam the unit tests use
+    local_client_module._HTTP_ONLY = FakeLocalModel()  # type: ignore[assignment]
+    port = free_port()
+    thread = ServerThread()
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["serve", "--agent", "--no-browser", "--port", str(port)]
+    thread.start(lambda: cli.main(argv, out=out, err=err, runner=thread.runner))
+    wait_until_up(port)
+    line = next(line for line in out.getvalue().splitlines() if line.startswith("Review queue: "))
+    yield line.removeprefix("Review queue: ")
+    thread.stop()
+    local_client_module._HTTP_ONLY = real_opener
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    get_settings.cache_clear()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def wait_toast(page: Any, text: str) -> None:
+    page.wait_for_function(
+        "t => { const el = document.getElementById('toast');"
+        " return !el.classList.contains('hidden') && el.textContent.includes(t); }",
+        arg=text,
+    )
+
+
+def upload_the_sample(page: Any, url: str) -> None:
+    page.goto(url)
+    page.wait_for_selector("#start:not(.hidden)")
+    assert "Choose the trial balance export" in page.inner_text("#start")
+    page.set_input_files("#f-file", str(FIXTURE))
+    page.fill("#f-entity", "Sample Trading SAL")
+    page.fill("#f-client", "browser-upload")
+    page.fill("#f-start", "2025-01-01")
+    page.fill("#f-end", "2025-12-31")
+    page.fill("#f-reviewer", "Zeina")
+    page.click("#start-button")
+    page.wait_for_selector("#working:not(.hidden)")
+    assert page.inner_text("#working h1") == "Preparing the review"
+    page.wait_for_selector("#tabs .tab.active")
+    page.wait_for_selector("#rows .row")
+    assert page.inner_text("#eng-entity") == "Sample Trading SAL"
+    assert page.inner_text("#eng-file") == "tb_small_usd.csv"
+
+
+def pinned_codes(page: Any) -> list[str]:
+    return list(
+        page.evaluate(
+            "() => { const out = []; let el = document.querySelector('#rows .ghdr.pinned-h');"
+            " el = el && el.nextElementSibling;"
+            " while (el && el.classList.contains('row')) { out.push(el.dataset.code);"
+            " el = el.nextElementSibling; } return out; }"
+        )
+    )
+
+
+def approve_every_group(page: Any) -> None:
+    while page.query_selector("#rows button[data-group]") is not None:
+        group = page.query_selector("#rows button[data-group]")
+        title = group.get_attribute("data-title")
+        group.click()
+        wait_toast(page, f"approved under {title}")
+        page.wait_for_selector(f'#rows button[data-title="{title}"]', state="detached")
+
+
+def decide_the_pinned_account(page: Any) -> None:
+    page.click(f'#rows .row[data-code="{UNSURE}"]')
+    page.wait_for_selector(f'#panel .p-title .code:text-is("{UNSURE}")')
+    panel = page.inner_text("#panel")
+    assert "Unsure" in panel
+    assert "AI unsure" in panel
+    page.keyboard.press("a")
+    wait_toast(page, f"{UNSURE} approved")
+    page.wait_for_selector("#rows .row", state="detached")
+    assert "Nothing left to check here." in page.inner_text("#rows")
+
+
+def sign_off_and_download(page: Any, tmp_path: Path) -> None:
+    page.click("#nav-release")
+    page.wait_for_selector("#so-button:not([disabled])")
+    chips = [
+        c.text_content().strip() for c in page.query_selector_all("#release-view .gates .chip")
+    ]
+    assert chips
+    assert set(chips) == {"OK"}
+    page.fill("#so-name", "Zeina")
+    page.check("#so-confirm")
+    page.click("#so-button")
+    page.wait_for_selector("#release-view .locked")
+    assert "Signed off" in page.inner_text("#release-view .locked")
+    with page.expect_download() as downloading:
+        page.click("#so-download")
+    download = downloading.value
+    assert download.suggested_filename == "statements-browser-upload-2025-12-31.xlsx"
+    saved = tmp_path / download.suggested_filename
+    download.save_as(str(saved))
+    assert saved.read_bytes().startswith(b"PK")
+    wait_toast(page, "Excel file downloaded")
+
+
+def test_upload_review_by_group_decide_the_pinned_sign_off_and_download(
+    page: Any, empty_server: str, tmp_path: Path
+) -> None:
+    page.set_default_timeout(30_000)
+    upload_the_sample(page, empty_server)
+    # The queue is grouped: a pinned section with the unsure account, then the groups.
+    assert page.inner_text("#rows .ghdr.pinned-h").startswith("Check these one by one")
+    assert pinned_codes(page) == [UNSURE]
+    text = page.inner_text("#rows")
+    assert "Approve group (" in text
+    assert re.search(r"\b0\.\d\d\b", text) is None  # no score on screen
+    approve_every_group(page)
+    decide_the_pinned_account(page)
+    sign_off_and_download(page, tmp_path)
+    # One trial balance per run: a fresh visit goes straight to the (signed) review.
+    page.goto(empty_server)
+    page.wait_for_selector("#tabs .tab.active")
+    assert page.is_hidden("#start")

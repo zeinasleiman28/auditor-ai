@@ -440,8 +440,10 @@ Numbered build increments on top of the nine steps, each with its own log under
 | 4 | **The local model is the production path**: backend selector, host guard, `LocalClient` (OpenAI and Ollama shapes), one factory, eval runner on the settings with `--smoke` and the prior-year row, Decimal cost. [ADR 0006](adr/0006-local-model-is-the-production-path.md), `docs/eval-results.md`, `docs/firm-deployment.md` | Done (2 Nov 2026); local eval rows pending a pulled model |
 | 5 | **Web review queue**: `auditor-ai serve`, a browser form over `ReviewSession` on loopback with a per-run token and an origin check, corrections with a note, the shared `finalize_sign_off`. [ADR 0007](adr/0007-web-review-ui-is-a-thin-layer.md), failure-matrix rows 31 to 37, threat model "Local web UI" | Done (5 Nov 2026) |
 | 5c | **Observability-lite**: per-batch latency, tokens, outcome and retries under a trace id; the summary line, `--metrics-out`, the allow-listed JSON log, eval p50/p95 and tool failures, `GET /api/metrics`. [ADR 0008](adr/0008-observability-without-a-platform.md), `docs/observability.md`, failure-matrix rows 39 and 40 | Done (6 Nov 2026) |
-| 5b | Raw-cell provenance (`TrialBalanceRow.source`) and a persisted review audit log | Next |
-| 6 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
+| 5b | **Save work as you go**: decisions and the audit log persisted during the review (today they live in memory until the sign-off, so a closed window loses them; the page says so), plus raw-cell provenance (`TrialBalanceRow.source`) | Next, first |
+| 6 | **Accountant-ready UI**: upload in the browser (`serve` with no file, the desktop launcher), plain words derived on the server, the forbidden-words test, review grouped by statement line with group approval as its own event, the explanation check, the Excel download. [ADR 0009](adr/0009-upload-in-the-browser-and-group-approval.md), failure-matrix rows 50 to 58, threat model "The upload endpoint", `docs/increments/increment-6-log.md` | Done (13 Nov 2026) |
+| 7 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
+| 8 | Several clients at once: more than one review per server, with isolation between them (ADR 0009 keeps one trial balance per run) | Planned |
 
 ## Follow-ups from the final audit (11 Nov 2026)
 
@@ -491,6 +493,7 @@ built:
   - whether chart classes 8 and 9 appear;
   - the materiality threshold for "always review" (5% of total debits);
   - the YoY flag threshold (25%);
+  - the "Fairly sure" threshold of the page (0.70, `AUDITOR_AI_FAIRLY_SURE_CONFIDENCE`; "Sure" is the auto-pass 0.90);
   - whether a human override of a rule violation needs a written reason;
   - whether a prior-year approval of a material or contra account still
     needs review every period (step 5);

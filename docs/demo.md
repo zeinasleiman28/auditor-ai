@@ -39,32 +39,34 @@ Say: 19 fabricated accounts (`data/synthetic/tb_small_usd.csv`, truth in its `.t
 every proposal from the local model, every one flagged "first sight" so a human sees it
 (`docs/failure-matrix.md` row 4; `evals/README.md`, "Review rate").
 
-1. The landing tab is **needs_review**; the tab counts add up to 19.
-2. ↓ moves the focus; the panel shows the amount with its currency code and the model's
-   rationale. Say: the model never saw that amount, only `{code, name, balance_side,
+1. The landing tab is **To check**; the tab counts add up to 19.
+2. ↓ moves the focus; the panel shows the amount with its currency code, the certainty as
+   a word (Sure, Fairly sure, Unsure: never the score) and the AI's explanation. Say: the model never saw that amount, only `{code, name, balance_side,
    currency}` (`src/auditor_ai/mapping/agent.py`, `tests/unit/test_agent.py::test_names_travel_only_inside_the_user_json_payload`).
-3. **A** on a correct proposal: it moves to approved, the count changes by one.
-4. **E** on account 701 (sales): the line picker greys a forbidden line with the reason
-   (`class 7 account cannot map to ...`). Pick `pl.revenue`, type a note, save: status
-   approved, source human, History shows old → new (when the model already proposed
-   `pl.revenue`, as in the rehearsal of 12 Nov, both are that line: point at the note and at
-   source human). Say: a correction without a note is
+3. **A** on a correct suggestion: it moves to **Approved**, the count changes by one.
+4. **E** (Change line) on account 701 (sales): the picker greys a forbidden line with the
+   reason (*Not allowed for a class 7 (revenue) account*; the raw rule `class 7 account cannot
+   map to ...` stays in the API). Pick **Revenue**, type a note, save: the account is
+   **Approved**, the panel says *Decided by Zeina* and shows the note, History shows *Changed
+   from Cash and cash equivalents to Revenue* (when the model already proposed `pl.revenue`,
+   as in the rehearsal of 12 Nov, both are that line: point at the note and at *Decided by*). Say: a correction without a note is
    refused (`docs/failure-matrix.md` row 34); choosing the greyed line anyway is allowed but
    recorded as `override:` on the saved mapping (row 45).
 
 ## (b) Release gates, one failing on purpose, 2 min
 
-1. **R** on one account (reject). Nav → **Release**: `mappings_final` FAILS with
-   `<code>: status rejected` and one line per account still waiting for review; the sign-off
-   button is disabled. (`mapping_coverage` fails too, with `unmapped account`, only when the
+1. **R** on one account (reject). Nav → **Statements and sign-off**: the check **Every
+   account is decided** shows **Not yet** with *411 was rejected and has no line* and one line
+   per account still to check (in the API, `mappings_final` FAILS with
+   `<code>: status rejected`); the sign-off button is disabled. (`mapping_coverage` fails too, with `unmapped account`, only when the
    model abstained on an account or a batch failed: no proposal at all.)
 2. Say: six gates recompute the statements along a second path, all `Decimal`
    (`src/auditor_ai/statements/gates.py`; `docs/failure-matrix.md` row 1 for `tb_balanced`,
    row 23 for the store refusing a second release). The LLM has no field to put a number in
    (`docs/adr/0001-llm-never-computes-numbers.md`).
-3. Go back. Tab **rejected**: **A** on the rejected account. Tab **needs_review**: click the
+3. Go back. Tab **Rejected**: **A** on the rejected account. Tab **To check**: click the
    first row, Shift+click the last, **A** approves the selection (say: in a real review each
-   one is read first). Return: every gate PASS. Do not sign off yet; part (c) needs the
+   one is read first). Return: every check **OK**. Do not sign off yet; part (c) needs the
    server unlocked.
 
 ## (c) The attacks, live, 3 min (terminal 2)
@@ -186,3 +188,17 @@ From the four audits (`AUDIT.md`, `AUDIT-haiku.md`, `docs/increments/inc5-audit.
   check, not a result.
 - The taxonomy is still `DRAFT` (`taxonomies/ifrs_full.yaml`): an accountant's review of the
   line items is the next thing the firm needs, not another feature.
+
+## (g) Optional: the same review with no terminal, 1 min
+
+Double-click `scripts\Start Auditor AI.cmd` (or its desktop shortcut; `docs/firm-deployment.md`,
+"Start without a terminal"). The browser opens on **Review a trial balance**: drop
+`data\synthetic\tb_small_usd.csv` on the page, type the client's name and a client code,
+the period, your name, press **Start**. The page says `Classifying accounts, N of 19` while the
+model works, then the review opens grouped by statement line: the accounts to decide one by
+one on top, one **Approve group** button per line. After the sign-off, **Download the Excel
+file** saves the signed workbook from the browser; nothing is written into the project
+folder. Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or
+xlsx, zip bomb, formulas never evaluated), under a generated name in a temporary folder that
+is deleted at once; the only words on screen are accounting words, and a test fails if a
+developer word comes back (`tests/unit/test_web_ui_words.py`; `docs/adr/0009-upload-in-the-browser-and-group-approval.md`).
