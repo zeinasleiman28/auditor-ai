@@ -1330,6 +1330,54 @@ def test_upload_builds_the_same_decisions_as_serve_with_the_file(
     assert seen[-1] == (19, 19)
 
 
+def test_a_saved_review_resumes_as_the_upload_built_it(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the saved file holds is enough for the command line's pipeline to rebuild the
+    review as it opened (increment 7): no model call, no file to read again."""
+    from auditor_ai.web.state import UploadForm, snapshot  # noqa: PLC0415
+
+    fake_backend(monkeypatch, GuessingAdapter())
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), "serve", "--no-browser", "--agent")
+    (workspace,) = given
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda done, total: None
+    )
+    monkeypatch.setattr(  # resuming must not ask the model again
+        adapter_module.AnthropicClient, "from_settings", classmethod(lambda cls, s=None: 1 / 0)
+    )
+    resumed = workspace.pipeline.resume(snapshot(uploaded), token="a-new-key")  # noqa: S106
+    assert resumed.session.decisions == uploaded.session.decisions
+    assert resumed.proposals == uploaded.proposals
+    assert len(resumed.proposals) == 19
+    assert resumed.session.tb == uploaded.session.tb
+    assert (resumed.session.reviewer, resumed.session.client_id) == ("Zeina", "sample_sal")
+    assert resumed.session.abstained == uploaded.session.abstained
+    assert resumed.session.prior is None
+    assert resumed.session.rules is uploaded.session.rules
+    assert resumed.notes == uploaded.notes
+    assert len(resumed.notes) == 3
+    assert resumed.file_name == "tb_small_usd.csv"
+    assert resumed.propose_summary == uploaded.propose_summary
+    assert (resumed.agent_ran, resumed.saved_found) == (True, False)
+    assert resumed.token == "a-new-key"  # noqa: S105
+    assert resumed.metrics is None  # the run's timings are not part of the saved review
+    assert resumed.events.all() == ()  # the caller re-applies the recorded actions
+    assert resumed.export_path is None
+
+
 def test_serve_without_a_file_prints_the_summary_line_for_the_uploaded_run(
     private_dir: Path, no_real_browser: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

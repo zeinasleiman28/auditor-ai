@@ -70,6 +70,7 @@ from auditor_ai.ingest import (
     FRENCH_POINT,
     FRENCH_SPACE,
     IngestError,
+    IngestNote,
     IngestOptions,
     IngestResult,
     load_trial_balance,
@@ -89,7 +90,7 @@ from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
-from auditor_ai.review.progress import ProgressStore
+from auditor_ai.review.progress import ProgressStore, SavedReview
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 from auditor_ai.web import server
@@ -753,6 +754,36 @@ class CliPipeline:
             token=token,
             file_name=form.file_name,
         )
+
+    def resume(self, saved: SavedReview, *, token: str) -> AppState:
+        """The saved review as it was when it opened: its trial balance and its suggestions,
+        with last year's signed statements read again. No file is read and no model is asked;
+        the caller re-applies the recorded actions."""
+        args = argparse.Namespace(**vars(self.args))
+        args.client, args.reviewer = saved.client_id, saved.reviewer
+        session = ReviewSession(
+            tb=saved.tb,
+            decisions=list(saved.proposals),
+            taxonomy=self.ctx.taxonomy,
+            reviewer=saved.reviewer,
+            client_id=saved.client_id,
+            prior=_prior_year(args, saved.tb, self.ctx, io.StringIO()),
+            abstained=dict(saved.abstained),
+            rules=self.ctx.rules,
+        )
+        notes = tuple(IngestNote(row=row, message=message) for row, message in saved.notes)
+        state = _app_state(
+            args,
+            IngestResult(trial_balance=saved.tb, notes=notes),
+            self.ctx,
+            session=session,
+            summary=saved.propose_summary,
+            proposed=Proposed([], {}, None, saved.saved_found),
+            token=token,
+            file_name=saved.file_name,
+        )
+        state.agent_ran = saved.agent_ran
+        return state
 
 
 def _serve_empty(

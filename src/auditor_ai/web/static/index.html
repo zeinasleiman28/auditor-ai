@@ -90,6 +90,7 @@
   <div class="card">
     <h1>Review a trial balance</h1>
     <p class="lead">Choose the trial balance export, fill in the client and the period, then press Start.</p>
+    <p class="notice hidden" id="start-notice" role="alert"></p>
     <form id="start-form" autocomplete="off">
       <label class="drop" id="drop">
         <input id="f-file" type="file" accept=".csv,.xlsx">
@@ -129,6 +130,10 @@
 
 <div class="start hidden" id="failed">
   <div class="card" id="failed-card"></div>
+</div>
+
+<div class="start hidden" id="unfinished">
+  <div class="card" id="unfinished-card"></div>
 </div>
 
 <div class="blocker hidden" id="blocker">

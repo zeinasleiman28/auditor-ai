@@ -23,7 +23,7 @@ import threading
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
@@ -50,10 +50,13 @@ from auditor_ai.review.progress import (
     ProgressStore,
     SavedEvent,
     SavedReview,
+    SavedReviewError,
+    apply_event,
     tb_digest,
 )
+from auditor_ai.statements import ReleaseResult
 from auditor_ai.taxonomy import Taxonomy
-from auditor_ai.web.events import EventLog
+from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.wording import plain_ingest_problem
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx"}
@@ -73,6 +76,15 @@ FAILED_MESSAGE = (
     "Something went wrong while preparing the review. Nothing was saved. Choose the file "
     "again; if it happens twice, ask for help."
 )
+UNREADABLE_MESSAGE = (
+    "The saved review could not be read, so it cannot be continued. It was set aside and "
+    "nothing else was changed. Start the review again from the trial balance file."
+)
+NOT_OPENED_MESSAGE = (
+    "The saved review could not be opened this time. Nothing was lost: every decision is "
+    "still saved. Try again; if it happens twice, ask for help."
+)
+YOY_GATE = "yoy_changes"
 
 
 class Phase(StrEnum):
@@ -153,6 +165,14 @@ class UploadForm(BaseModel):
         return EXTENSIONS.get(tail)
 
 
+class SavedOut(BaseModel):
+    """Which unfinished review is waiting, as the start screen names it."""
+
+    entity: str
+    period_start: str
+    period_end: str
+
+
 class StatusOut(BaseModel):
     phase: Phase
     done: int
@@ -161,6 +181,10 @@ class StatusOut(BaseModel):
     problems: tuple[str, ...]
     file_name: str
     app_name: str
+    saved: SavedOut | None = None
+    """The unfinished review the start screen offers to continue or discard, if any."""
+    notice: str = ""
+    """What the start screen must say first (a saved review that could not be read)."""
 
 
 class Pipeline(Protocol):
@@ -171,6 +195,10 @@ class Pipeline(Protocol):
     def review(
         self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
     ) -> AppState: ...
+
+    def resume(self, saved: SavedReview, *, token: str) -> AppState:
+        """The saved review as it was when it opened; the caller re-applies its events."""
+        ...
 
 
 def display_name(raw: str) -> str:
@@ -202,6 +230,8 @@ class Workspace:
     lock: threading.Lock = field(default_factory=threading.Lock)
     saves_to: ProgressStore | None = None
     """Where an uploaded review is saved as it goes; None when nothing is saved."""
+    notice: str = ""
+    """What the start screen says first, until the next review starts."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -215,8 +245,44 @@ class Workspace:
                 return False
             self.phase = Phase.WORKING
             self.done = self.total = 0
-            self.message, self.problems = "", ()
+            self.message, self.problems, self.notice = "", (), ""
             self.file_name = file_name
+            return True
+
+    def unfinished(self) -> SavedReview | None:
+        """The saved review waiting to be continued, when no review is open. One that cannot be
+        read is never half-loaded: it is moved aside and the notice says so."""
+        store = self.saves_to
+        if store is None or self.phase not in (Phase.EMPTY, Phase.FAILED) or not store.exists():
+            return None
+        try:
+            return store.load()
+        except SavedReviewError as exc:
+            self.set_aside(store, exc)
+            return None
+
+    def set_aside(self, store: ProgressStore, exc: SavedReviewError) -> None:
+        """The saved review cannot be used: log the class and the place (nothing from the
+        file), move the file aside inside the private folder, and say so on the start screen."""
+        log_failure("saved_review_unreadable", exc, with_traceback=True)
+        store.set_aside(datetime.now(UTC))
+        self.back_to_start(UNREADABLE_MESSAGE)
+
+    def back_to_start(self, notice: str) -> None:
+        with self.lock:
+            self.phase = Phase.EMPTY
+            self.state = None
+            self.notice = notice
+
+    def discard_saved(self) -> bool:
+        """Delete the unfinished review; False when there is none to discard here."""
+        with self.lock:
+            store = self.saves_to
+            waiting = self.phase in (Phase.EMPTY, Phase.FAILED)
+            if store is None or not waiting or not store.exists():
+                return False
+            store.discard()
+            self.notice = ""
             return True
 
     def progress(self, done: int, total: int) -> None:
@@ -237,6 +303,7 @@ class Workspace:
             self.problems = tuple(problems)
 
     def status(self) -> StatusOut:
+        saved = self.unfinished()
         with self.lock:
             return StatusOut(
                 phase=self.phase,
@@ -246,6 +313,14 @@ class Workspace:
                 problems=self.problems,
                 file_name=self.file_name,
                 app_name=get_settings().app_name,
+                saved=None
+                if saved is None
+                else SavedOut(
+                    entity=saved.tb.entity,
+                    period_start=saved.tb.period_start.isoformat(),
+                    period_end=saved.tb.period_end.isoformat(),
+                ),
+                notice=self.notice,
             )
 
 
@@ -294,6 +369,49 @@ def _review(
         workspace.fail(FAILED_MESSAGE)
         return
     workspace.finish(state)
+
+
+def release(state: AppState) -> ReleaseResult:
+    """The session's release, remembering every large change since last year it lists, so an
+    acknowledged one keeps its text on the page."""
+    released = state.session.release()
+    for result in released.report.failures:
+        if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
+            for detail in result.details:
+                state.move_details[detail.partition(":")[0]] = detail
+    return released
+
+
+def continue_saved(workspace: Workspace) -> bool:
+    """Open the saved review again: the suggestions as it opened, then every recorded action
+    re-applied through the session, in order, as the live review applied it. True when the
+    review is open. False when there was none, when the file could not be used (it is then
+    moved aside), or when something else failed (the file then stays): the notice says which.
+    The review is in the workspace only once every action has applied: never half-loaded."""
+    saved, pipeline, store = workspace.unfinished(), workspace.pipeline, workspace.saves_to
+    if saved is None or pipeline is None or store is None or not workspace.claim(saved.file_name):
+        return False
+    try:
+        state = pipeline.resume(saved, token=workspace.token)
+        state.saves_to = store
+        for event in saved.events:
+            if event.action == "acknowledge":
+                release(state)  # as on the page: a change is listed before it is acknowledged
+            apply_event(state.session, event)
+            state.events.append(ReviewEvent(**event.model_dump()))
+        state.events.append(
+            ReviewEvent(datetime.now(UTC), state.session.reviewer, "resume", "", None, None, None)
+        )
+        save_progress(state)
+    except SavedReviewError as exc:
+        workspace.set_aside(store, exc)
+        return False
+    except Exception as exc:
+        log_failure("resume_failed", exc, with_traceback=True)
+        workspace.back_to_start(NOT_OPENED_MESSAGE)
+        return False
+    workspace.finish(state)
+    return True
 
 
 class NotSavedError(Exception):

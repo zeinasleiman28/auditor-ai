@@ -378,3 +378,75 @@ action in it is normal: it is what exists right after an upload); the test had a
 action, no file". It now states the real rule, "every recorded action is on disk". The test was
 then made cheap enough for CI's 200 examples (one application for the module, the disk flush
 skipped inside this test only): 0.6 s locally, 24 s at 200 examples on this machine.
+
+```
+=============== 1450 passed, 14 deselected in 127.33s (0:02:07) ===============   (poe check)
+```
+
+A test of step 2 was reshaped right after (no behaviour changed): it ran code under a made-up
+`auditor_ai` module name, which made the coverage tool try to open a file that does not exist
+and print a warning on every run. The same two facts are now proved without that: the naming of
+a frame on made-up frames, and the whole path end to end with a script compiled under
+`C:\Users\SENTINELUSER\...` that calls into the real package.
+
+### Step 3, part 2: continue or discard an unfinished review
+
+What changed. When the program starts and a saved review is on disk, `GET /api/status` names it
+(entity and period) and the page shows one card instead of the upload form: "You have an
+unfinished review", with "Continue this review" as the one primary button and "Discard it and
+start a new one" beside it. Discard asks once, inside the page ("Discard this unfinished
+review? The decisions made in it will be lost.": a browser dialog would show the address), and
+then deletes the file. Continue calls `POST /api/saved-review/continue`: the pipeline rebuilds
+the review as it opened (no file read, no model asked), every recorded action is re-applied in
+order through the session, the resume is added to the audit trail as its own event ("Review
+continued"), and only then does the review enter the workspace.
+
+A file that cannot be used is never half-loaded. Whether it fails to read (unknown version,
+wrong hash, tampered status, truncated) or reads but holds an action nobody could have taken,
+the review stays out of memory, the file is moved aside inside the private folder
+(`review-in-progress.unreadable-<time>.json`, not deleted), the log gets
+`saved_review_unreadable: SavedReviewError` with the frames and nothing from the file, and the
+start screen says: "The saved review could not be read, so it cannot be continued. It was set
+aside and nothing else was changed. Start the review again from the trial balance file." A
+failure that is not the file's fault (last year's statements unreadable, for example) keeps
+the file where it is and says "Nothing was lost".
+
+While a review is unfinished the server refuses a new upload (409, "An unfinished review is
+saved. Continue it or discard it before starting another."): the page hides the form, and the
+API must refuse what the page hides. Why: one file, one unfinished review (ASSUMPTION-3); a new
+upload would silently overwrite an hour of work.
+
+Proof that a resumed review equals an uninterrupted one
+(`test_resume_then_sign_off_matches_the_uninterrupted_run`): the same review run straight
+through, and run with the program closed twice (once early, once between two
+acknowledgements), gives the same checks, the same list of large changes with the acknowledged
+one keeping its text, the same audit trail apart from the resumes, and signed statements that
+are equal byte for byte.
+
+Two fixes that the new start-screen messages needed. Messages and the connection banner sat
+behind the start screen (the product review's "Start pressed with no file: nothing visible
+happens"); they are above it now, with a test on the layers. And the lost-connection banner
+said "decisions not yet signed off are lost", which is no longer true for an uploaded review;
+it now says "Your decisions are saved" when they are, and keeps the old sentence for a review
+started with the file on the command line, which is not saved.
+
+`release()` moved from a closure in `web/app.py` to `web/state.py` unchanged, because the
+resume needs it (a large change is listed before it is acknowledged, as on the page). One
+existing test names the routes that work before a trial balance is open; the two new ones
+joined that list. The command-line `resume` and its test were written together, so that test
+was not seen red.
+
+Step 3 in all: about 450 source lines (expected 350).
+
+```
+ERROR tests/unit/test_web_continue.py     (ImportError: UNREADABLE_MESSAGE)
+5 failed, 11 passed in 5.71s     (two mistakes in the tests themselves: escaped quotes in the
+                                  JSON log; a helper that approved everything twice)
+16 passed in 5.50s
+FAILED tests/unit/test_web_static.py::test_the_unfinished_review_card_offers_continue_or_discard_and_asks_once
+FAILED tests/unit/test_web_static.py::test_messages_show_above_the_start_screens
+FAILED tests/unit/test_web_static.py::test_a_lost_connection_says_the_work_is_saved_when_it_is
+3 failed, 21 deselected in 0.09s
+29 passed in 1.61s               (test_web_static, test_web_ui_words)
+14 passed in 16.69s              (uv run pytest -m browser tests/browser)
+```

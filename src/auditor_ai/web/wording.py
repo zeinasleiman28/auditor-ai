@@ -60,6 +60,7 @@ EVENT_LABELS = {
     "sign-off": "Signed off",
     "export": "Excel file written",
     "group-approve": "Approved with its group",
+    "resume": "Review continued",
 }
 
 EMPTY_MESSAGE = (

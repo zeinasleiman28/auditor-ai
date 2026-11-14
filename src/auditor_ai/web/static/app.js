@@ -29,6 +29,8 @@
   const EXPLANATION_HEADINGS = { ai: "AI's explanation", last: "Last year", note: "Note" };
   const CONNECTION_LOST = "This window has lost its connection to the review. If the review was closed, " +
     "decisions not yet signed off are lost. Press Retry to reconnect.";
+  const CONNECTION_SAVED = "This window has lost its connection to the review. Your decisions are saved. " +
+    "Press Retry to reconnect.";
   const RESTARTED = "This window is no longer connected to the review. Close it and open the review " +
     "again from its desktop shortcut.";
 
@@ -43,12 +45,15 @@
   const S = {
     ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
-    options: [], chosen: null, release: null, signed: false,
+    options: [], chosen: null, release: null, signed: false, saved: null, notice: "",
   };
 
   // ---------- api ----------
   function serverGone() {
-    showOffline(CONNECTION_LOST, true);
+    // A review opened from the start screen is saved after every decision; one started with the
+    // file on the command line is not, and the banner must not promise what is not true.
+    if (S.engagement && S.engagement.saved_as_you_go) showOffline(CONNECTION_SAVED, true);
+    else showOffline(CONNECTION_LOST, true);
     return new Error("Connection lost.");
   }
 
@@ -596,7 +601,11 @@
   document.addEventListener("click", guarded(async (ev) => {
     const t = ev.target.closest("button, .row, #select-all");
     if (!t) return;
-    if (t.id === "try-again") return showScreen("start");
+    if (t.id === "try-again") return showStart();
+    if (t.id === "saved-continue") return continueSaved();
+    if (t.id === "saved-discard") return showUnfinished(true);
+    if (t.id === "saved-keep") return showUnfinished(false);
+    if (t.id === "saved-discard-yes") return discardSaved();
     if (t.id === "offline-retry") return refreshStatus();
     if (t.id === "help-button") return toggleHelp($("help").classList.contains("hidden"));
     if (t.id === "help-close") return toggleHelp(false);
@@ -715,8 +724,36 @@
   }
 
   function showScreen(which) {
-    // "start", "working", "failed", or null for the review itself.
-    for (const id of ["start", "working", "failed"]) $(id).classList.toggle("hidden", id !== which);
+    // "start", "working", "failed", "unfinished", or null for the review itself.
+    for (const id of ["start", "working", "failed", "unfinished"]) $(id).classList.toggle("hidden", id !== which);
+  }
+
+  function unfinishedHtml(saved, notice, asking) {
+    // The review a closed window left behind: continue it (the one primary button) or discard
+    // it. Discarding asks once, here in the page: a browser dialog would show the address.
+    const which = `${esc(saved.entity)}, ${esc(saved.period_start)} to ${esc(saved.period_end)}`;
+    if (asking) {
+      return `<h1>Discard this unfinished review?</h1><p class="lead">${which}. The decisions made in it will be lost.</p>` +
+        '<div class="actions"><button class="btn" id="saved-keep" type="button">No, keep it</button>' +
+        '<button class="btn btn-danger-outline" id="saved-discard-yes" type="button">Yes, discard it</button></div>';
+    }
+    const told = notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : "";
+    return `<h1>You have an unfinished review</h1><p class="lead">${which}. Every decision made so far is saved.</p>${told}` +
+      '<div class="actions"><button class="btn" id="saved-discard" type="button">Discard it and start a new one</button>' +
+      '<button class="btn btn-accent" id="saved-continue" type="button">Continue this review</button></div>';
+  }
+
+  function showUnfinished(asking) {
+    $("unfinished-card").innerHTML = unfinishedHtml(S.saved, S.notice, asking);
+    showScreen("unfinished");
+  }
+
+  function showStart() {
+    // The start screen, or the unfinished review when one is saved (nothing new starts over it).
+    if (S.saved) return showUnfinished(false);
+    $("start-notice").textContent = S.notice || "";
+    $("start-notice").classList.toggle("hidden", !S.notice);
+    showScreen("start");
   }
 
   function showWorking(status) {
@@ -735,6 +772,8 @@
     clearTimeout(statusTimer);
     const status = await api("GET", "/api/status");
     if (status.app_name) { $("brand").textContent = status.app_name; }
+    S.saved = status.saved || null;
+    S.notice = status.notice || "";
     if (status.phase === "ready") {
       showScreen(null);
       S.ready = true;
@@ -745,8 +784,18 @@
     } else if (status.phase === "failed") {
       showFailed(status);
     } else {
-      showScreen("start");
+      showStart();
     }
+  }
+
+  async function continueSaved() {
+    // Whatever the answer, the status says what to show next: the review, or why not.
+    try { await api("POST", "/api/saved-review/continue"); } finally { await refreshStatus(); }
+  }
+
+  async function discardSaved() {
+    await api("POST", "/api/saved-review/discard", { confirm: true });
+    await refreshStatus();
   }
 
   function chosenFile() {

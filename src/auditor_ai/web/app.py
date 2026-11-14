@@ -41,7 +41,6 @@ from auditor_ai.review import (
     finalize_sign_off,
     retry_export,
 )
-from auditor_ai.statements import ReleaseResult
 from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.queue import (
     QueueRow,
@@ -53,14 +52,17 @@ from auditor_ai.web.queue import (
     sort_rows,
 )
 from auditor_ai.web.state import (
+    YOY_GATE,
     AppState,
     NotSavedError,
     Phase,
     StatusOut,
     UploadForm,
     Workspace,
+    continue_saved,
     display_name,
     read_upload,
+    release,
     save_progress,
 )
 from auditor_ai.web.wording import (
@@ -79,7 +81,6 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
-YOY_GATE = "yoy_changes"
 STATIC = resources.files("auditor_ai.web") / "static"
 ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 """The only two files ``/static/{name}`` serves; anything else is 404 (no path traversal)."""
@@ -237,6 +238,11 @@ class SignOffIn(BaseModel):
     confirm: bool
 
 
+class ConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = False
+
+
 class SignOffOut(BaseModel):
     mappings_version: str
     mappings_path: str
@@ -278,6 +284,16 @@ SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
 NOT_SAVED_MESSAGE = (
     "That decision could not be saved on this computer, so closing the window now would lose "
     "it. Check that the disk is not full; your next decision saves everything again."
+)
+NOTHING_SAVED_MESSAGE = (
+    "There is no unfinished review to continue. Start from the trial balance file."
+)
+UNFINISHED_MESSAGE = (
+    "An unfinished review is saved. Continue it or discard it before starting another."
+)
+CONFIRM_DISCARD_MESSAGE = (
+    "Confirm that the unfinished review may be discarded; there is no unfinished review to "
+    "discard otherwise."
 )
 UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance. Reload the page."
 WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
@@ -442,14 +458,6 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             (d.target_line_id for d in state.session.decisions if d.account.code == code), None
         )
 
-    def release(state: AppState) -> ReleaseResult:
-        released = state.session.release()
-        for result in released.report.failures:
-            if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
-                for detail in result.details:
-                    state.move_details[detail.partition(":")[0]] = detail
-        return released
-
     # --- the page (no token: the browser needs it before it can read the fragment) ---
 
     @app.get("/")
@@ -491,6 +499,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 "a trial balance is being prepared",
                 "The file you chose is still being prepared. Wait for it to finish.",
             )
+        if workspace.unfinished() is not None:  # the start screen offers continue or discard
+            raise RefusalError(409, "an unfinished review is saved", UNFINISHED_MESSAGE)
         if not workspace.claim(display_name(form.file_name)):
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
         cap = reader.MAX_FILE_BYTES
@@ -509,6 +519,23 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 raise RefusalError(422, "the file was refused", status.message, status.problems)
             raise RefusalError(500, "preparing the review failed", status.message)
         return status
+
+    @api.post("/saved-review/continue")
+    def continue_saved_review() -> StatusOut:
+        """Open the unfinished review again (increment 7): a closed window lost nothing."""
+        if not continue_saved(workspace):
+            message = workspace.status().notice or NOTHING_SAVED_MESSAGE
+            raise RefusalError(409, "the saved review was not opened", message)
+        return workspace.status()
+
+    @api.post("/saved-review/discard")
+    def discard_saved_review(body: ConfirmIn) -> StatusOut:
+        """Delete the unfinished review; the page asks once before it sends the confirmation."""
+        if not body.confirm:
+            raise RefusalError(422, "confirm must be true", CONFIRM_DISCARD_MESSAGE)
+        if not workspace.discard_saved():
+            raise RefusalError(409, "no saved review to discard", NOTHING_SAVED_MESSAGE)
+        return workspace.status()
 
     # --- the review routes ---
 

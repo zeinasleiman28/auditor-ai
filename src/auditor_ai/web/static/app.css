@@ -265,7 +265,8 @@ code{font-family:var(--mono);font-size:11.5px}
 .fields label.check input{height:auto}
 .start details{margin-top:14px}
 .start summary{cursor:pointer;color:var(--muted);font-size:12.5px}
-.start .actions{display:flex;justify-content:flex-end;margin-top:20px}
+.start .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+.start .notice{margin:0 0 16px;padding:9px 12px;border-radius:6px;background:var(--amber-bg);border:1px solid var(--amber-br);color:var(--amber);line-height:1.5}
 .start .actions .btn{height:34px;padding:0 18px;font-size:13px}
 .pbar{height:8px;border-radius:4px;background:var(--bar-track);border:1px solid var(--border);overflow:hidden;margin:6px 0 10px}
 .pbar i{display:block;height:100%;width:0;background:var(--accent)}
@@ -280,10 +281,10 @@ code{font-family:var(--mono);font-size:11.5px}
 .help dt{display:flex;gap:4px}
 .help dd{margin:0;color:var(--fg-2)}
 .help .actions{display:flex;justify-content:flex-end;margin-top:16px}
-.offline{position:fixed;left:50%;top:56px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:680px;padding:10px 14px;border-radius:8px;background:var(--amber-bg);border:1px solid var(--amber-br);color:var(--amber);box-shadow:var(--shadow);z-index:22;font-weight:500}
+.offline{position:fixed;left:50%;top:56px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:680px;padding:10px 14px;border-radius:8px;background:var(--amber-bg);border:1px solid var(--amber-br);color:var(--amber);box-shadow:var(--shadow);z-index:27;font-weight:500}
 
 /* ---------- toast and blocker ---------- */
-.toast{position:fixed;left:50%;top:56px;transform:translateX(-50%);max-width:640px;padding:9px 14px;border-radius:8px;background:var(--red-bg);border:1px solid var(--red-br);color:var(--red);box-shadow:var(--shadow);z-index:20;font-weight:500;white-space:pre-wrap;word-break:break-word}
+.toast{position:fixed;left:50%;top:56px;transform:translateX(-50%);max-width:640px;padding:9px 14px;border-radius:8px;background:var(--red-bg);border:1px solid var(--red-br);color:var(--red);box-shadow:var(--shadow);z-index:26;font-weight:500;white-space:pre-wrap;word-break:break-word}
 .toast.ok{background:var(--green-bg);border-color:var(--green-br);color:var(--green)}
 .blocker{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--bg);z-index:30}
 .blocker .card{max-width:460px;padding:24px;border:1px solid var(--border);border-radius:8px;background:var(--surface);box-shadow:var(--shadow)}

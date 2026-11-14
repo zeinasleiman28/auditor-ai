@@ -206,6 +206,74 @@ console.log(JSON.stringify({{
     assert js.count("keptChoice(S.options, S.chosen)") == 2  # on opening and on every search
 
 
+def test_the_unfinished_review_card_offers_continue_or_discard_and_asks_once(
+    tmp_path: Path,
+) -> None:
+    """Increment 7, step 3: one primary button (continue); discard asks once, in the page."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("unfinishedHtml")}
+const saved = {{ entity: "A <b> SAL", period_start: "2025-01-01", period_end: "2025-12-31" }};
+console.log(JSON.stringify({{
+  offer: unfinishedHtml(saved, "", false),
+  told: unfinishedHtml(saved, "It could not be opened.", false),
+  asking: unfinishedHtml(saved, "", true),
+}}));
+"""
+    cards = run_node(tmp_path, script)
+    offer = cards["offer"]
+    assert "You have an unfinished review" in offer
+    assert "A &lt;b> SAL, 2025-01-01 to 2025-12-31" in offer  # the name is data, escaped
+    assert offer.count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="saved-continue"[^>]*>Continue this review<', offer)
+    assert 'id="saved-discard"' in offer
+    assert "Discard it and start a new one" in offer
+    assert 'role="alert"' not in offer
+    assert 'role="alert">It could not be opened.<' in cards["told"]
+    asking = cards["asking"]
+    assert "Discard this unfinished review?" in asking
+    assert "The decisions made in it will be lost." in asking
+    assert 'id="saved-discard-yes"' in asking
+    assert "Yes, discard it" in asking
+    assert 'id="saved-keep"' in asking
+    assert "No, keep it" in asking
+    assert "btn-accent" not in asking  # no primary button on a destructive question
+    js = read("app.js")
+    assert 'api("POST", "/api/saved-review/discard", { confirm: true })' in js
+    assert "confirm(" not in js.replace(
+        "{ confirm: true }", ""
+    )  # no browser dialog: it shows the address
+    html = read("index.html")
+    assert 'id="unfinished"' in html
+    assert 'id="start-notice"' in html
+
+
+def test_messages_show_above_the_start_screens() -> None:
+    """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
+    with no file showed nothing. The message and the connection banner are above it now."""
+    css = read("app.css")
+
+    def layer(selector: str) -> int:
+        match = re.search(rf"^{re.escape(selector)}\{{[^}}]*z-index:(\d+)", css, re.M)
+        assert match is not None, selector
+        return int(match.group(1))
+
+    assert layer(".toast") > layer(".start")
+    assert layer(".offline") > layer(".start")
+    assert layer(".blocker") > layer(".toast")
+
+
+def test_a_lost_connection_says_the_work_is_saved_when_it_is() -> None:
+    js = read("app.js")
+    gone = js_function("serverGone")
+    assert "S.engagement.saved_as_you_go" in gone
+    assert "showOffline(CONNECTION_SAVED, true)" in gone
+    match = re.search(r'const CONNECTION_SAVED = ("[^;]*);', js, re.S)
+    assert match is not None
+    assert "Your decisions are saved" in match.group(1)
+    assert "Retry" in match.group(1)
+
+
 def test_the_blocker_names_no_command_or_url() -> None:
     html = read("index.html")
     blocker = html[html.index('id="blocker"') :]

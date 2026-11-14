@@ -161,6 +161,7 @@ def _screen_texts(body: Any, path: str = "") -> list[tuple[str, str]]:
     """Every string the page may show from a JSON body: the derived fields only."""
     shown_keys = {
         "message",
+        "notice",
         "problems",
         "certainty",
         "reasons",
