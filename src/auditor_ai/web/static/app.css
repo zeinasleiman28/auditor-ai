@@ -248,6 +248,20 @@ code{font-family:var(--mono);font-size:11.5px}
 .locked{padding:8px 10px;border-radius:6px;background:var(--green-bg);border:1px solid var(--green-br);color:var(--green);font-weight:500}
 .actions-left{display:flex;gap:8px;margin-top:12px}
 
+/* ---------- the statements, draft and signed (one view) ---------- */
+.fs-head{display:flex;align-items:center;gap:10px;margin:6px 0 4px}
+.release h4{margin:14px 0 6px;font-size:12.5px;font-weight:600}
+.fs{max-width:760px;border:1px solid var(--border);border-radius:6px;background:var(--surface);overflow:hidden}
+.fs-row{border-bottom:1px solid var(--border)}
+.fs-row:last-child{border-bottom:0}
+.fs-row>summary,.fs-row.figure{display:flex;justify-content:space-between;gap:16px;padding:6px 12px}
+.fs-row>summary{cursor:pointer;list-style-position:outside}
+.fs-row.total>summary,.fs-row.figure{background:var(--surface-2);font-weight:600}
+.fs-row .a{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.fs-accounts{margin:0;padding:2px 12px 8px 28px;list-style:none;color:var(--fg-2);font-size:12px}
+.fs-accounts li{display:grid;grid-template-columns:72px 1fr auto;gap:10px;padding:2px 0}
+.fs-accounts .code{font-family:var(--mono)}
+
 /* ---------- start screen, progress, failure (increment 6) ---------- */
 .start{position:fixed;inset:0;display:flex;align-items:flex-start;justify-content:center;padding:48px 16px;overflow:auto;background:var(--bg);z-index:25}
 .start .card{width:100%;max-width:640px;padding:28px 32px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:var(--shadow)}

@@ -449,4 +449,48 @@ FAILED tests/unit/test_web_static.py::test_a_lost_connection_says_the_work_is_sa
 3 failed, 21 deselected in 0.09s
 29 passed in 1.61s               (test_web_static, test_web_ui_words)
 14 passed in 16.69s              (uv run pytest -m browser tests/browser)
+=============== 1478 passed, 14 deselected in 139.50s (0:02:19) ===============   (poe check)
+```
+
+### Step 4: statements before sign-off, results after
+
+What already existed (not rebuilt): the checks in accounting words, each OK or with what to fix
+and the accounts involved (`web/wording.py::plain_gate`); the sign-off refused by the API while
+a check fails (409, `sign_off_locked`) and its button off on the page; the download route
+`GET /api/workbook` (the per-run key, no name or path taken from the request, a generated file
+name from the validated client code and the period, 409 before the sign-off, CSP unchanged).
+
+What changed. "Statements and sign-off" now shows the statements themselves above the checks:
+the statement of financial position and the statement of profit or loss, marked "Draft, not
+signed yet", every line opening onto the accounts that make it up (code, name, amount), totals
+in bold, and at the foot of the balance sheet the profit for the period and the equity that
+includes it. After the sign-off the same screen becomes the results: "Signed off" first, then
+one primary button, "Download Excel", then the same tables marked "Signed". Why: the accountant
+was signing six green ticks; nobody signs figures they have not seen.
+
+How the figures get there. `GET /api/statements` returns the builder's own `Decimal` values as
+text, formatted by the function the review queue already uses (now named `amount_text`). Each
+account's amount comes from a new builder function, `presented_by_account`: the account's net
+balance on a debit line, minus its net on a credit line, so a line is exactly the sum of its
+accounts (tested for every line, subtotals included, in Python). The page prints these strings
+and does no arithmetic; one function, `statementsHtml`, draws both the draft and the signed
+view, and a test fails if it contains a number conversion or is called more than once.
+
+No release rule changed. The statements are shown only when every check passes, because that
+is when `try_release` hands them out (ASSUMPTION-5). While a check is not OK the screen shows
+no table and no total, only which checks block it ("Every account has a line; Every account is
+decided") and, under each check, the accounts involved.
+
+Step 4 is one commit, not the two the prompt lists: the draft view and the results view are one
+renderer and one screen, and cutting one function across two commits would be an artificial
+split. About 170 source lines (expected 250).
+
+```
+ERROR tests/unit/test_web_statements.py     (ImportError: presented_by_account)
+132 passed in 15.91s     (test_web_statements, test_web_app, test_web_upload, test_web_queue, test_builder)
+FAILED tests/unit/test_web_static.py::test_the_statements_are_printed_as_sent_by_one_renderer_with_no_arithmetic
+30 passed in 1.79s       (test_web_static, test_web_ui_words)
+1 failed, 13 passed in 17.43s    (browser: the page was right, the test compared the capitals
+                                  of the "Draft" mark; compared without case now)
+14 passed in 17.62s      (uv run pytest -m browser tests/browser)
 ```

@@ -65,6 +65,7 @@ from auditor_ai.web.state import (
     release,
     save_progress,
 )
+from auditor_ai.web.statements import statement_views
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
     EVENT_LABELS,
@@ -225,6 +226,51 @@ class ReleaseOut(BaseModel):
     moves: tuple[MoveOut, ...]
     ready: bool
     signed: bool
+
+
+class AccountAmountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    code: str
+    name: str
+    amount: str
+
+
+class StatementRowOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    title: str
+    amount: str
+    total: bool
+    accounts: tuple[AccountAmountOut, ...]
+
+
+class FigureOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    title: str
+    amount: str
+
+
+class StatementOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    title: str
+    rows: tuple[StatementRowOut, ...]
+    figures: tuple[FigureOut, ...]
+
+
+class BlockedOut(BaseModel):
+    title: str
+    plain: tuple[str, ...]
+
+
+class StatementsOut(BaseModel):
+    """The statements as the page shows them, or why they cannot be shown yet. Amounts are
+    the builder's values as text; there is never a partial total."""
+
+    ready: bool
+    signed: bool
+    currency: str | None
+    statements: tuple[StatementOut, ...]
+    blocked_by: tuple[BlockedOut, ...]
+    """The checks that are not OK yet, in accounting words, with the accounts involved."""
 
 
 class AcknowledgeIn(BaseModel):
@@ -728,6 +774,32 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     @api.get("/release")
     def release_route() -> ReleaseOut:
         return release_view(current())
+
+    @api.get("/statements")
+    def statements() -> StatementsOut:
+        """The statements the accountant is about to sign, or has signed (increment 7): the
+        same view for both. Only when every check passes, exactly as ``try_release`` decides;
+        otherwise the checks that block them, and no figure at all."""
+        state = current()
+        released = release(state)
+        fs = released.statements
+        if fs is None:
+            blocked = (plain_gate(r, state.taxonomy) for r in released.report.failures)
+            return StatementsOut(
+                ready=False,
+                signed=False,
+                currency=None,
+                statements=(),
+                blocked_by=tuple(BlockedOut(title=title, plain=plain) for title, plain in blocked),
+            )
+        views = statement_views(fs, state.session.tb, state.session.decisions, state.taxonomy)
+        return StatementsOut(
+            ready=True,
+            signed=state.signed is not None,
+            currency=fs.currency,
+            statements=tuple(StatementOut.model_validate(view) for view in views),
+            blocked_by=(),
+        )
 
     @api.post("/release/acknowledge")
     def acknowledge(body: AcknowledgeIn) -> ReleaseOut:

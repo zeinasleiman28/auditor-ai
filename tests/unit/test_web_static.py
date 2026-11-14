@@ -248,6 +248,53 @@ console.log(JSON.stringify({{
     assert 'id="start-notice"' in html
 
 
+def test_the_statements_are_printed_as_sent_by_one_renderer_with_no_arithmetic(
+    tmp_path: Path,
+) -> None:
+    """Increment 7, step 4: the draft and the signed statements come from one function, which
+    prints the amounts the server sent and computes nothing."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("statementsHtml")}
+const ready = {{ ready: true, signed: false, currency: "USD", blocked_by: [], statements: [
+  {{ title: "Statement of financial position", rows: [
+      {{ title: "Cash", amount: "54000.00", total: false, accounts: [
+          {{ code: "512", name: "Bank <b>", amount: "14000.00" }},
+          {{ code: "531", name: "Cash on hand", amount: "40000.00" }}] }},
+      {{ title: "Total assets", amount: "135000.00", total: true, accounts: [] }}],
+    figures: [{{ title: "Profit for the period", amount: "44000.00" }}] }}] }};
+const blocked = {{ ready: false, signed: false, currency: null, statements: [],
+  blocked_by: [{{ title: "Every account has a line", plain: ["531 has no line yet"] }}] }};
+console.log(JSON.stringify({{
+  draft: statementsHtml(ready),
+  signed: statementsHtml(Object.assign({{}}, ready, {{ signed: true }})),
+  blocked: statementsHtml(blocked),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    draft, signed, blocked = out["draft"], out["signed"], out["blocked"]
+    for amount in ("54000.00", "14000.00", "40000.00", "135000.00", "44000.00"):
+        assert amount in draft, amount
+    assert "Draft, not signed yet" in draft
+    assert "Amounts in USD" in draft
+    assert "Bank &lt;b>" in draft  # a name is data
+    assert 'class="fs-row total"' in draft
+    assert "Signed" in signed
+    assert "Draft, not signed yet" not in signed
+    mark = re.compile(r'<span class="chip [^"]*">[^<]*</span>')
+    assert mark.sub("", signed) == mark.sub("", draft)  # the same figures, the same markup
+    assert "Every account has a line" in blocked
+    assert "fs-row" not in blocked  # no table and no total while a check is not OK
+    assert "54000" not in blocked
+    source = js_function("statementsHtml")
+    for arithmetic in ("parseFloat", "Number(", "toFixed", "Math.", "reduce("):
+        assert arithmetic not in source, arithmetic
+    release = js_function("renderRelease")
+    assert release.count("statementsHtml(") == 1  # one renderer, called once for both views
+    assert ">Download Excel<" in release
+    assert release.count("btn-accent") == 2  # sign off before, download after: never both
+
+
 def test_messages_show_above_the_start_screens() -> None:
     """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
     with no file showed nothing. The message and the connection banner are above it now."""

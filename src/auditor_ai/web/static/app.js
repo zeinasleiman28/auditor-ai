@@ -520,8 +520,24 @@
   }
 
   async function loadRelease() {
-    S.release = await api("GET", "/api/release");
+    [S.release, S.statements] = await Promise.all([api("GET", "/api/release"), api("GET", "/api/statements")]);
     renderRelease();
+  }
+
+  function statementsHtml(st) {
+    // The statements as the server built them. The same function draws the draft before the
+    // sign-off and the signed statements after it, so what is signed is what was on screen.
+    // Every amount is printed as it was sent: nothing is added up or rounded here.
+    if (!st.ready) {
+      const waiting = st.blocked_by.map((b) => esc(b.title)).join("; ");
+      return `<div class="note warn">The statements appear here once every check below is OK. Not OK yet: ${waiting}. Each check below lists the accounts involved.</div>`;
+    }
+    const account = (a) => `<li><span class="code">${esc(a.code)}</span><span>${esc(a.name)}</span><span class="a">${esc(a.amount)}</span></li>`;
+    const row = (r) => `<details class="fs-row${r.total ? " total" : ""}"><summary><span>${esc(r.title)}</span><span class="a">${esc(r.amount)}</span></summary><ul class="fs-accounts">${r.accounts.map(account).join("")}</ul></details>`;
+    const figure = (f) => `<div class="fs-row figure"><span>${esc(f.title)}</span><span class="a">${esc(f.amount)}</span></div>`;
+    const tables = st.statements.map((s) => `<h4>${esc(s.title)}</h4><div class="fs">${s.rows.map(row).join("")}${s.figures.map(figure).join("")}</div>`).join("");
+    const mark = st.signed ? '<span class="chip st-approved">Signed</span>' : '<span class="chip st-needs_review">Draft, not signed yet</span>';
+    return `<div class="fs-head">${mark}<span class="note">Amounts in ${esc(st.currency)}. Open a line to see the accounts in it.</span></div>${tables}`;
   }
 
   function renderRelease() {
@@ -533,15 +549,21 @@
     const exportAgain = S.exportError
       ? `<div class="note warn">The Excel file could not be written. Your sign-off is saved. If the file is open in Excel, close it, then press Retry.</div><div><button class="btn" id="so-retry" type="button">Retry</button></div>`
       : "";
-    const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download the Excel file</button></div>`
-      : `<div class="signoff">
+    // Before the sign-off: the draft statements, the checks, then the sign-off box (its button
+    // is the one primary button). After it: the result first, with Download Excel as the one
+    // primary button, then the same statements and checks, now signed.
+    const done = S.signed || rel.signed;
+    const result = done
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button></div>`
+      : "";
+    const signoff = done ? "" : `<h3>Sign-off</h3><div class="signoff">
           <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
-          <label><input id="so-confirm" type="checkbox"> I have checked every account and every check above, and I sign off these statements.</label>
+          <label><input id="so-confirm" type="checkbox"> I have read the statements and every check above, and I sign off these statements.</label>
           <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Available when every check is OK.</span>'}</div>
         </div>`;
-    view.innerHTML = `<h2>${esc(S.engagement.entity)} · year ending ${esc(S.engagement.period_end)}</h2>
-      <h3>Checks before sign-off</h3>${gates}<h3>Large changes since last year</h3>${moves}<h3>Sign-off</h3>${signoff}`;
+    view.innerHTML = `<h2>${esc(S.engagement.entity)} · year ending ${esc(S.engagement.period_end)}</h2>${result}
+      <h3>Statements</h3>${statementsHtml(S.statements)}
+      <h3>Checks before sign-off</h3>${gates}<h3>Large changes since last year</h3>${moves}${signoff}`;
   }
 
   async function signOff() {
@@ -621,7 +643,7 @@
     if (t.id === "so-download") return downloadWorkbook();
     if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
-    if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
+    if (t.dataset.ack) { await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return loadRelease(); }
     if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
     if (t.dataset.act) {
       const act_ = t.dataset.act;

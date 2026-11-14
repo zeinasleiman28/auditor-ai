@@ -218,6 +218,7 @@ def test_no_api_message_for_the_screen_carries_a_forbidden_word(
     bodies.append(client.get("/api/accounts/701").json())
     bodies.append(client.get("/api/accounts/701/lines").json())
     bodies.append(client.get("/api/release").json())
+    bodies.append(client.get("/api/statements").json())  # blocked: the checks, in plain words
     refusals = [
         ("POST", "/api/accounts/999/decision", {"action": "approve"}),
         ("POST", "/api/accounts/531/decision", {"action": "approve"}),
@@ -251,6 +252,7 @@ def test_no_api_message_for_the_screen_carries_a_forbidden_word(
     )  # the page shows a fixed sentence for a warning, never its text
     approve_everything(client)
     bodies.append(client.get("/api/release").json())
+    bodies.append(client.get("/api/statements").json())  # the draft statements
     bodies.append(client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True}).json())
     bodies.append(client.post("/api/accounts/411/decision", json={"action": "approve"}).json())
     bodies.append(client.get("/api/events").json())

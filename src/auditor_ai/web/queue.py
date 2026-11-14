@@ -91,7 +91,8 @@ class LineOption:
     """The first objection in plain words, for the picker."""
 
 
-def _text(amount: Decimal) -> str:
+def amount_text(amount: Decimal) -> str:
+    """A ``Decimal`` as the page shows it: its exact digits, nothing rounded."""
     return format(amount, "f")
 
 
@@ -110,7 +111,7 @@ def build_queue(
         sides.setdefault(row.account_code, []).append((row.debit, row.credit))
         names.setdefault(row.account_code, row.account_name)
         amounts.setdefault(row.account_code, []).append(
-            AmountView(row.currency, _text(row.debit), _text(row.credit))
+            AmountView(row.currency, amount_text(row.debit), amount_text(row.credit))
         )
     rows = []
     for code, pairs in sides.items():
