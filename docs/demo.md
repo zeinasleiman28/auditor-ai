@@ -194,11 +194,14 @@ From the four audits (`AUDIT.md`, `AUDIT-haiku.md`, `docs/increments/inc5-audit.
 Double-click `scripts\Start Auditor AI.cmd` (or its desktop shortcut; `docs/firm-deployment.md`,
 "Start without a terminal"). The browser opens on **Review a trial balance**: drop
 `data\synthetic\tb_small_usd.csv` on the page, type the client's name and a client code,
-the period, your name, press **Start**. The page says `Classifying accounts, N of 19` while the
+the period, the currency, your name, press **Start**. The page says `Classifying accounts, N of 19` while the
 model works, then the review opens grouped by statement line: the accounts to decide one by
-one on top, one **Approve group** button per line. After the sign-off, **Download the Excel
-file** saves the signed workbook from the browser; nothing is written into the project
-folder. Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or
+one on top, one **Approve group** button per line. Decide a few accounts, close the black
+window, double-click again: the page offers **Continue** and the decisions are back (every
+decision is saved as it is made). **Statements and sign-off** shows the draft statements
+before the signature; after it, **Download Excel** saves the signed workbook from the
+browser, **Download run summary** saves counts and times only, and **New trial balance**
+starts the next file without a restart. Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or
 xlsx, zip bomb, formulas never evaluated), under a generated name in a temporary folder that
 is deleted at once; the only words on screen are accounting words, and a test fails if a
 developer word comes back (`tests/unit/test_web_ui_words.py`; `docs/adr/0009-upload-in-the-browser-and-group-approval.md`).

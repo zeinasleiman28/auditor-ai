@@ -753,4 +753,58 @@ FAILED tests/unit/test_web_app.py::test_no_amount_in_any_json_response_is_a_numb
 1 failed, 1564 passed in 91.49s  (the count list above)
 152 passed in 22.82s     (test_web_app, test_web_static, test_web_ui_words, test_ai_unavailable, test_web_upload)
 14 passed in 19.38s      (uv run pytest -m browser tests/browser)
+=============== 1566 passed, 16 deselected in 178.44s (0:02:58) ===============   (poe check)
+```
+
+### Step 8: browser test, screenshots, docs, self-check, PR 1
+
+What changed. One browser test now walks the whole pilot path with a real browser and the real
+program, with only the AI program faked: upload, decide half, the program is stopped, it is
+started again, **Continue** brings the decisions back, the rest is decided, the draft
+statements and the checks are read, the sign-off, **Download Excel**, **Download run
+summary**, **New trial balance** with the client offered in the list. A second file
+(`tests/browser/test_screens.py`) opens the screens that walk does not pass through: "Before
+you start" (AI not answering, then not downloaded, then fine), the AI that stops in the middle
+and **Try again**, the AI that never answered, last period's choices that cannot be read, the
+statements while a check is not OK, the line picker with nothing chosen, a message on the
+start screen, a refused file. Both save a PNG of each screen under
+`Claude outputs/overnight-1/` (24 files, not committed).
+
+Why: every piece had its own test, but nothing proved that the pieces work one after the
+other the way the accountant will use them, and nobody had looked at the screens.
+
+What looking at the screenshots changed (each has a line in a static test, seen red first):
+
+| Screenshot | What was wrong | Fix |
+|---|---|---|
+| 12 signed results | after signing, the page stayed scrolled at the sign-off box: the result and the downloads were out of view | the screen goes back to the top after the sign-off; the browser test asserts "Download Excel" is in view |
+| 12 signed results | the top sentence still said what to do before signing | it now says "These statements are signed off. Download the Excel file to use them." |
+| 09 nothing left | the count beside "Accounts" stayed at its old value until a reload | it is redrawn with every change |
+| 09 nothing left | an empty "To check" did not say what comes next | "Next: open Statements and sign-off, at the top, to read the statements and sign." |
+| 10 draft statements | a statement line gave no sign that it opens | a small marker before each line, turned when open |
+| 10 draft statements | the top sentence spoke of checks only | "Read the statements, then the checks below them. ..." |
+| 17 AI stopped | deciding an account by hand left the old count in the message | the message is refreshed after each decision |
+| 21 statements wait | "Not OK yet: Every account is decided" read as if it were decided | "Still waiting for: Every account is decided." |
+| 24 file refused | an earlier message ("Choose the trial balance file first.") stayed on top of the card | starting an upload hides the earlier message |
+
+Seen and left as it is, because it was there before this increment (listed in the morning
+report): the fifth column is cut at 1280 px; the tabs and the search box stay visible on the
+statements screen; amounts have no thousands separator; the refused-file card says "fix the
+rows below" even when the problem is the whole file (debits not equal to credits).
+
+Docs: threat model (the saved review; the downloads and the run summary), failure matrix rows
+60 to 74, roadmap renumbered (7 pilot-ready, 8 deterministic-first, 9 budget guard, 10 several
+clients), `docs/firm-deployment.md` ("Start without a terminal" now describes Before you
+start, Continue, Statements, the two downloads, New trial balance, Try again), `docs/demo.md`
+part (g). No test-guarded line of the two guides changed.
+
+One slip, recorded because the run file asks for it: one call used `uv run python` on a
+scratch path, a command family that is not on the allowed list. The file did not exist, so
+nothing ran. No other command left the list.
+
+```
+2 failed, 30 passed in 1.17s   (tests/unit/test_web_static.py, the second look, before the fixes)
+37 passed in 1.93s             (test_web_static, test_web_ui_words)
+22 passed in 51.48s            (uv run pytest -m browser tests/browser)
+=============== 1568 passed, 22 deselected in 180.59s (0:03:00) ===============   (poe check, coverage 100.00%)
 ```

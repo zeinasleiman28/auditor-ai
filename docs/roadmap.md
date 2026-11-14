@@ -401,7 +401,7 @@ reference is never copied without review.
   with an allow-list of keys, the eval report and `GET /api/metrics`.
 - **Done when:**
   - These are recorded: latency, tokens, cost, tool failures and retries. Done.
-    Cost per successful TB: open (needs the budget guard, increment 6).
+    Cost per successful TB: open (needs the budget guard, increment 9).
   - Nothing sensitive is recorded: no account names, amounts, client
     identifiers or keys. Done; failure-matrix row 39.
   - Later, if wanted: a Langfuse or OpenTelemetry exporter as a second handler on the
@@ -440,10 +440,14 @@ Numbered build increments on top of the nine steps, each with its own log under
 | 4 | **The local model is the production path**: backend selector, host guard, `LocalClient` (OpenAI and Ollama shapes), one factory, eval runner on the settings with `--smoke` and the prior-year row, Decimal cost. [ADR 0006](adr/0006-local-model-is-the-production-path.md), `docs/eval-results.md`, `docs/firm-deployment.md` | Done (2 Nov 2026); local eval rows pending a pulled model |
 | 5 | **Web review queue**: `auditor-ai serve`, a browser form over `ReviewSession` on loopback with a per-run token and an origin check, corrections with a note, the shared `finalize_sign_off`. [ADR 0007](adr/0007-web-review-ui-is-a-thin-layer.md), failure-matrix rows 31 to 37, threat model "Local web UI" | Done (5 Nov 2026) |
 | 5c | **Observability-lite**: per-batch latency, tokens, outcome and retries under a trace id; the summary line, `--metrics-out`, the allow-listed JSON log, eval p50/p95 and tool failures, `GET /api/metrics`. [ADR 0008](adr/0008-observability-without-a-platform.md), `docs/observability.md`, failure-matrix rows 39 and 40 | Done (6 Nov 2026) |
-| 5b | **Save work as you go**: decisions and the audit log persisted during the review (today they live in memory until the sign-off, so a closed window loses them; the page says so), plus raw-cell provenance (`TrialBalanceRow.source`) | Next, first |
 | 6 | **Accountant-ready UI**: upload in the browser (`serve` with no file, the desktop launcher), plain words derived on the server, the forbidden-words test, review grouped by statement line with group approval as its own event, the explanation check, the Excel download. [ADR 0009](adr/0009-upload-in-the-browser-and-group-approval.md), failure-matrix rows 50 to 58, threat model "The upload endpoint", `docs/increments/increment-6-log.md` | Done (13 Nov 2026) |
-| 7 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
-| 8 | Several clients at once: more than one review per server, with isolation between them (ADR 0009 keeps one trial balance per run) | Planned |
+| 7 | **Pilot-ready**: the Change line picker has no default; the log carries no machine path; the review is saved after every decision and can be continued or discarded; the statements are shown before the sign-off and the results after, with the Excel download and a run summary built from an allow-list; a new trial balance starts without a restart, a known client is offered and rows say what changed since last period; first-run checks, a plain message and "Try again" when the AI is not available, local defaults that work on a CPU. [ADR 0010](adr/0010-one-trial-balance-at-a-time-several-per-run.md), failure-matrix rows 59 to 74, threat model "The saved review" and "The downloads and the run summary", `docs/pilot-run.md`, `docs/increments/increment-7-log.md` | Done (14 Nov 2026) |
+| 8 | **Deterministic-first mapping**: chart-prefix rules from a data table, firm-wide memory of approved lines, prompt examples chosen by similarity, agreement between sources recorded (automatic acceptance on agreement stays off), a committed per-account error file for synthetic evals. `docs/increments/increment-8-log.md` | Next |
+| 9 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
+| 10 | Several clients at once: more than one review open per server, with isolation between them (ADR 0010 keeps one review at a time, several per run) | Planned |
+
+Still open from the former increment 5b ("save work as you go", delivered in increment 7):
+raw-cell provenance (`TrialBalanceRow.source`).
 
 ## Follow-ups from the final audit (11 Nov 2026)
 
@@ -518,7 +522,5 @@ code changed. These wait here:
    `mapping_coverage`; a rejected account fails `mappings_final`. Rename it or seed a session
    in which every account is proposed, as the new
    `test_the_demo_reject_step_fails_the_gate_the_script_names` does.
-4. **A local run with the default batch size and timeout fails on a CPU** (40 accounts per
-   request, 300 s). Decide whether `AUDITOR_AI_LLM_BACKEND=local` should default to smaller
-   batches or a longer timeout, or whether `serve` should warn when a batch is larger than
-   the eval rows used.
+(Item 4, the local defaults that failed on a CPU, was closed in increment 7: 10 accounts per
+request and 900 s for the local model, failure-matrix row 70.)
