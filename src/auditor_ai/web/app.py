@@ -331,6 +331,10 @@ NOT_SAVED_MESSAGE = (
     "That decision could not be saved on this computer, so closing the window now would lose "
     "it. Check that the disk is not full; your next decision saves everything again."
 )
+NOT_SIGNED_MESSAGE = (
+    "Sign off this review before starting another trial balance. To leave it unfinished, "
+    "close the window: it is saved and can be continued or discarded next time."
+)
 NOTHING_SAVED_MESSAGE = (
     "There is no unfinished review to continue. Start from the trial balance file."
 )
@@ -565,6 +569,14 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 raise RefusalError(422, "the file was refused", status.message, status.problems)
             raise RefusalError(500, "preparing the review failed", status.message)
         return status
+
+    @api.post("/new")
+    def new_trial_balance() -> StatusOut:
+        """After a sign-off: back to the start screen for the next trial balance, with nothing
+        of this one left in memory (increment 7). Still one review at a time."""
+        if not workspace.start_over():
+            raise RefusalError(409, "the review is not signed off", NOT_SIGNED_MESSAGE)
+        return workspace.status()
 
     @api.post("/saved-review/continue")
     def continue_saved_review() -> StatusOut:

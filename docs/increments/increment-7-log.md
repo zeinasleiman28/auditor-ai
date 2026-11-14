@@ -493,4 +493,33 @@ FAILED tests/unit/test_web_static.py::test_the_statements_are_printed_as_sent_by
 1 failed, 13 passed in 17.43s    (browser: the page was right, the test compared the capitals
                                   of the "Draft" mark; compared without case now)
 14 passed in 17.62s      (uv run pytest -m browser tests/browser)
+=============== 1489 passed, 14 deselected in 150.58s (0:02:30) ===============   (poe check)
+```
+
+### Step 5, part 1: a new trial balance after the sign-off
+
+What changed. After the sign-off the results show a second button, "New trial balance". It
+calls `POST /api/new`: the workspace forgets the signed review and returns to the start screen,
+and the page loads itself again from nothing. The next file is uploaded on the same running
+program. Why: the firm had to close the browser, close the black window and double-click the
+shortcut again for every client.
+
+What it does not change. Still one review at a time: an upload while a review is open is 409 as
+before, and `/api/new` is refused (409, "Sign off this review before starting another trial
+balance...") until the review is signed off, so one stray request cannot throw away the review
+in hand. A review started with the file on the command line has no start screen to return to,
+so it is refused there too and the button is not shown.
+
+Nothing of the signed review stays behind: the workspace drops its state, counters, file name
+and messages; the uploaded copy was already deleted when it was read; the page is reloaded. The
+test uploads a trial balance whose every account name carries a sentinel, signs it off, starts
+over, and then asks every API route: the sentinel and the file name appear in no answer, before
+or after the next upload. The command's exit code still says "signed" when a signed review was
+left for a new one (the workspace counts them).
+
+```
+3 failed, 178 passed in 31.34s   (the test's own sentinel file was malformed: fixed with the csv module)
+4 failed, 2 passed, 76 deselected in 6.48s   (the tests against the code without the change)
+5 passed in 1.58s                (tests/unit/test_web_next.py)
+51 passed in 10.20s              (test_web_static, test_web_continue, test_web_next, test_web_ui_words)
 ```

@@ -144,7 +144,8 @@ def test_every_review_route_is_409_with_a_plain_message_before_a_trial_balance(
     client: TestClient,
 ) -> None:
     for method, path, body in ROUTES:
-        if path in ("/api/status", "/api/upload") or path.startswith("/api/saved-review/"):
+        workspace_routes = ("/api/status", "/api/upload", "/api/new")
+        if path in workspace_routes or path.startswith("/api/saved-review/"):
             continue  # the workspace's own routes: they are for the start screen
         reply = client.request(method, path, json=body)
         assert reply.status_code == 409, (path, reply.text)

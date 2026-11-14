@@ -293,6 +293,14 @@ console.log(JSON.stringify({{
     assert release.count("statementsHtml(") == 1  # one renderer, called once for both views
     assert ">Download Excel<" in release
     assert release.count("btn-accent") == 2  # sign off before, download after: never both
+    # After the sign-off, an uploaded review can be followed by the next trial balance; the
+    # page then loads again from nothing, so nothing of the signed review stays on screen.
+    assert 'S.engagement.saved_as_you_go ? \'<button class="btn" id="so-new"' in release
+    assert ">New trial balance<" in release
+    assert (
+        'if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }'
+        in (read("app.js"))
+    )
 
 
 def test_messages_show_above_the_start_screens() -> None:

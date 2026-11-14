@@ -232,6 +232,8 @@ class Workspace:
     """Where an uploaded review is saved as it goes; None when nothing is saved."""
     notice: str = ""
     """What the start screen says first, until the next review starts."""
+    signed_off: int = 0
+    """Reviews signed off and then left for a new one, in this run of the program."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -273,6 +275,22 @@ class Workspace:
             self.phase = Phase.EMPTY
             self.state = None
             self.notice = notice
+
+    def start_over(self) -> bool:
+        """After a sign-off: forget the review and go back to the start screen, for the next
+        trial balance (increment 7). False while the review is not signed off, and for a review
+        started with the file argument, which has no start screen. Nothing of the review stays
+        in the workspace: its files are already on disk, and the next one starts from empty."""
+        with self.lock:
+            state = self.state
+            signed = self.phase is Phase.READY and state is not None and state.signed is not None
+            if self.pipeline is None or not signed:
+                return False
+            self.signed_off += 1
+            self.phase, self.state = Phase.EMPTY, None
+            self.done = self.total = 0
+            self.message, self.problems, self.notice, self.file_name = "", (), "", ""
+            return True
 
     def discard_saved(self) -> bool:
         """Delete the unfinished review; False when there is none to discard here."""

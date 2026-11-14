@@ -1430,3 +1430,29 @@ def test_serve_without_a_file_exits_0_when_the_uploaded_session_signed_off(
         given[0].finish(state)
 
     assert main(["serve", "--no-browser"], out=io.StringIO(), runner=signs_off) == EXIT_READY
+
+
+def free_port() -> int:
+    """A port nothing listens on, so a test never depends on 8765 being free."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_serve_without_a_file_exits_0_when_a_review_was_signed_before_a_new_one_started(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Increment 7: after a sign-off the workspace starts over, so the signed review is no
+    longer in it when the program stops; the count of signed reviews decides the exit code."""
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+
+    def signs_off_then_starts_over(app: Any, **kwargs: Any) -> None:
+        state = type("State", (), {"signed": object(), "metrics": None})()
+        given[0].finish(state)
+        assert given[0].start_over() is True
+        assert given[0].state is None
+
+    argv = ["serve", "--no-browser", "--port", str(free_port())]
+    assert main(argv, out=io.StringIO(), runner=signs_off_then_starts_over) == EXIT_READY
+    assert main(argv, out=io.StringIO(), runner=RecordingRunner()) == EXIT_BLOCKED  # none signed

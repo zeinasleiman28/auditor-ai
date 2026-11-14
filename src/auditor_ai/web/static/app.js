@@ -553,8 +553,10 @@
     // is the one primary button). After it: the result first, with Download Excel as the one
     // primary button, then the same statements and checks, now signed.
     const done = S.signed || rel.signed;
+    // A review opened from the start screen can be followed by another without a restart.
+    const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">New trial balance</button>' : "";
     const result = done
-      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button></div>`
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button>${another}</div>`
       : "";
     const signoff = done ? "" : `<h3>Sign-off</h3><div class="signoff">
           <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
@@ -641,6 +643,8 @@
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
     if (t.id === "so-download") return downloadWorkbook();
+    // The page is loaded again from nothing, so no line of the signed review stays on screen.
+    if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }
     if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
     if (t.dataset.ack) { await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return loadRelease(); }

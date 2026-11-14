@@ -425,6 +425,7 @@ def test_the_new_messages_use_no_forbidden_word() -> None:
         app_module.NOTHING_SAVED_MESSAGE,
         app_module.UNFINISHED_MESSAGE,
         app_module.CONFIRM_DISCARD_MESSAGE,
+        app_module.NOT_SIGNED_MESSAGE,
         wording.EVENT_LABELS["resume"],
     ]
     assert [(t, forbidden_in(t)) for t in texts if forbidden_in(t)] == []

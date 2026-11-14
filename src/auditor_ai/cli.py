@@ -813,7 +813,8 @@ def _serve_empty(
     finally:
         state = workspace.state
         _report_metrics(args, None if state is None else state.metrics, err)
-    return EXIT_READY if state is not None and state.signed is not None else EXIT_BLOCKED
+    signed = workspace.signed_off > 0 or (state is not None and state.signed is not None)
+    return EXIT_READY if signed else EXIT_BLOCKED
 
 
 def _check_port_is_free(host: str, port: int) -> None:
