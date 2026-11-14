@@ -54,12 +54,14 @@ from auditor_ai.web.queue import (
 )
 from auditor_ai.web.state import (
     AppState,
+    NotSavedError,
     Phase,
     StatusOut,
     UploadForm,
     Workspace,
     display_name,
     read_upload,
+    save_progress,
 )
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
@@ -148,6 +150,8 @@ class EngagementOut(BaseModel):
     """Why no account has a proposal (and what to do), or None once anything was proposed."""
     empty_message: str | None
     """The same, as the page says it (no option name)."""
+    saved_as_you_go: bool
+    """Whether every decision is written to disk as it is made (a lost connection loses none)."""
 
 
 class QueueOut(BaseModel):
@@ -271,6 +275,10 @@ def _not_open_message() -> str:
 
 
 SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
+NOT_SAVED_MESSAGE = (
+    "That decision could not be saved on this computer, so closing the window now would lose "
+    "it. Check that the disk is not full; your next decision saves everything again."
+)
 UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance. Reload the page."
 WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
 
@@ -335,6 +343,17 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         return JSONResponse(
             {"detail": exc.detail, "message": exc.message, "problems": list(exc.problems)},
             status_code=exc.status,
+        )
+
+    @app.exception_handler(NotSavedError)
+    async def not_saved(request: Request, exc: NotSavedError) -> Response:
+        return JSONResponse(
+            {
+                "detail": "the review could not be saved",
+                "message": NOT_SAVED_MESSAGE,
+                "problems": [],
+            },
+            status_code=500,
         )
 
     @app.middleware("http")
@@ -514,6 +533,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 )
             ),
             empty_message=EMPTY_MESSAGE if reason is not None else None,
+            saved_as_you_go=state.saves_to is not None,
         )
 
     @api.get("/queue")
@@ -560,6 +580,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             except ReviewError as exc:
                 raise RefusalError(400, str(exc), review_message(exc)) from exc
             record(state, body.action, code, old=old, new=current_line(state, code), note=body.note)
+            save_progress(state)
             return DecisionOut(
                 row=RowOut.model_validate(row_for(state, code)),
                 counts=tally(state),
@@ -593,6 +614,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 except ReviewError as exc:  # pragma: no cover (every code was checked above)
                     raise RefusalError(400, str(exc), review_message(exc)) from exc
                 record(state, body.action, code, old=old, new=current_line(state, code), note=None)
+            save_progress(state)
             return BulkOut(applied=len(codes), counts=tally(state))
 
     @api.post("/lines/{line_id}/approve")
@@ -641,6 +663,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 record(
                     state, "group-approve", code, old=old, new=current_line(state, code), note=None
                 )
+            save_progress(state)
             return BulkOut(applied=len(codes), counts=tally(state))
 
     def release_view(state: AppState) -> ReleaseOut:
@@ -689,6 +712,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             except ReviewError as exc:
                 raise RefusalError(400, str(exc), review_message(exc)) from exc
             record(state, "acknowledge", "", old=body.line_id, new=body.line_id, note=None)
+            save_progress(state)
             return release_view(state)
 
     @api.post("/sign-off")
@@ -741,6 +765,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             ) from exc
         state.signed = result
         record(state, "sign-off", "", old=None, new=None, note=None)
+        if state.saves_to is not None:  # signed and written: nothing is left to continue
+            state.saves_to.discard()
         return sign_off_out(result)
 
     def export_again(state: AppState, signed: SignOffResult) -> SignOffOut:

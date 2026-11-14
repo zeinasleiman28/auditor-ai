@@ -1210,6 +1210,19 @@ def test_serve_without_a_file_starts_an_empty_workspace(
     assert summary_lines(err) == []
 
 
+def test_an_uploaded_review_is_saved_in_the_private_folder_a_file_argument_is_not(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), "serve", "--no-browser")
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
+    workspace, with_file = given
+    assert workspace.saves_to.path == private_dir / "review-in-progress.json"
+    assert with_file.saves_to is None  # the command-line path is not saved as it goes
+    assert not private_dir.exists()  # nothing is written until there is a review
+
+
 @pytest.mark.parametrize(
     "extra",
     [

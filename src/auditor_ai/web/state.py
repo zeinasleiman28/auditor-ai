@@ -22,7 +22,7 @@ import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import date
 from enum import StrEnum
 from pathlib import Path
@@ -31,6 +31,7 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from auditor_ai.config import get_settings
+from auditor_ai.domain import MappingDecision
 from auditor_ai.ingest import (
     ENGLISH,
     FRENCH_POINT,
@@ -44,6 +45,13 @@ from auditor_ai.mapping.saved import ClientId
 from auditor_ai.observability import log_failure
 from auditor_ai.observability.metrics import RunMetrics
 from auditor_ai.review import ReleaseStore, ReviewSession, SignOffResult
+from auditor_ai.review.progress import (
+    FORMAT_VERSION,
+    ProgressStore,
+    SavedEvent,
+    SavedReview,
+    tb_digest,
+)
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog
 from auditor_ai.web.wording import plain_ingest_problem
@@ -104,6 +112,14 @@ class AppState:
     correction could land between the sign-off's gates and its save, and the saved mappings
     would not describe the signed statements (Codex audit, item 2).
     """
+    saves_to: ProgressStore | None = None
+    """Where this review is saved after every accepted change (increment 7); None for a review
+    started with the file on the command line, which is not saved as it goes."""
+    proposals: tuple[MappingDecision, ...] = field(init=False)
+    """The suggestions as they stood when the review opened: what the saved file replays from."""
+
+    def __post_init__(self) -> None:
+        self.proposals = tuple(self.session.decisions)
 
 
 class UploadForm(BaseModel):
@@ -184,6 +200,8 @@ class Workspace:
     problems: tuple[str, ...] = ()
     file_name: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock)
+    saves_to: ProgressStore | None = None
+    """Where an uploaded review is saved as it goes; None when nothing is saved."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -267,10 +285,48 @@ def _review(
 ) -> None:
     try:
         state = pipeline.review(form, result, token=workspace.token, progress=workspace.progress)
+        state.file_name = workspace.file_name
+        state.saves_to = workspace.saves_to
+        save_progress(state)  # before any decision: the suggestions took the AI minutes to make
     except Exception as exc:
         # Logged first: whoever sees ``failed`` may read the log at once (failure-matrix row 59).
         log_failure("review_failed", exc, with_traceback=True)
         workspace.fail(FAILED_MESSAGE)
         return
-    state.file_name = workspace.file_name
     workspace.finish(state)
+
+
+class NotSavedError(Exception):
+    """The review could not be written to the disk; the decision stands in memory only."""
+
+
+def snapshot(state: AppState) -> SavedReview:
+    """The review as the saved file holds it: the opening suggestions and the audit trail."""
+    session = state.session
+    return SavedReview(
+        format_version=FORMAT_VERSION,
+        tb_sha256=tb_digest(session.tb),
+        client_id=session.client_id,
+        reviewer=session.reviewer,
+        file_name=state.file_name,
+        tb=session.tb,
+        proposals=state.proposals,
+        abstained=session.abstained,
+        notes=tuple((note.row, note.message) for note in state.notes),
+        events=tuple(SavedEvent(**asdict(event)) for event in state.events.all()),
+        propose_summary=state.propose_summary,
+        agent_ran=state.agent_ran,
+        saved_found=state.saved_found,
+    )
+
+
+def save_progress(state: AppState) -> None:
+    """Write the review as it stands, when this review is saved as it goes. A failure is
+    logged by its class (a path may name the client) and raised as ``NotSavedError``."""
+    if state.saves_to is None:
+        return
+    try:
+        state.saves_to.save(snapshot(state))
+    except OSError as exc:
+        log_failure("save_failed", exc)
+        raise NotSavedError from exc

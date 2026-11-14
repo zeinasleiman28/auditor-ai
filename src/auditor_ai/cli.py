@@ -89,6 +89,7 @@ from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
+from auditor_ai.review.progress import ProgressStore
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 from auditor_ai.web import server
@@ -770,7 +771,11 @@ def _serve_empty(
         )
     if args.agent:
         _llm_client()  # a missing backend is refused before the URL, as with a file
-    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=CliPipeline(args, ctx))
+    workspace = Workspace(
+        token=secrets.token_urlsafe(32),
+        pipeline=CliPipeline(args, ctx),
+        saves_to=ProgressStore.from_settings(),
+    )
     config = _start_server(args, workspace.token, out)
     try:
         server.run(create_app(workspace), config, runner=runner)

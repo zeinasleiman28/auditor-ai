@@ -326,4 +326,55 @@ FAILED tests/unit/test_observability_log.py::test_log_failure_writes_package_rel
 FAILED tests/unit/test_observability_log.py::test_log_failure_writes_package_relative_paths_never_the_machine_path[auditor_ai.web-__init__.py-auditor_ai/web/__init__.py]
 2 failed, 8 passed in 0.20s
 44 passed in 3.06s       (test_observability_log, test_web_upload)
+=============== 1413 passed, 14 deselected in 112.89s (0:01:52) ===============   (poe check)
 ```
+
+### Step 3, part 1: the review is saved after every decision
+
+What changed. A new module, `review/progress.py`, defines the saved-work file
+(`<private folder>/review-in-progress.json`, the fields listed in the plan) and its store. After
+every accepted change (a decision, a bulk or group approval, an acknowledged change) the web
+layer writes the whole review to a temporary file beside the final one, flushes it to the disk
+and moves it into place with `os.replace`; an uploaded review is also written the moment its
+suggestions exist, before any decision, because they cost the AI minutes to make. After a
+sign-off the file is deleted. A review started with the file on the command line is not saved
+(ASSUMPTION-4), and the page is told which case it is in (`saved_as_you_go`).
+
+Why it is built this way. The file holds the suggestions as the review opened and the list of
+what the accountant did, not the current decisions. Opening it re-applies each action through
+the same `ReviewSession` methods the live review used. So the file cannot describe a review
+that the accountant's own actions could not have produced, and "resume equals uninterrupted" is
+true by construction, not by a comparison that could drift. `os.replace` swaps a file in one
+step, so a crash or a power cut leaves the old file or the new one, never half a file.
+
+If the disk refuses a save, the decision stands in memory, the reply says so in plain words
+("That decision could not be saved on this computer, so closing the window now would lose it.
+Check that the disk is not full; your next decision saves everything again."), the log gets
+`save_failed: OSError` and nothing else, and the file of the last good save is untouched.
+
+One name changed on the way: the store sits on the workspace as `saves_to`, because `progress`
+is already the name of its "done of total" callback.
+
+The property test (any sequence of up to eight actions, then save, load and replay, gives the
+live session back: decisions in the same order, acknowledged changes, trial balance, audit
+trail) was written after the code, so it was proved by breaking the code once: with
+`group-approve` replayed as a rejection it fails on the smallest case, one group approval.
+
+```
+ERROR tests/unit/test_review_progress.py     (ModuleNotFoundError: auditor_ai.review.progress)
+26 passed in 1.46s
+8 failed, 1 passed in 1.51s      (tests/unit/test_web_resume.py, before the web layer saved)
+FAILED tests/unit/test_cli.py::test_an_uploaded_review_is_saved_in_the_private_folder_a_file_argument_is_not
+110 passed in 14.70s             (test_cli, test_web_resume, test_review_progress)
+FAILED tests/unit/test_web_resume.py::test_save_then_load_gives_the_session_back_whatever_was_decided
+FAILED tests/unit/test_review_progress.py::test_recorded_actions_are_re_applied_through_the_session
+2 failed, 34 passed in 18.46s    (the deliberate break; restored)
+========== 1 failed, 1449 passed, 14 deselected in 139.17s (0:02:19) ==========   (poe check, first try)
+```
+
+That first full check failed, on the new property test, with `actions=[('bulk', [])]`: an empty
+selection records nothing but still writes the file. The code is right (a saved file with no
+action in it is normal: it is what exists right after an upload); the test had assumed "no
+action, no file". It now states the real rule, "every recorded action is on disk". The test was
+then made cheap enough for CI's 200 examples (one application for the module, the disk flush
+skipped inside this test only): 0.6 s locally, 24 s at 200 examples on this machine.
