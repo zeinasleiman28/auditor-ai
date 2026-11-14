@@ -177,9 +177,16 @@ Run `uv run poe check` before declaring any change done.
   `main`, and green CI before merging. Branch protection is not enforced yet
   (it needs GitHub Pro on a private repo), so this is a convention to follow
   without exception until it is.
-- **Pushing, PRs and merging.** Claude may push a branch, open a PR and merge
-  it, but must ask Zeina first every time and wait for her yes; if she says
-  no, it stops. Merge only when every CI check is green, using a merge commit
+- **Commit small, push at once.** One commit per finished behaviour (its test
+  and its code together), as soon as `uv run poe check` is green. Push the
+  feature branch right after every commit, without asking. The message is a
+  Conventional Commit that says what changed and why in plain words
+  (`fix(web): change-line picker has no default selection`), never "wip",
+  "update" or "fixes". No empty commits and no splitting one change into
+  several commits to raise the count.
+- **PRs and merging.** Claude may open a PR and merge it, but must ask Zeina
+  first every time and wait for her yes; if she says no, it stops. Merge only
+  when every CI check is green, using a merge commit
   (`gh pr merge <n> --merge`). Claude still never pushes to `main` directly,
   and never adds an attribution line (no Co-Authored-By, no "Generated with").
 - **Dependabot PRs are never merged.** Zeina must be the only commit author.
@@ -330,8 +337,8 @@ Now wait. Don't start.
 ### 3. Match the effort to the damage
 
 A typo, a rename, twenty lines with one obvious right answer: just do it.
-"Just do it" means write the code; committing still waits for my approval of
-the commit message.
+"Just do it" means write the code, commit it with a clear message and push
+the branch (see Git workflow); no approval needed for the commit message.
 
 A new module, a schema change, deleting things, or anything touching
 money/Decimal math, the builder, release gates, triage rules, or ingest of
