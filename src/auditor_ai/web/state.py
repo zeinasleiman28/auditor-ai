@@ -268,8 +268,9 @@ def _review(
     try:
         state = pipeline.review(form, result, token=workspace.token, progress=workspace.progress)
     except Exception as exc:
-        workspace.fail(FAILED_MESSAGE)
+        # Logged first: whoever sees ``failed`` may read the log at once (failure-matrix row 59).
         log_failure("review_failed", exc, with_traceback=True)
+        workspace.fail(FAILED_MESSAGE)
         return
     state.file_name = workspace.file_name
     workspace.finish(state)

@@ -25,6 +25,7 @@ from auditor_ai.domain import TrialBalance
 from auditor_ai.ingest import IngestOptions, IngestResult, load_trial_balance
 from auditor_ai.ingest import reader as reader_module
 from auditor_ai.taxonomy import Taxonomy
+from auditor_ai.web import state as state_module
 from auditor_ai.web.app import TOKEN_HEADER, AppState, create_app
 from auditor_ai.web.state import Phase, UploadForm, Workspace, display_name
 
@@ -429,6 +430,24 @@ def test_a_failing_review_ends_failed_with_a_plain_message_and_logs_only_the_cla
     assert "Sample Trading" not in logged
     # The start screen is open again.
     assert upload(client, SMALL.read_bytes()).status_code == 200
+
+
+def test_a_failure_is_logged_before_the_phase_turns_failed(
+    canned: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever sees ``failed`` may read the log at once, so the line must already be there
+    (the review runs on its own thread; failure-matrix row 59)."""
+    pipeline = FakePipeline(canned)
+    pipeline.raise_in_review = RuntimeError("boom")
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline)
+    seen: list[tuple[str, Phase]] = []
+    monkeypatch.setattr(
+        state_module, "log_failure", lambda event, exc, **_: seen.append((event, workspace.phase))
+    )
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
+    assert upload(client, SMALL.read_bytes()).status_code == 200
+    wait_for(client, "failed")
+    assert seen == [("review_failed", Phase.WORKING)]
 
 
 def test_a_read_that_breaks_for_another_reason_is_500_with_the_plain_message(
