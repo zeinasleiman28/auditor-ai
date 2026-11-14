@@ -3,6 +3,7 @@ keys are always there, the handler is installed once, and the web layer installs
 
 import json
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -135,6 +136,46 @@ def test_log_failure_can_add_the_frames_it_passed_through_but_still_not_the_text
     assert "SENTINELSHEET" not in err
     assert "987654" not in err
     assert set(data) <= ALLOWED_KEYS
+
+
+@pytest.mark.parametrize(
+    ("module", "file_name", "shown"),
+    [
+        ("auditor_ai.web.state", "state.py", "auditor_ai/web/state.py"),
+        ("auditor_ai.web", "__init__.py", "auditor_ai/web/__init__.py"),
+    ],
+)
+def test_log_failure_writes_package_relative_paths_never_the_machine_path(
+    module: str,
+    file_name: str,
+    shown: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """On the firm's machine the project folder sits under the Windows user's name, which is
+    personal data (increment 7, step 2). A frame of this package is written as its path below
+    the package; any other frame as its module's name; the path on the machine never."""
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "WARNING")
+    get_settings.cache_clear()
+    machine_path = "C:\\Users\\SENTINELUSER\\Desktop\\Ai Auditor\\src\\auditor_ai\\web\\"
+    source = "def review():\n    raise RuntimeError('SENTINELSHEET 987654.321')\n"
+    scope: dict[str, object] = {"__name__": module}
+    exec(compile(source, machine_path + file_name, "exec"), scope)  # noqa: S102 (a literal above)
+    try:
+        scope["review"]()  # type: ignore[operator]
+    except RuntimeError as exc:
+        log_failure("review_failed", exc, with_traceback=True)
+    err = capsys.readouterr().err
+    event = json.loads(err)["event"]
+    assert "SENTINELUSER" not in err
+    assert "Users" not in err
+    assert "\\" not in event
+    assert f'File "{shown}", line 2, in review' in event
+    # This test's own frame is outside the package: its module's name, the line, the function.
+    here = "test_log_failure_writes_package_relative_paths_never_the_machine_path"
+    assert re.search(rf'File "{re.escape(__name__)}", line \d+, in {here}', event)
+    assert Path(__file__).name not in err
+    assert "SENTINELSHEET" not in err
 
 
 def test_the_web_layer_never_touches_the_logger() -> None:

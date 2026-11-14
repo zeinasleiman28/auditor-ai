@@ -305,4 +305,25 @@ FAILED tests/browser/test_change_line_picker.py::test_the_picker_opens_with_noth
 1 failed in 2.44s        (against the old script: a line was pre-chosen)
 83 passed in 6.23s       (test_web_app, test_web_static, test_web_ui_words)
 14 passed in 24.41s      (uv run pytest -m browser tests/browser)
+=============== 1411 passed, 14 deselected in 113.27s (0:01:53) ===============   (poe check)
+```
+
+### Step 2: log lines carry no machine paths
+
+What changed. `observability.log_failure` no longer writes the file path Python reports for a
+frame. A frame of this package is written as its path below the package, built from the
+module's name (`File "auditor_ai/web/state.py", line 272, in _review`); a frame of any other
+code as its module's name (`File "openpyxl.reader.excel", line 91, in load`). Why: on 13 Nov the
+log held `C:\Desktop\Ai Auditor\src\...`; on the firm's machine the project folder sits under
+`C:\Users\<name>\`, and a person's name is personal data that the log must not carry. The line
+and the function are kept for every frame (ASSUMPTION-2): they say where it failed and hold
+nothing about the machine, and an existing test asserts them for a frame outside the package.
+The test compiles code under `C:\Users\SENTINELUSER\...` so the old output is proved to leak.
+16 source lines (expected 25).
+
+```
+FAILED tests/unit/test_observability_log.py::test_log_failure_writes_package_relative_paths_never_the_machine_path[auditor_ai.web.state-state.py-auditor_ai/web/state.py]
+FAILED tests/unit/test_observability_log.py::test_log_failure_writes_package_relative_paths_never_the_machine_path[auditor_ai.web-__init__.py-auditor_ai/web/__init__.py]
+2 failed, 8 passed in 0.20s
+44 passed in 3.06s       (test_observability_log, test_web_upload)
 ```
