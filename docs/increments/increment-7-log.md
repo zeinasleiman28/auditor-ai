@@ -660,4 +660,44 @@ About 15 source lines.
 FAILED tests/unit/test_factory.py::test_backend_local_builds_the_local_client_from_settings
 3 failed, 173 passed in 22.56s   (test_cli: the three one-request tests, before their fixture set the size)
 1533 passed in 78.13s (0:01:18)  (the whole suite, no coverage)
+=============== 1533 passed, 14 deselected in 167.30s (0:02:47) ===============   (poe check)
+```
+
+### Step 7, part 2: first-run checks, in plain words
+
+What changed. Each time the start screen is about to be shown, the program asks this computer
+three questions, and if an answer is no, the page shows a card "Before you start" instead of
+the upload form, with one primary button, "Check again":
+
+| Question | How it is asked | What the page says |
+|---|---|---|
+| Can the folder where reviews are saved be written? | create the folder if missing, create and delete a temporary file in it | "The folder where reviews are saved cannot be written to. Ask whoever installed the program to check it: step 8 of the setup guide. Then press Check again." |
+| Does the AI program answer? | one GET to the local model server, 5 seconds, no body | "The AI program on this computer is not answering. Start it (Ollama, in the Start menu), or see step 2 of the setup guide. Then press Check again." |
+| Does it have the configured AI? | the same reply: the list of installed models | "The AI program is running, but the AI itself is not downloaded yet: step 3 of the setup guide. Then press Check again." |
+
+Why: with the AI program off, the review used to open with nineteen accounts and "Nothing left
+to check here"; the accountant could not tell "the AI is off" from "the AI had nothing to say".
+Catching it before the upload saves the wait and the confusion. The two AI questions are asked
+only when the program was started with the AI and the local model (the desktop launcher); the
+request carries nothing about any account and goes through the same host guard as every
+request. Nothing is checked while a review is open.
+
+The step numbers in the sentences are checked by a test against the headings of
+`docs/firm-deployment.md` ("the setup guide" on screen: a file path is a developer word).
+
+A second double-click on the shortcut. The port is then taken, and the program used to print
+only a developer's line and close. It now also says "Auditor AI is already open on this
+computer. Use its browser window, or close its black window and start it again.", and the
+launcher keeps the black window open until a key is pressed when the program did not start
+(exit code 2 or above), so the sentence can be read. It cannot open the existing page itself:
+the page's key was shown once, to the first window, and is kept nowhere.
+
+`LocalClient.installed_models` is new; the request-and-errors part of `complete` moved into a
+shared `_open` so both fail the same way (one request, no retry).
+
+```
+19 failed, 4 passed, 203 deselected in 7.61s   (before any of it existed)
+73 passed in 0.22s       (tests/unit/test_local_client.py)
+231 passed in 21.21s     (test_cli, test_local_client, test_web_upload, test_web_static, test_web_ui_words)
+10 passed in 0.85s       (tests/unit/test_docs_commands.py, with the launcher's pause)
 ```

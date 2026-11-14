@@ -63,6 +63,22 @@ EVENT_LABELS = {
     "resume": "Review continued",
     "without-last-period": "Continued without last period's choices",
 }
+SETUP_MESSAGES = {
+    "ai_not_answering": (
+        "The AI program on this computer is not answering. Start it (Ollama, in the Start "
+        "menu), or see step 2 of the setup guide. Then press Check again."
+    ),
+    "ai_not_installed": (
+        "The AI program is running, but the AI itself is not downloaded yet: step 3 of the "
+        "setup guide. Then press Check again."
+    ),
+    "folder_not_writable": (
+        "The folder where reviews are saved cannot be written to. Ask whoever installed the "
+        "program to check it: step 8 of the setup guide. Then press Check again."
+    ),
+}
+"""What is missing on this computer before any upload (increment 7), by the kind the pipeline
+reports. The setup guide is ``docs/firm-deployment.md``; a test checks each step exists."""
 SAME_AS_LAST_PERIOD = "Same as last period"
 CHANGED_SINCE_LAST_PERIOD = "Changed since last period"
 

@@ -44,6 +44,8 @@ class FakeLocalModel:
     """The OpenAI wire shape, answering every account with its truth line."""
 
     def open(self, http: object, timeout: float) -> FakeBody:
+        if getattr(http, "data", None) is None:  # the first-run check: which models are there
+            return FakeBody(json.dumps({"data": [{"id": "fake"}]}).encode("utf-8"))
         sent = json.loads(getattr(http, "data").decode("utf-8"))  # noqa: B009 (http is Any)
         accounts = json.loads(sent["messages"][1]["content"])["accounts"]
         mappings = [

@@ -24,6 +24,9 @@ _SERVER_ERROR = 500
 
 _ALLOWED_HOSTS = "localhost, 127.0.0.0/8, ::1, 10/8, 172.16/12, 192.168/16"
 
+PROBE_TIMEOUT_SECONDS = 5.0
+"""How long the start screen waits to learn which models the server has."""
+
 
 def _http_only_opener() -> urllib.request.OpenerDirector:
     """An opener that knows http and https only, so a file:// or ftp:// URL cannot be opened.
@@ -119,9 +122,32 @@ class LocalClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        data = self._open(http, self.timeout_seconds)
+        if self.api == "ollama":
+            return _ollama_reply(data, self.model)
+        return _reply(data, self.model)
+
+    def installed_models(self) -> list[str]:
+        """The model tags the server says it has, for the first-run checks (increment 7): one
+        GET with a short wait and no body, to the host checked at construction. Nothing about
+        any account is sent. Fails as a request does; a body that lists no models is
+        ``SCHEMA``."""
+        if self.api == "ollama":
+            url, key, name = f"{_without_v1(self.base_url)}/api/tags", "models", "name"
+        else:
+            url, key, name = f"{self.base_url.rstrip('/')}/models", "data", "id"
+        http = urllib.request.Request(url, method="GET")  # noqa: S310 (as in ``complete``)
+        data = self._open(http, PROBE_TIMEOUT_SECONDS)
         try:
-            with _HTTP_ONLY.open(http, timeout=self.timeout_seconds) as response:
-                data = json.loads(response.read().decode("utf-8"))
+            return [str(item[name]) for item in data[key]]
+        except (KeyError, TypeError) as exc:
+            raise LLMError(LLMErrorKind.SCHEMA, "response lists no models") from exc
+
+    def _open(self, http: urllib.request.Request, timeout: float) -> Any:
+        """One request, its JSON body back; every failure as an ``LLMError`` kind."""
+        try:
+            with _HTTP_ONLY.open(http, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             raise self._http_error(exc.code) from exc
         except TimeoutError as exc:
@@ -130,9 +156,6 @@ class LocalClient:
             raise LLMError(LLMErrorKind.CONNECTION) from exc
         except json.JSONDecodeError as exc:
             raise LLMError(LLMErrorKind.INVALID_JSON, "response body is not JSON") from exc
-        if self.api == "ollama":
-            return _ollama_reply(data, self.model)
-        return _reply(data, self.model)
 
     def _http_error(self, status: int) -> LLMError:
         if status == _NOT_FOUND:

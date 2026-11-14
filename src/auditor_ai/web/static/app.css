@@ -290,6 +290,8 @@ code{font-family:var(--mono);font-size:11.5px}
 .pbar i{display:block;height:100%;width:0;background:var(--accent)}
 .problems{margin:0 0 8px;padding:10px 14px 10px 28px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-family:var(--mono);font-size:11.5px;max-height:260px;overflow:auto}
 .problems li{margin:2px 0}
+.problems.plain{font-family:inherit;font-size:13px;line-height:1.5}
+.problems.plain li{margin:6px 0}
 
 /* ---------- help and the connection banner ---------- */
 .help{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(16,24,40,.35);z-index:28}

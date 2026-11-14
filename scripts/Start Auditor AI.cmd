@@ -20,3 +20,8 @@ if not exist ".env" (
 set AUDITOR_AI_LLM_BACKEND=local
 echo Keep this window open while you work. Close it once you have signed off.
 uv run auditor-ai serve --agent
+if errorlevel 2 (
+  echo.
+  echo The program did not start. Read the lines above, then press a key to close this window.
+  pause
+)

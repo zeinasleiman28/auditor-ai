@@ -628,6 +628,7 @@
   document.addEventListener("click", guarded(async (ev) => {
     const t = ev.target.closest("button, .row, #select-all");
     if (!t) return;
+    if (t.id === "check-again") return refreshStatus();
     if (t.id === "try-again") return showStart();
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();
@@ -763,7 +764,15 @@
 
   function showScreen(which) {
     // "start", "working", "failed", "unfinished", or null for the review itself.
-    for (const id of ["start", "working", "failed", "unfinished"]) $(id).classList.toggle("hidden", id !== which);
+    for (const id of ["start", "working", "failed", "unfinished", "setup"]) $(id).classList.toggle("hidden", id !== which);
+  }
+
+  function setupHtml(problems) {
+    // What is missing on this computer before a trial balance can be reviewed, in the
+    // server's own sentences (each names the step of the setup guide). One action: check again.
+    return `<h1>Before you start</h1><p class="lead">Something on this computer needs attention first.</p>` +
+      `<ul class="problems plain">${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` +
+      '<div class="actions"><button class="btn btn-accent" id="check-again" type="button">Check again</button></div>';
   }
 
   function unfinishedHtml(saved, notice, asking) {
@@ -823,7 +832,11 @@
     S.saved = status.saved || null;
     S.notice = status.notice || "";
     S.clients = status.clients || [];
-    if (status.phase === "ready") {
+    if (status.setup && status.setup.length) {
+      // Before anything else: nothing can be reviewed until this computer is ready.
+      $("setup-card").innerHTML = setupHtml(status.setup);
+      showScreen("setup");
+    } else if (status.phase === "ready") {
       showScreen(null);
       S.ready = true;
       await loadQueue();

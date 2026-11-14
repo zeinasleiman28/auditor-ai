@@ -57,7 +57,7 @@ from auditor_ai.review.progress import (
 from auditor_ai.statements import ReleaseResult
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog, ReviewEvent
-from auditor_ai.web.wording import plain_ingest_problem
+from auditor_ai.web.wording import SETUP_MESSAGES, plain_ingest_problem
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx"}
 """What an uploaded file may be called, by its last extension; the temporary file takes
@@ -226,6 +226,9 @@ class StatusOut(BaseModel):
     can_continue_without_last_period: bool = False
     """The upload stopped because last period's choices could not be read, and is waiting for
     the accountant: stop (the default) or continue without them."""
+    setup: tuple[str, ...] = ()
+    """What is missing on this computer before a trial balance can be reviewed (the AI program
+    not answering, the AI not downloaded, the private folder not writable), as sentences."""
 
 
 def known_clients(releases: ReleaseStore) -> tuple[ClientOut, ...]:
@@ -303,6 +306,9 @@ class Workspace:
     decides (continue without them) or starts again."""
     claimed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     """When the upload in hand arrived."""
+    setup: Callable[[], Sequence[str]] | None = None
+    """Asks this computer what is missing (kinds of ``wording.SETUP_MESSAGES``); asked each
+    time the start screen is shown, never while a review is open."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -415,6 +421,7 @@ class Workspace:
         releases = self.releases
         at_start = self.phase in (Phase.EMPTY, Phase.FAILED)
         clients = known_clients(releases) if at_start and releases is not None else ()
+        missing = self.setup() if at_start and self.setup is not None else ()
         with self.lock:
             return StatusOut(
                 phase=self.phase,
@@ -434,6 +441,7 @@ class Workspace:
                 notice=self.notice,
                 clients=clients,
                 can_continue_without_last_period=self.pending is not None,
+                setup=tuple(SETUP_MESSAGES[kind] for kind in missing),
             )
 
 

@@ -369,6 +369,26 @@ def test_a_row_says_same_or_changed_since_last_period() -> None:
     assert "<dt>Last period</dt>" in panel
 
 
+def test_the_setup_card_lists_what_is_missing_and_offers_check_again(tmp_path: Path) -> None:
+    """Increment 7, step 7: before any upload, what is missing on this computer, in the
+    server's own sentences, with one primary button."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("setupHtml")}
+console.log(JSON.stringify(setupHtml(["The AI program is not answering. <x>", "The folder."])));
+"""
+    card = run_node(tmp_path, script)
+    assert "<h1>Before you start</h1>" in card
+    assert "<li>The AI program is not answering. &lt;x></li><li>The folder.</li>" in card
+    assert card.count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="check-again"[^>]*>Check again<', card)
+    js = read("app.js")
+    assert 'if (t.id === "check-again") return refreshStatus();' in js
+    status = js_function("refreshStatus")
+    assert "status.setup" in status  # shown before the start screen, whatever else waits
+    assert 'id="setup"' in read("index.html")
+
+
 def test_messages_show_above_the_start_screens() -> None:
     """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
     with no file showed nothing. The message and the connection banner are above it now."""

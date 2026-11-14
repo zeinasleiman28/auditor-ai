@@ -1614,3 +1614,110 @@ def test_serve_without_a_file_exits_0_when_a_review_was_signed_before_a_new_one_
     argv = ["serve", "--no-browser", "--port", str(free_port())]
     assert main(argv, out=io.StringIO(), runner=signs_off_then_starts_over) == EXIT_READY
     assert main(argv, out=io.StringIO(), runner=RecordingRunner()) == EXIT_BLOCKED  # none signed
+
+
+def test_the_launcher_path_says_the_program_is_already_open_on_a_busy_port(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    """Increment 7: a second double-click on the desktop shortcut. The first window still
+    holds the port, so the second says, in plain words, that the program is already open; the
+    line for the developer stays, and no key is printed."""
+    runner = RecordingRunner()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        code, out, err = serve(runner, "serve", "--no-browser", "--port", str(port))
+    assert code == EXIT_USAGE
+    assert runner.calls == []
+    assert "#token=" not in out
+    assert f"port {port} is in use" in err  # the existing line, unchanged
+    assert (
+        f"{get_settings().app_name} is already open on this computer. Use its browser window, "
+        "or close its black window and start it again."
+    ) in err
+    # A review started with a file argument is the developer's path: no such sentence there.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        code, out, err = serve(runner, *SERVE_ARGS, "--no-browser", "--port", str(port))
+    assert code == EXIT_USAGE
+    assert "already open on this computer" not in err
+
+
+# --- First-run checks: what the start screen is told before any upload (increment 7) ---------
+
+
+class ModelList:
+    """A local server asked only which models it has; ``down`` means nothing answers."""
+
+    def __init__(self, names: list[str], *, down: bool = False) -> None:
+        self.names = names
+        self.down = down
+        self.asked: list[str] = []
+
+    def open(self, http: Any, timeout: float) -> FakeBody:
+        self.asked.append(f"{http.get_method()} {http.full_url}")
+        if self.down:
+            raise urllib.error.URLError("connection refused")
+        return FakeBody(json.dumps({"data": [{"id": name} for name in self.names]}).encode())
+
+
+def started_with_the_ai(monkeypatch: pytest.MonkeyPatch, server: ModelList) -> Any:
+    """``serve --agent`` on the local backend, as the desktop launcher starts it."""
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    code, _, err = serve(
+        RecordingRunner(), "serve", "--agent", "--no-browser", "--port", str(free_port())
+    )
+    assert code == EXIT_BLOCKED, err  # it starts: a model that is down is said on the page
+    return given[0]
+
+
+def test_nothing_is_missing_when_the_ai_answers_and_the_folder_can_be_written(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList(["bge-m3", "qwen2.5:7b-instruct"])
+    workspace = started_with_the_ai(monkeypatch, server)
+    assert server.asked == []  # nothing is asked until the start screen asks
+    assert workspace.setup() == []
+    assert server.asked == ["GET http://127.0.0.1:11434/v1/models"]
+    assert private_dir.is_dir()  # the private folder is there for the first saved review
+    assert list(private_dir.iterdir()) == []  # and the check left nothing in it
+
+
+def test_an_ai_program_that_does_not_answer_is_one_problem(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = started_with_the_ai(monkeypatch, ModelList([], down=True))
+    assert workspace.setup() == ["ai_not_answering"]
+
+
+def test_a_model_that_is_not_downloaded_is_another(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = started_with_the_ai(monkeypatch, ModelList(["llama3:8b"]))
+    assert workspace.setup() == ["ai_not_installed"]
+
+
+def test_a_private_folder_that_cannot_be_written_is_said_first(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private_dir.parent.mkdir(parents=True, exist_ok=True)
+    private_dir.write_text("a file where the folder should be", encoding="utf-8")
+    workspace = started_with_the_ai(monkeypatch, ModelList([], down=True))
+    assert workspace.setup() == ["folder_not_writable", "ai_not_answering"]
+
+
+def test_without_the_ai_only_the_folder_is_checked(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList([], down=True)
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    workspace, _ = upload_pipeline(monkeypatch)  # serve with no --agent
+    assert workspace.setup() == []
+    assert server.asked == []  # no AI was asked for, so none is looked for

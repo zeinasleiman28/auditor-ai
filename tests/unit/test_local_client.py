@@ -399,6 +399,51 @@ def test_the_real_opener_cannot_open_file_urls() -> None:
         local_client_module._HTTP_ONLY.open("file:///etc/hosts", timeout=1)
 
 
+# --- What the server has installed (the first-run checks, increment 7) -------------------------
+
+
+def test_installed_models_asks_the_server_once_with_a_short_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = {"object": "list", "data": [{"id": "qwen3"}, {"id": "bge-m3"}]}
+    client, calls = local_client(monkeypatch, listed)
+    assert client.installed_models() == ["qwen3", "bge-m3"]
+    ((http, timeout),) = calls
+    assert http.full_url == "http://localhost:11434/v1/models"
+    assert http.get_method() == "GET"
+    assert http.data is None  # nothing about any account is sent
+    assert timeout == 5.0  # a start-screen check waits seconds, not the 7.5 of a request
+
+
+def test_installed_models_in_the_ollama_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = fake_opener(monkeypatch, {"models": [{"name": "qwen2.5:7b-instruct"}]})
+    client = LocalClient("http://127.0.0.1:11434/v1", "m", api="ollama")
+    assert client.installed_models() == ["qwen2.5:7b-instruct"]
+    assert calls[0][0].full_url == "http://127.0.0.1:11434/api/tags"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (urllib.error.URLError("refused"), LLMErrorKind.CONNECTION),
+        (TimeoutError(), LLMErrorKind.TIMEOUT),
+        (urllib.error.HTTPError("u", 500, "boom", {}, None), LLMErrorKind.SERVER_ERROR),  # type: ignore[arg-type]
+        (b"<html>not json", LLMErrorKind.INVALID_JSON),
+        ({"data": "not a list of models"}, LLMErrorKind.SCHEMA),
+        ({"something": "else"}, LLMErrorKind.SCHEMA),
+        ([1, 2], LLMErrorKind.SCHEMA),
+    ],
+)
+def test_installed_models_fails_as_a_request_does(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, kind: LLMErrorKind
+) -> None:
+    client, calls = local_client(monkeypatch, outcome)
+    with pytest.raises(LLMError) as exc_info:
+        client.installed_models()
+    assert exc_info.value.kind is kind
+    assert len(calls) == 1  # asked once, never retried
+
+
 # --- Import direction ---------------------------------------------------------------------
 
 

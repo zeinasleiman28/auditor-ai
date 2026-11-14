@@ -44,6 +44,7 @@ import json
 import secrets
 import socket
 import sys
+import tempfile
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -81,6 +82,7 @@ from auditor_ai.mapping import (
     ClientMappings,
     LLMClient,
     LLMError,
+    LocalClient,
     MappingStore,
     PriorYearProposer,
     PromptError,
@@ -122,6 +124,21 @@ _HAND_MAPPINGS: TypeAdapter[dict[str, str]] = TypeAdapter(dict[QuotedAccountCode
 
 class UsageError(ValueError):
     """A problem with the arguments or the configuration, reported with exit code 3."""
+
+
+class PortInUseError(UsageError):
+    """The review server's port is taken: most often the program is already open."""
+
+
+def _can_write(folder: Path) -> bool:
+    """Whether a file can be created in ``folder`` (made if missing); nothing is left in it."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except OSError:
+        return False
+    return True
 
 
 # --- Arguments ---------------------------------------------------------------------------
@@ -822,6 +839,26 @@ class CliPipeline:
             file_name=form.file_name,
         )
 
+    def setup_problems(self) -> list[str]:
+        """What is missing on this computer before a review can start, as the kinds the page
+        turns into sentences (``wording.SETUP_MESSAGES``): the private folder cannot be
+        written; and, when the AI was asked for and it is the local model, its program does
+        not answer or does not have the configured model. One short request, no account data."""
+        settings = get_settings()
+        problems = []
+        if not _can_write(settings.private_data_dir):
+            problems.append("folder_not_writable")
+        if self.args.agent and settings.llm_backend == "local":
+            client = LocalClient.from_settings(settings)
+            try:
+                installed = client.installed_models()
+            except LLMError:
+                problems.append("ai_not_answering")
+            else:
+                if client.model not in installed:
+                    problems.append("ai_not_installed")
+        return problems
+
     def resume(self, saved: SavedReview, *, token: str) -> AppState:
         """The saved review as it was when it opened: its trial balance and its suggestions,
         with last year's signed statements read again. No file is read and no model is asked;
@@ -872,11 +909,13 @@ def _serve_empty(
         )
     if args.agent:
         _llm_client()  # a missing backend is refused before the URL, as with a file
+    pipeline = CliPipeline(args, ctx)
     workspace = Workspace(
         token=secrets.token_urlsafe(32),
-        pipeline=CliPipeline(args, ctx),
+        pipeline=pipeline,
         saves_to=ProgressStore.from_settings(),
         releases=ctx.releases,
+        setup=pipeline.setup_problems,
     )
     config = _start_server(args, workspace.token, out)
     try:
@@ -901,7 +940,7 @@ def _check_port_is_free(host: str, port: int) -> None:
         try:
             probe.bind((host, port))
         except OSError as exc:
-            raise UsageError(
+            raise PortInUseError(
                 f"port {port} is in use on {host}; is another serve running? Pass --port "
                 "with a free port"
             ) from exc
@@ -933,6 +972,12 @@ def main(
                 return _serve_empty(args, _context(), out, err=err, runner=runner)
             except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
                 print(f"error: {exc}", file=err)
+                if isinstance(exc, PortInUseError):  # the shortcut was double-clicked again
+                    print(
+                        f"{get_settings().app_name} is already open on this computer. Use its "
+                        "browser window, or close its black window and start it again.",
+                        file=err,
+                    )
                 return EXIT_USAGE
     try:
         result = load_trial_balance(
