@@ -135,6 +135,8 @@ code{font-family:var(--mono);font-size:11.5px}
 .whys{display:flex;align-items:center;gap:6px;color:var(--fg-2);font-size:11.5px}
 .whys .sep{color:var(--faint)}
 .why.hard{color:var(--red);font-weight:600}
+.why.same{color:var(--muted)}
+.why.changed{color:var(--amber);font-weight:600}
 .cert{display:inline-flex;align-items:center;gap:6px;font-weight:500;color:var(--fg-2);text-transform:none;letter-spacing:0}
 .cert i{width:8px;height:8px;border-radius:50%;background:var(--green)}
 .cert.fairly i{background:var(--amber-bar)}
@@ -277,6 +279,8 @@ code{font-family:var(--mono);font-size:11.5px}
 .fields input,.fields select{height:30px;padding:0 8px;font:inherit;font-size:13px;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px}
 .fields label.check{flex-direction:row;align-items:center;gap:8px;grid-column:1 / -1}
 .fields label.check input{height:auto}
+.start label.known{display:flex;flex-direction:column;gap:4px;margin-top:16px;font-size:12px;color:var(--fg-2)}
+.start label.known select{height:30px;padding:0 8px;font:inherit;font-size:13px;color:var(--fg);background:var(--surface);border:1px solid var(--border);border-radius:6px}
 .start details{margin-top:14px}
 .start summary{cursor:pointer;color:var(--muted);font-size:12.5px}
 .start .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}

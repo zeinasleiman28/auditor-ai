@@ -63,6 +63,7 @@ from auditor_ai.web.state import (
     display_name,
     read_upload,
     release,
+    review_without_last_period,
     save_progress,
 )
 from auditor_ai.web.statements import statement_views
@@ -121,6 +122,7 @@ class RowOut(BaseModel):
     explanation: str | None
     pinned: bool
     line_order: int | None
+    period_mark: str | None
 
 
 class EventOut(BaseModel):
@@ -335,6 +337,9 @@ NOT_SIGNED_MESSAGE = (
     "Sign off this review before starting another trial balance. To leave it unfinished, "
     "close the window: it is saved and can be continued or discarded next time."
 )
+NOTHING_WAITING_MESSAGE = (
+    "No file is waiting for that choice any more. Choose the trial balance file again."
+)
 NOTHING_SAVED_MESSAGE = (
     "There is no unfinished review to continue. Start from the trial balance file."
 )
@@ -455,7 +460,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     # --- helpers over the session (never over the domain directly) ---
 
     def rows(state: AppState) -> list[QueueRow]:
-        return sort_rows(build_queue(state.session, state.rules))
+        return sort_rows(build_queue(state.session, state.rules, last_lines=state.last_lines))
 
     def row_for(state: AppState, code: str) -> QueueRow:
         for row in rows(state):
@@ -569,6 +574,14 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 raise RefusalError(422, "the file was refused", status.message, status.problems)
             raise RefusalError(500, "preparing the review failed", status.message)
         return status
+
+    @api.post("/upload/continue-without-last-period")
+    def continue_without_last_period() -> StatusOut:
+        """The accountant's click after "last period's choices could not be read": go on
+        without them. The default is to stop; nothing continues without this request."""
+        if not review_without_last_period(workspace):
+            raise RefusalError(409, "no upload is waiting", NOTHING_WAITING_MESSAGE)
+        return workspace.status()
 
     @api.post("/new")
     def new_trial_balance() -> StatusOut:

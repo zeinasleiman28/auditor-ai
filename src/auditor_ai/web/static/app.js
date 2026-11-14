@@ -45,7 +45,7 @@
   const S = {
     ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
-    options: [], chosen: null, release: null, signed: false, saved: null, notice: "",
+    options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
   };
 
   // ---------- api ----------
@@ -206,14 +206,16 @@
   // ---------- grid ----------
   function rowHtml(r) {
     const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
-    const why = r.reasons.length ? r.reasons.map((t) => `<span class="why ${t.startsWith("Breaks a rule") ? "hard" : ""}">${esc(t)}</span>`).join('<span class="sep">·</span>') : "";
+    // For a client signed off before: whether the account keeps last period's line.
+    const mark = r.period_mark ? [`<span class="why ${r.period_mark === "Changed since last period" ? "changed" : "same"}">${esc(r.period_mark)}</span>`] : [];
+    const why = mark.concat(r.reasons.map((t) => `<span class="why ${t.startsWith("Breaks a rule") ? "hard" : ""}">${esc(t)}</span>`)).join('<span class="sep">·</span>');
     return `<div class="row ${r.code === S.focus ? "focused" : ""} ${S.selected.has(r.code) ? "selected" : ""}" data-code="${esc(r.code)}" tabindex="-1">
       <div class="cell c"><span class="chk"></span></div>
       <div class="cell code">${esc(r.code)}</div>
       <div class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
       <div class="cell r"><span class="amts">${amounts}</span></div>
       <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_title || "")}">${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</div>
-      <div class="cell whys" title="${esc(r.reasons.join("; "))}">${why}</div>
+      <div class="cell whys" title="${esc((r.period_mark ? [r.period_mark] : []).concat(r.reasons).join("; "))}">${why}</div>
     </div>`;
   }
 
@@ -321,7 +323,7 @@
       ? `<ul class="flist">${r.reasons.map((t) => { const hard = t.startsWith("Breaks a rule"); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(t)}</span></li>`; }).join("")}</ul>`
       : '<div class="note">Nothing to check: this line was accepted.</div>';
     const suggestion = `<section class="sec"><div class="sec-h">Suggested line <span class="right">${certaintyHtml(r)}</span></div>
-      <dl class="kv"><dt>Goes to</dt><dd>${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</dd><dt>From</dt><dd>${esc(r.suggested_by)}</dd></dl>
+      <dl class="kv"><dt>Goes to</dt><dd>${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</dd><dt>From</dt><dd>${esc(r.suggested_by)}</dd>${r.period_mark ? `<dt>Last period</dt><dd>${esc(r.period_mark)}</dd>` : ""}</dl>
       ${r.why_not_automatic ? `<p class="note">${esc(r.why_not_automatic)}</p>` : ""}
       ${r.explanation ? `<div class="lbl">${esc(explanationHeading(r))}</div><p class="reason">${esc(r.explanation)}</p>` : ""}
       ${r.abstain_reason ? `<div class="lbl">The AI did not suggest a line</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
@@ -626,6 +628,7 @@
     const t = ev.target.closest("button, .row, #select-all");
     if (!t) return;
     if (t.id === "try-again") return showStart();
+    if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();
     if (t.id === "saved-discard") return showUnfinished(true);
     if (t.id === "saved-keep") return showUnfinished(false);
@@ -743,6 +746,13 @@
   }
 
   function failedHtml(status) {
+    if (status.can_continue_without_last_period) {
+      // Last period's choices exist and cannot be read. Stopping is the default (the primary
+      // button); going on without them is the accountant's own click.
+      return `<h1>Last period's choices could not be read</h1><p class="lead">${esc(status.message)}</p>` +
+        '<div class="actions"><button class="btn" id="without-last" type="button">Continue without them</button>' +
+        '<button class="btn btn-accent" id="try-again" type="button">Stop</button></div>';
+    }
     const rows = status.problems && status.problems.length
       ? `<ul class="problems">${status.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
     return `<h1>The file could not be used</h1><p class="lead">${esc(status.message)}</p>${rows}` +
@@ -779,7 +789,17 @@
     if (S.saved) return showUnfinished(false);
     $("start-notice").textContent = S.notice || "";
     $("start-notice").classList.toggle("hidden", !S.notice);
+    $("known-row").classList.toggle("hidden", S.clients.length === 0);
+    $("f-known").innerHTML = knownOptionsHtml(S.clients);
     showScreen("start");
+  }
+
+  function knownOptionsHtml(clients) {
+    // The clients signed off before. The first entry, "New client", changes no field: nothing
+    // is chosen for the accountant.
+    const label = (c) => `${c.entity ? `${c.entity} (${c.client_id})` : c.client_id}, last signed ${c.period_end}`;
+    return '<option value="">New client</option>' +
+      clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}">${esc(label(c))}</option>`).join("");
   }
 
   function showWorking(status) {
@@ -800,6 +820,7 @@
     if (status.app_name) { $("brand").textContent = status.app_name; }
     S.saved = status.saved || null;
     S.notice = status.notice || "";
+    S.clients = status.clients || [];
     if (status.phase === "ready") {
       showScreen(null);
       S.ready = true;
@@ -874,6 +895,12 @@
   }
 
   $("start-form").addEventListener("submit", guarded(startUpload));
+  $("f-known").addEventListener("change", (ev) => {
+    const chosen = ev.target.selectedOptions[0];
+    if (!chosen || !chosen.value) return; // "New client": what was typed stays as it is
+    $("f-client").value = chosen.value;
+    if (chosen.dataset.entity) $("f-entity").value = chosen.dataset.entity;
+  });
   $("f-file").addEventListener("change", () => {
     const file = chosenFile();
     $("drop-name").textContent = file ? file.name : NO_FILE_YET;

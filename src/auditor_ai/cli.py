@@ -78,6 +78,7 @@ from auditor_ai.ingest import (
 from auditor_ai.mapping import (
     AgentProposer,
     ChartRules,
+    ClientMappings,
     LLMClient,
     LLMError,
     MappingStore,
@@ -89,14 +90,26 @@ from auditor_ai.mapping import (
 from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
-from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
+from auditor_ai.review import (
+    ReleaseStore,
+    ReleaseStoreError,
+    ReviewSession,
+    TerminalReview,
+    finalize_sign_off,
+)
 from auditor_ai.review.progress import ProgressStore, SavedReview
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 from auditor_ai.web import server
 from auditor_ai.web.app import AppState, create_app
 from auditor_ai.web.events import EventLog
-from auditor_ai.web.state import Progress, UploadForm, Workspace
+from auditor_ai.web.state import (
+    WITHOUT_LAST_PERIOD,
+    LastPeriodUnreadableError,
+    Progress,
+    UploadForm,
+    Workspace,
+)
 
 EXIT_READY = 0
 EXIT_BLOCKED = 1
@@ -387,9 +400,17 @@ class Proposed:
     metrics: RunMetrics | None
     saved_found: bool = False
     """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
+    last_lines: dict[str, str] | None = None
+    """The line each account had in the client's last saved period, by code; None without one."""
 
 
-def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callback)
+def _last_lines(saved: ClientMappings | None) -> dict[str, str] | None:
+    if saved is None:
+        return None
+    return {entry.account_code: entry.target_line_id for entry in saved.entries}
+
+
+def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, the switch)
     args: argparse.Namespace,
     tb: TrialBalance,
     approver: str | None,
@@ -397,6 +418,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
     out: TextIO,
     *,
     progress: Progress | None = None,
+    use_saved: bool = True,
 ) -> Proposed:
     """Saved mappings, then the hand-written file, then the agent; triaged.
 
@@ -404,10 +426,17 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
     screen can show it. An abstained account has no decision and stays unmapped.
     ``progress(done, total)``, when given, is told how many of the file's accounts are
     resolved before the agent starts, after each of its batches, and at the end.
+    ``use_saved=False`` leaves the client's saved mappings unread (they could not be read
+    and the accountant chose to go on without them), and says so.
     """
     decisions: list[MappingDecision] = []
-    saved = ctx.store.load_latest(args.client)
-    if saved is None:
+    saved = ctx.store.load_latest(args.client) if use_saved else None
+    if not use_saved:
+        print(
+            f"Saved mappings for client {args.client!r} could not be read and were not used.",
+            file=out,
+        )
+    elif saved is None:
         print(f"No saved mappings for client {args.client!r}.", file=out)
     else:
         proposals, report = PriorYearProposer(saved, ctx.taxonomy).propose_with_report(tb)
@@ -437,7 +466,13 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
         decisions += proposed
     if progress is not None:
         progress(total, total)
-    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
+    return Proposed(
+        triage_all(tb, decisions, ctx.rules),
+        abstained,
+        metrics,
+        saved is not None,
+        _last_lines(saved),
+    )
 
 
 def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: TextIO) -> None:
@@ -617,15 +652,19 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         _report_metrics(args, proposed.metrics, err)
 
 
-def _session_for(
+def _session_for(  # noqa: PLR0913 (the pipeline's inputs plus the saved-mappings switch)
     args: argparse.Namespace,
     tb: TrialBalance,
     ctx: RunContext,
     summary: TextIO,
     progress: Progress | None = None,
+    *,
+    use_saved: bool = True,
 ) -> tuple[ReviewSession, Proposed]:
     """The pipeline up to the session, for ``serve FILE`` and for an upload alike."""
-    proposed = _propose(args, tb, args.reviewer, ctx, summary, progress=progress)
+    proposed = _propose(
+        args, tb, args.reviewer, ctx, summary, progress=progress, use_saved=use_saved
+    )
     prior = _prior_year(args, tb, ctx, summary)
     session = ReviewSession(
         tb=tb,
@@ -666,6 +705,7 @@ def _app_state(  # noqa: PLR0913 (every input of the served review, named)
         metrics=proposed.metrics,
         agent_ran=proposed.metrics is not None,
         saved_found=proposed.saved_found,
+        last_lines=proposed.last_lines,
     )
 
 
@@ -740,10 +780,37 @@ class CliPipeline:
     def review(
         self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
     ) -> AppState:
+        """The review of an uploaded file. Saved mappings of last period that exist and cannot
+        be read stop it with ``LastPeriodUnreadableError``: going on without them is the
+        accountant's decision. Unreadable *statements* of last period are not that case: they
+        feed the year-over-year check, which must not be skipped quietly."""
+        try:
+            return self._review(form, result, token, progress, use_saved=True)
+        except ReleaseStoreError:
+            raise
+        except SavedMappingsError as exc:
+            raise LastPeriodUnreadableError from exc
+
+    def review_without_last_period(
+        self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
+    ) -> AppState:
+        return self._review(form, result, token, progress, use_saved=False)
+
+    def _review(
+        self,
+        form: UploadForm,
+        result: IngestResult,
+        token: str,
+        progress: Progress,
+        *,
+        use_saved: bool,
+    ) -> AppState:
         args = argparse.Namespace(**vars(self.args))
         args.client, args.reviewer = form.client_id, form.reviewer
         summary = io.StringIO()
-        session, proposed = _session_for(args, result.trial_balance, self.ctx, summary, progress)
+        session, proposed = _session_for(
+            args, result.trial_balance, self.ctx, summary, progress, use_saved=use_saved
+        )
         return _app_state(
             args,
             result,
@@ -783,6 +850,9 @@ class CliPipeline:
             file_name=saved.file_name,
         )
         state.agent_ran = saved.agent_ran
+        without = any(event.action == WITHOUT_LAST_PERIOD for event in saved.events)
+        if not without:  # the choice to go on without last period's file holds on resume
+            state.last_lines = _last_lines(self.ctx.store.load_latest(saved.client_id))
         return state
 
 
@@ -806,6 +876,7 @@ def _serve_empty(
         token=secrets.token_urlsafe(32),
         pipeline=CliPipeline(args, ctx),
         saves_to=ProgressStore.from_settings(),
+        releases=ctx.releases,
     )
     config = _start_server(args, workspace.token, out)
     try:

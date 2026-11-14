@@ -146,6 +146,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/saved-review/discard", {"confirm": True}),
     ("GET", "/api/statements", None),
     ("POST", "/api/new", None),
+    ("POST", "/api/upload/continue-without-last-period", None),
 ]
 
 

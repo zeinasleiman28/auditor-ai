@@ -56,7 +56,7 @@ DECISIONS: Final = {
     "reject": ReviewAction.REJECT,
 }
 """Recorded actions that decide one account, and the session action each one re-applies."""
-NO_EFFECT: Final = frozenset({"skip", "resume"})
+NO_EFFECT: Final = frozenset({"skip", "resume", "without-last-period"})
 """Recorded actions that are part of the audit trail and change no decision."""
 
 

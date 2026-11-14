@@ -17,7 +17,7 @@ from test_web_upload import upload, wait_for
 
 from auditor_ai.domain import MappingDecision, TrialBalance
 from auditor_ai.ingest import IngestOptions, IngestResult, load_trial_balance
-from auditor_ai.review import ReviewSession
+from auditor_ai.review import ReleaseStore, ReviewSession
 from auditor_ai.review.progress import FILE_NAME, ProgressStore, SavedReview
 from auditor_ai.statements import PriorYear
 from auditor_ai.taxonomy import Taxonomy
@@ -77,6 +77,7 @@ def opened(folder: Path, prior: PriorYear | None = None) -> tuple[Workspace, Tes
         token=secrets.token_urlsafe(32),
         pipeline=SamplePipeline(folder, prior),
         saves_to=ProgressStore(folder / "private" / FILE_NAME),
+        releases=ReleaseStore(folder / "private" / "releases"),
     )
     return workspace, TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
 
@@ -426,6 +427,11 @@ def test_the_new_messages_use_no_forbidden_word() -> None:
         app_module.UNFINISHED_MESSAGE,
         app_module.CONFIRM_DISCARD_MESSAGE,
         app_module.NOT_SIGNED_MESSAGE,
+        app_module.NOTHING_WAITING_MESSAGE,
+        state_module.last_period_message("acme_sal"),
+        wording.SAME_AS_LAST_PERIOD,
+        wording.CHANGED_SINCE_LAST_PERIOD,
+        wording.EVENT_LABELS["without-last-period"],
         wording.EVENT_LABELS["resume"],
     ]
     assert [(t, forbidden_in(t)) for t in texts if forbidden_in(t)] == []

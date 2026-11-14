@@ -61,7 +61,10 @@ EVENT_LABELS = {
     "export": "Excel file written",
     "group-approve": "Approved with its group",
     "resume": "Review continued",
+    "without-last-period": "Continued without last period's choices",
 }
+SAME_AS_LAST_PERIOD = "Same as last period"
+CHANGED_SINCE_LAST_PERIOD = "Changed since last period"
 
 EMPTY_MESSAGE = (
     "No suggestions were made for this file. Choose a statement line for each account under "

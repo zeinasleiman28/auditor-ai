@@ -522,4 +522,50 @@ left for a new one (the workspace counts them).
 4 failed, 2 passed, 76 deselected in 6.48s   (the tests against the code without the change)
 5 passed in 1.58s                (tests/unit/test_web_next.py)
 51 passed in 10.20s              (test_web_static, test_web_continue, test_web_next, test_web_ui_words)
+=============== 1497 passed, 14 deselected in 153.64s (0:02:33) ===============   (poe check)
+```
+
+ADR 0010 ("One trial balance at a time, several per run; the review is saved as it goes")
+records these decisions and supersedes decision 2 of ADR 0009, whose decision text is
+untouched; only its status line points to the new ADR. Committed on its own.
+
+### Step 5, part 2: a known client, and what changed since last period
+
+What changed, three things.
+
+1. **The start screen offers the clients signed off before.** `GET /api/status` lists every
+   client with a signed period (its code, the name on its latest signed statements, the date).
+   The page shows them in a list above the fields; choosing one fills the client's name and
+   code, which stay editable. The first entry is "New client" and changes nothing, so no field
+   is filled by a default (the rule of step 1). Why: the accountant had to remember and retype
+   a client code exactly, and a typo silently started a new client with no history.
+2. **Each row says whether it keeps last period's line.** The pipeline hands the review the
+   line every account had in the client's last saved period; a row then carries "Same as last
+   period" or "Changed since last period" (ASSUMPTION-6), in the fifth column and in the detail
+   panel. A new account says "New account" as before; an account with no line says nothing
+   here. If the accountant moves an account, its mark follows the decision.
+3. **A saved-mappings file that cannot be read is the accountant's decision.** Before, the
+   upload ended in "Something went wrong". Now it stops (the default) and says which client:
+   "Last period's choices for client acme_sal could not be read. You can stop here and ask for
+   help, or continue without them: every account is then checked as a new account." "Stop" is
+   the primary button; "Continue without them" is a separate click, and nothing continues
+   without it. The choice is an audit event ("Continued without last period's choices"), is
+   saved with the review, and holds when the review is resumed.
+
+A deliberate limit: unreadable *statements* of last period are not offered the same way.
+They feed the year-over-year check; going on without them would skip that check quietly, which
+a release rule forbids. That case keeps failing as before (tested).
+
+The tests of the web part were written before the code but first run after it (an import of a
+name that did not exist yet); the queue test and the two command-line tests that needed new
+behaviour were seen red.
+
+Step 5 in all: about 330 source lines (expected 300).
+
+```
+2 failed, 2 passed, 77 deselected in 3.62s   (test_cli: last period's lines; the unreadable file)
+106 passed in 9.30s      (test_cli, test_web_last_period, test_web_continue)
+172 passed in 13.77s     (the web tests around it)
+33 passed in 2.14s       (test_web_static, test_web_ui_words)
+14 passed in 13.85s      (uv run pytest -m browser tests/browser)
 ```

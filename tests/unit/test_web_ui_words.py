@@ -162,6 +162,7 @@ def _screen_texts(body: Any, path: str = "") -> list[tuple[str, str]]:
     shown_keys = {
         "message",
         "notice",
+        "period_mark",
         "problems",
         "certainty",
         "reasons",

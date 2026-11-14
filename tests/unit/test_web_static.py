@@ -303,6 +303,63 @@ console.log(JSON.stringify({{
     )
 
 
+def test_the_known_client_list_chooses_nothing_by_itself(tmp_path: Path) -> None:
+    """Increment 7, step 5: a client signed off before can be picked; the first entry is
+    "New client" and changes no field, so nothing is pre-chosen that changes data."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+{js_function("knownOptionsHtml")}
+console.log(JSON.stringify(knownOptionsHtml([
+  {{ client_id: "acme_sal", entity: 'Acme "A" SAL', period_end: "2024-12-31" }},
+  {{ client_id: "old_co", entity: "", period_end: "2023-12-31" }},
+])));
+"""
+    html = run_node(tmp_path, script)
+    options = re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', html)
+    assert options == [
+        ("", "New client"),
+        ("acme_sal", "Acme &quot;A&quot; SAL (acme_sal), last signed 2024-12-31"),
+        ("old_co", "old_co, last signed 2023-12-31"),
+    ]
+    assert 'data-entity="Acme &quot;A&quot; SAL"' in html
+    assert "selected" not in html
+    js = read("app.js")
+    assert "if (!chosen || !chosen.value) return;" in js  # "New client" leaves what was typed
+    page = read("index.html")
+    assert 'id="f-known"' in page
+    assert "<option" not in page[page.index('id="f-known"') : page.index('id="f-entity"')]
+
+
+def test_the_failed_card_offers_stop_first_when_last_periods_choices_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("failedHtml")}
+console.log(JSON.stringify(failedHtml({{
+  message: "Last period's choices for client acme_sal could not be read.",
+  problems: [], can_continue_without_last_period: true }})));
+"""
+    card = run_node(tmp_path, script)
+    assert "Last period's choices could not be read" in card
+    assert "acme_sal could not be read." in card
+    assert card.count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="try-again"[^>]*>Stop<', card)  # stopping is the default
+    assert re.search(r'class="btn" id="without-last"[^>]*>Continue without them<', card)
+    assert "The file could not be used" not in card
+    js = read("app.js")
+    assert 'api("POST", "/api/upload/continue-without-last-period")' in js
+
+
+def test_a_row_says_same_or_changed_since_last_period() -> None:
+    row = js_function("rowHtml")
+    assert "r.period_mark" in row
+    assert 'r.period_mark === "Changed since last period"' in row
+    panel = js_function("renderPanel")
+    assert "<dt>Last period</dt>" in panel
+
+
 def test_messages_show_above_the_start_screens() -> None:
     """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
     with no file showed nothing. The message and the connection banner are above it now."""

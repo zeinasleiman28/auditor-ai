@@ -7,7 +7,7 @@ import shutil
 import socket
 import urllib.error
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +17,23 @@ from openpyxl import Workbook, load_workbook
 from auditor_ai import cli as cli_module
 from auditor_ai.cli import EXIT_BLOCKED, EXIT_INGEST, EXIT_READY, EXIT_USAGE, build_parser, main
 from auditor_ai.config import Settings, get_settings
-from auditor_ai.mapping import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage, MappingStore
+from auditor_ai.domain import AccountRef, MappingDecision, MappingSource, MappingStatus
+from auditor_ai.ingest import load_trial_balance
+from auditor_ai.mapping import (
+    LLMError,
+    LLMErrorKind,
+    LLMReply,
+    LLMRequest,
+    LLMUsage,
+    MappingStore,
+    SavedMappingsError,
+)
 from auditor_ai.mapping import anthropic_client as adapter_module
 from auditor_ai.mapping import local_client as local_client_module
 from auditor_ai.observability import ALLOWED_KEYS
 from auditor_ai.review import ReleaseStore, read_from
 from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
+from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
 SMALL = FIXTURES / "tb_small_usd.csv"
@@ -1376,6 +1387,149 @@ def test_a_saved_review_resumes_as_the_upload_built_it(
     assert resumed.metrics is None  # the run's timings are not part of the saved review
     assert resumed.events.all() == ()  # the caller re-applies the recorded actions
     assert resumed.export_path is None
+
+
+def upload_pipeline(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """``serve`` with no file: its workspace, and the form of the 2025 sample."""
+    from auditor_ai.web.state import UploadForm  # noqa: PLC0415
+
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), "serve", "--no-browser", "--port", str(free_port()))
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+    return given[0], form
+
+
+def save_last_period(lines: dict[str, str]) -> None:
+    """The client's saved mappings for 2024, as a sign-off of that period would leave them."""
+    from auditor_ai.ingest import IngestOptions  # noqa: PLC0415
+    from auditor_ai.mapping import Approval, save_final_mappings  # noqa: PLC0415
+
+    tb = load_trial_balance(
+        SMALL,
+        entity="Sample Trading SAL",
+        period_start=date(2024, 1, 1),
+        period_end=date(2024, 12, 31),
+        options=IngestOptions(currency="USD"),
+    ).trial_balance
+    names = {r.account_code: r.account_name for r in tb.rows}
+    decisions = [
+        MappingDecision(
+            account=AccountRef(code=code, name=names[code]),
+            target_line_id=line,
+            confidence=1.0,
+            rationale="signed last year",
+            source=MappingSource.HUMAN,
+            status=MappingStatus.APPROVED,
+        )
+        for code, line in lines.items()
+    ]
+    approval = Approval.model_validate({"by": "Zeina", "at": "2025-03-01T10:00:00+02:00"})
+    taxonomy = load_framework("ifrs_full")
+    MappingStore.from_settings().save(
+        save_final_mappings(decisions, tb, "sample_sal", taxonomy, approval)
+    )
+
+
+def test_an_upload_for_a_known_client_knows_last_periods_lines(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Increment 7, step 5: the review can say "Same as last period" because the pipeline
+    hands over the line each account had in the client's last saved period."""
+    from auditor_ai.web.state import snapshot  # noqa: PLC0415
+
+    truth = load_truth(FIXTURES / f"tb_small_usd{TRUTH_SUFFIX}").mappings
+    save_last_period(dict(truth))
+    workspace, form = upload_pipeline(monkeypatch)
+    assert workspace.releases.root == private_dir / "releases"
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda done, total: None
+    )
+    assert uploaded.last_lines == dict(truth)
+    assert uploaded.saved_found is True
+    assert len(uploaded.session.decisions) == 19  # every account reused from last period
+    resumed = workspace.pipeline.resume(snapshot(uploaded), token="a-new-key")  # noqa: S106
+    assert resumed.last_lines == dict(truth)
+
+
+def test_a_first_year_client_has_no_last_period(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, form = upload_pipeline(monkeypatch)
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda done, total: None
+    )
+    assert uploaded.last_lines is None
+    assert uploaded.saved_found is False
+
+
+def test_unreadable_saved_mappings_are_the_accountants_decision_not_a_crash(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A damaged file for last period stops the upload with its own error; the accountant may
+    then ask for the review without it, and that choice survives a resume."""
+    from auditor_ai.web.events import ReviewEvent  # noqa: PLC0415
+    from auditor_ai.web.state import (  # noqa: PLC0415
+        WITHOUT_LAST_PERIOD,
+        LastPeriodUnreadableError,
+        snapshot,
+    )
+
+    damaged = private_dir / "mappings" / "sample_sal" / "2024-12-31.yaml"
+    damaged.parent.mkdir(parents=True)
+    damaged.write_text("entries: [", encoding="utf-8")
+    workspace, form = upload_pipeline(monkeypatch)
+    result = workspace.pipeline.read(form, SMALL)
+    with pytest.raises(LastPeriodUnreadableError):
+        workspace.pipeline.review(form, result, token=workspace.token, progress=lambda d, t: None)
+    seen: list[tuple[int, int]] = []
+    without = workspace.pipeline.review_without_last_period(
+        form, result, token=workspace.token, progress=lambda d, t: seen.append((d, t))
+    )
+    assert without.last_lines is None
+    assert without.saved_found is False
+    assert without.session.decisions == []  # no AI in this run: every account is still open
+    assert "could not be read and were not used" in without.propose_summary
+    assert "sample_sal" in without.propose_summary  # which client
+    assert seen[-1] == (19, 19)
+    assert without.file_name == "tb_small_usd.csv"
+    # Resumed later: the damaged file is still there and is still not read.
+    now = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)
+    without.events.append(ReviewEvent(now, "Zeina", WITHOUT_LAST_PERIOD, "", None, None, None))
+    resumed = workspace.pipeline.resume(snapshot(without), token="a-new-key")  # noqa: S106
+    assert resumed.last_lines is None
+    # Without that recorded choice a resume reads last period again, and says so.
+    without.events = type(without.events)()
+    with pytest.raises(SavedMappingsError):
+        workspace.pipeline.resume(snapshot(without), token="a-new-key")  # noqa: S106
+
+
+def test_unreadable_signed_statements_of_last_period_are_not_that_choice(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Going on without last period's *choices* is offered; going on without last period's
+    signed *statements* would silently skip the year-over-year check, so it is not."""
+    from auditor_ai.review import ReleaseStoreError  # noqa: PLC0415
+    from auditor_ai.web.state import LastPeriodUnreadableError  # noqa: PLC0415
+
+    statements = private_dir / "releases" / "sample_sal" / "2024-12-31.statements.json"
+    statements.parent.mkdir(parents=True)
+    statements.write_text("{", encoding="utf-8")
+    workspace, form = upload_pipeline(monkeypatch)
+    result = workspace.pipeline.read(form, SMALL)
+    with pytest.raises(ReleaseStoreError) as refused:
+        workspace.pipeline.review(form, result, token=workspace.token, progress=lambda d, t: None)
+    assert not isinstance(refused.value, LastPeriodUnreadableError)
 
 
 def test_serve_without_a_file_prints_the_summary_line_for_the_uploaded_run(

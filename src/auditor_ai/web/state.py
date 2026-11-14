@@ -44,7 +44,7 @@ from auditor_ai.mapping import ChartRules, MappingStore
 from auditor_ai.mapping.saved import ClientId
 from auditor_ai.observability import log_failure
 from auditor_ai.observability.metrics import RunMetrics
-from auditor_ai.review import ReleaseStore, ReviewSession, SignOffResult
+from auditor_ai.review import ReleaseStore, ReleaseStoreError, ReviewSession, SignOffResult
 from auditor_ai.review.progress import (
     FORMAT_VERSION,
     ProgressStore,
@@ -85,6 +85,21 @@ NOT_OPENED_MESSAGE = (
     "still saved. Try again; if it happens twice, ask for help."
 )
 YOY_GATE = "yoy_changes"
+WITHOUT_LAST_PERIOD = "without-last-period"
+"""The audit event of a review the accountant chose to continue without last period's choices."""
+
+
+class LastPeriodUnreadableError(Exception):
+    """The client's saved choices of last period exist and cannot be read. Whether to go on
+    without them is the accountant's decision; the default is to stop."""
+
+
+def last_period_message(client_id: str) -> str:
+    return (
+        f"Last period's choices for client {client_id} could not be read. You can stop here "
+        "and ask for help, or continue without them: every account is then checked as a new "
+        "account."
+    )
 
 
 class Phase(StrEnum):
@@ -127,6 +142,9 @@ class AppState:
     saves_to: ProgressStore | None = None
     """Where this review is saved after every accepted change (increment 7); None for a review
     started with the file on the command line, which is not saved as it goes."""
+    last_lines: dict[str, str] | None = None
+    """The line each account had in the client's last signed period, by code; None for a
+    client with no saved period (or one continued without it)."""
     proposals: tuple[MappingDecision, ...] = field(init=False)
     """The suggestions as they stood when the review opened: what the saved file replays from."""
 
@@ -173,6 +191,15 @@ class SavedOut(BaseModel):
     period_end: str
 
 
+class ClientOut(BaseModel):
+    """A client the firm has signed off before, as the start screen offers it."""
+
+    client_id: str
+    entity: str
+    """The name on its latest signed statements; empty when they cannot be read."""
+    period_end: str
+
+
 class StatusOut(BaseModel):
     phase: Phase
     done: int
@@ -185,6 +212,26 @@ class StatusOut(BaseModel):
     """The unfinished review the start screen offers to continue or discard, if any."""
     notice: str = ""
     """What the start screen must say first (a saved review that could not be read)."""
+    clients: tuple[ClientOut, ...] = ()
+    """Clients signed off before, for the start screen; empty while a review is open."""
+    can_continue_without_last_period: bool = False
+    """The upload stopped because last period's choices could not be read, and is waiting for
+    the accountant: stop (the default) or continue without them."""
+
+
+def known_clients(releases: ReleaseStore) -> tuple[ClientOut, ...]:
+    """Every client with a signed period, with the name and the date of its latest one. A
+    client whose latest statements cannot be read is listed by its code alone: the list is a
+    convenience, and the review itself says what is wrong with the file."""
+    found = []
+    for client_id in releases.clients():
+        period = releases.periods(client_id)[-1]
+        try:
+            entity = releases.load(client_id, period).statements.entity
+        except ReleaseStoreError:
+            entity = ""
+        found.append(ClientOut(client_id=client_id, entity=entity, period_end=period.isoformat()))
+    return tuple(found)
 
 
 class Pipeline(Protocol):
@@ -198,6 +245,12 @@ class Pipeline(Protocol):
 
     def resume(self, saved: SavedReview, *, token: str) -> AppState:
         """The saved review as it was when it opened; the caller re-applies its events."""
+        ...
+
+    def review_without_last_period(
+        self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
+    ) -> AppState:
+        """As ``review``, without the client's saved choices (they could not be read)."""
         ...
 
 
@@ -234,6 +287,11 @@ class Workspace:
     """What the start screen says first, until the next review starts."""
     signed_off: int = 0
     """Reviews signed off and then left for a new one, in this run of the program."""
+    releases: ReleaseStore | None = None
+    """Where signed periods are kept: the clients the start screen offers."""
+    pending: tuple[UploadForm, IngestResult] | None = None
+    """An upload that stopped on unreadable last-period choices, kept until the accountant
+    decides (continue without them) or starts again."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -249,7 +307,26 @@ class Workspace:
             self.done = self.total = 0
             self.message, self.problems, self.notice = "", (), ""
             self.file_name = file_name
+            self.pending = None
             return True
+
+    def ask_about_last_period(self, form: UploadForm, result: IngestResult) -> None:
+        """Stop (the default) and keep the upload: the accountant may continue without the
+        choices of last period that could not be read."""
+        self.fail(last_period_message(form.client_id))
+        with self.lock:
+            self.pending = (form, result)
+
+    def take_pending(self) -> tuple[UploadForm, IngestResult] | None:
+        """The upload waiting for the accountant's choice, handed out once; the workspace is
+        then working again. None when nothing waits."""
+        with self.lock:
+            pending, self.pending = self.pending, None
+            if pending is not None:
+                self.phase = Phase.WORKING
+                self.done = self.total = 0
+                self.message = ""
+            return pending
 
     def unfinished(self) -> SavedReview | None:
         """The saved review waiting to be continued, when no review is open. One that cannot be
@@ -319,9 +396,13 @@ class Workspace:
             self.state = None
             self.message = message
             self.problems = tuple(problems)
+            self.pending = None
 
     def status(self) -> StatusOut:
         saved = self.unfinished()
+        releases = self.releases
+        at_start = self.phase in (Phase.EMPTY, Phase.FAILED)
+        clients = known_clients(releases) if at_start and releases is not None else ()
         with self.lock:
             return StatusOut(
                 phase=self.phase,
@@ -339,6 +420,8 @@ class Workspace:
                     period_end=saved.tb.period_end.isoformat(),
                 ),
                 notice=self.notice,
+                clients=clients,
+                can_continue_without_last_period=self.pending is not None,
             )
 
 
@@ -373,14 +456,43 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
     return True
 
 
+def review_without_last_period(workspace: Workspace) -> bool:
+    """The accountant chose to go on without last period's choices: build the review from the
+    upload that was kept. False when no upload is waiting."""
+    pending, pipeline = workspace.take_pending(), workspace.pipeline
+    if pending is None or pipeline is None:
+        return False
+    threading.Thread(
+        target=_review,
+        args=(workspace, pipeline, *pending),
+        kwargs={"last_period": False},
+        daemon=True,
+    ).start()
+    return True
+
+
 def _review(
-    workspace: Workspace, pipeline: Pipeline, form: UploadForm, result: IngestResult
+    workspace: Workspace,
+    pipeline: Pipeline,
+    form: UploadForm,
+    result: IngestResult,
+    *,
+    last_period: bool = True,
 ) -> None:
     try:
-        state = pipeline.review(form, result, token=workspace.token, progress=workspace.progress)
+        build = pipeline.review if last_period else pipeline.review_without_last_period
+        state = build(form, result, token=workspace.token, progress=workspace.progress)
         state.file_name = workspace.file_name
         state.saves_to = workspace.saves_to
+        if not last_period:  # the accountant's choice is part of the audit trail
+            now, who = datetime.now(UTC), state.session.reviewer
+            state.events.append(ReviewEvent(now, who, WITHOUT_LAST_PERIOD, "", None, None, None))
         save_progress(state)  # before any decision: the suggestions took the AI minutes to make
+    except LastPeriodUnreadableError as exc:
+        # The class of what broke underneath, never its text: the path names the client.
+        log_failure("last_period_unreadable", exc.__cause__ or exc)
+        workspace.ask_about_last_period(form, result)
+        return
     except Exception as exc:
         # Logged first: whoever sees ``failed`` may read the log at once (failure-matrix row 59).
         log_failure("review_failed", exc, with_traceback=True)
