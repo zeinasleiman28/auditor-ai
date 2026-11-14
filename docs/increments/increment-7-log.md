@@ -700,4 +700,57 @@ shared `_open` so both fail the same way (one request, no retry).
 73 passed in 0.22s       (tests/unit/test_local_client.py)
 231 passed in 21.21s     (test_cli, test_local_client, test_web_upload, test_web_static, test_web_ui_words)
 10 passed in 0.85s       (tests/unit/test_docs_commands.py, with the launcher's pause)
+14 passed in 19.78s      (uv run pytest -m browser tests/browser; the fake AI server of the
+                          browser test now also answers "which models do you have")
+=============== 1553 passed, 14 deselected in 168.81s (0:02:48) ===============   (poe check)
+```
+
+### Step 7, part 3: a plain message and "Try again" when suggestions cannot be made
+
+What changed. When the AI stops answering in the middle of a run, is too slow, or sends
+something unusable, the accounts of the failed requests get no suggestion. The review now knows
+which accounts those are (the ones the AI was asked about and gave neither a line nor a "no
+line fits" for) and says, above the list: "The AI could not suggest a line for 9 accounts: it
+stopped answering. Press Try again, or choose their lines yourself under No suggestion yet."
+with one primary button, "Try again". It asks the AI once more, only about those accounts that
+still have no decision; an account the accountant has decided by hand meanwhile is not asked
+about and is not touched. While it runs the page shows the same "Classifying accounts, N of M"
+as an upload, and the review comes back whatever the AI does: with the new suggestions, or
+exactly as it was. Each try is an audit event ("AI asked again"), and the list of unanswered
+accounts is saved with the review, so the offer survives a closed window.
+
+Why: the page used to say "Nothing left to check here. No suggestions were made for this
+file." with the AI program switched off, which is two sentences that contradict each other and
+name neither the cause nor the action.
+
+Never "done" too early. An account without a suggestion is "No suggestion yet", pinned to an
+individual decision, never approved or accepted automatically, and it blocks the sign-off
+through the existing check "Every account has a line"; no gate changed. "Nothing left to check
+here." now appears only when no account is without a suggestion; otherwise the empty "To check"
+tab says how many are and where to find them.
+
+New suggestions enter the review exactly as at the upload: triaged, flagged "New account",
+waiting for the accountant. They are also added to the saved file's opening suggestions, which
+keeps the replay rule of step 3 intact (an action recorded on an account always finds the
+suggestion it was taken on).
+
+Tests, with the model server faked by a scripted opener and everything else real (the command
+line's pipeline, the upload, the routes): the AI dies after the first request; never answers
+(connection refused, timeout, empty reply); one account missing (the singular); an account
+decided by hand before the retry; a retry that breaks inside. Each asserts the message, the
+count, the accounts the retry asked about, and that no account without a suggestion is shown
+as done.
+
+One existing test lists the fields that may be whole-number counts; the new count
+(`ai_missing`) joined it.
+
+Step 7 in all: about 330 source lines (expected 350).
+
+```
+9 failed in 1.48s        (tests/unit/test_ai_unavailable.py, before any of it existed)
+9 passed in 1.94s
+FAILED tests/unit/test_web_app.py::test_no_amount_in_any_json_response_is_a_number
+1 failed, 1564 passed in 91.49s  (the count list above)
+152 passed in 22.82s     (test_web_app, test_web_static, test_web_ui_words, test_ai_unavailable, test_web_upload)
+14 passed in 19.38s      (uv run pytest -m browser tests/browser)
 ```

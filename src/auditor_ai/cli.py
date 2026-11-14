@@ -111,6 +111,7 @@ from auditor_ai.web.state import (
     Progress,
     UploadForm,
     Workspace,
+    missing_suggestions,
 )
 
 EXIT_READY = 0
@@ -419,6 +420,17 @@ class Proposed:
     """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
     last_lines: dict[str, str] | None = None
     """The line each account had in the client's last saved period, by code; None without one."""
+    unanswered: tuple[str, ...] = ()
+    """Accounts the agent was asked about and gave no answer for (their request failed)."""
+
+
+def _unanswered(
+    asked: Sequence[str], proposed: Sequence[MappingDecision], abstained: dict[str, str]
+) -> tuple[str, ...]:
+    """The accounts of ``asked`` with neither a proposal nor an abstention: their request
+    failed (the model stopped answering, was too slow, or sent something unusable)."""
+    answered = {decision.account.code for decision in proposed} | set(abstained)
+    return tuple(code for code in asked if code not in answered)
 
 
 def _last_lines(saved: ClientMappings | None) -> dict[str, str] | None:
@@ -473,6 +485,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, 
     remaining = unproposed_codes(tb, decisions)
     abstained: dict[str, str] = {}
     metrics: RunMetrics | None = None
+    unanswered: tuple[str, ...] = ()
     total = len({r.account_code for r in tb.rows})
     resolved = total - len(remaining)
     if progress is not None:
@@ -481,6 +494,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, 
         on_batch = None if progress is None else (lambda done, _n: progress(resolved + done, total))
         proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out, on_batch)
         decisions += proposed
+        unanswered = _unanswered(remaining, proposed, abstained)
     if progress is not None:
         progress(total, total)
     return Proposed(
@@ -489,6 +503,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, 
         metrics,
         saved is not None,
         _last_lines(saved),
+        unanswered,
     )
 
 
@@ -723,6 +738,7 @@ def _app_state(  # noqa: PLR0913 (every input of the served review, named)
         agent_ran=proposed.metrics is not None,
         saved_found=proposed.saved_found,
         last_lines=proposed.last_lines,
+        unanswered=proposed.unanswered,
     )
 
 
@@ -838,6 +854,24 @@ class CliPipeline:
             token=token,
             file_name=form.file_name,
         )
+
+    def suggest_again(self, state: AppState, *, progress: Progress) -> None:
+        """Ask the model again, only about the accounts it gave no answer for and that nobody
+        has decided since. What it answers is triaged and added to the review as suggestions,
+        exactly as at the upload; an account with a decision is never touched, and nothing
+        changes at all until the model has answered."""
+        session = state.session
+        codes = missing_suggestions(state)
+        proposed, abstained, metrics = _agent_decisions(
+            session.tb, codes, self.ctx, io.StringIO(), progress
+        )
+        triaged = triage_all(session.tb, proposed, self.ctx.rules)
+        session.decisions = [*session.decisions, *triaged]
+        session.abstained.update(abstained)
+        state.proposals = (*state.proposals, *triaged)
+        state.unanswered = _unanswered(codes, proposed, abstained)
+        state.metrics = metrics
+        state.classify_seconds += round(sum(batch.latency_s for batch in metrics.batches))
 
     def setup_problems(self) -> list[str]:
         """What is missing on this computer before a review can start, as the kinds the page

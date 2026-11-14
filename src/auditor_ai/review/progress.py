@@ -56,7 +56,7 @@ DECISIONS: Final = {
     "reject": ReviewAction.REJECT,
 }
 """Recorded actions that decide one account, and the session action each one re-applies."""
-NO_EFFECT: Final = frozenset({"skip", "resume", "without-last-period"})
+NO_EFFECT: Final = frozenset({"skip", "resume", "without-last-period", "retry"})
 """Recorded actions that are part of the audit trail and change no decision."""
 
 
@@ -109,6 +109,9 @@ class SavedReview(BaseModel):
     model: Annotated[str, Field(max_length=200)]
     """When the file was handed over, the seconds the AI spent and the model that answered:
     the three facts of the run summary that the decisions do not hold."""
+    unanswered: tuple[AccountCode, ...] = ()
+    """Accounts the AI was asked about and gave no answer for (its program stopped, was too
+    slow or sent something unusable): what "Try again" asks about."""
 
     @model_validator(mode="after")
     def _check_hash(self) -> Self:

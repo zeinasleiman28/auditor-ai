@@ -181,6 +181,15 @@
     $("nav-badge").textContent = waiting;
     $("nav-badge").classList.toggle("hidden", waiting === 0);
     document.title = `Review: ${e.entity}`;
+    $("ai-banner").innerHTML = aiBannerHtml(e);
+    $("ai-banner").classList.toggle("hidden", !e.ai_message);
+  }
+
+  function aiBannerHtml(e) {
+    // The AI gave no answer for some accounts: say so, with the one action (Try again asks
+    // only about those accounts). Choosing their lines by hand stays possible.
+    if (!e.ai_message) return "";
+    return `<span>${esc(e.ai_message)}</span><button class="btn btn-accent" id="ai-retry" type="button">Try again</button>`;
   }
 
   function tabCount(tab) {
@@ -254,7 +263,13 @@
   function emptyText() {
     const tab = TABS.find((t) => t && t.id === S.tab);
     if (S.filter) return "No account matches what you typed.";
-    if (S.tab === "check") return "Nothing left to check here.";
+    if (S.tab === "check") {
+      // "Nothing left" only when it is true: an account with no suggestion is still to do.
+      const open = S.counts.unproposed || 0;
+      if (open === 1) return "1 account still has no suggestion. Choose its line under No suggestion yet.";
+      if (open > 1) return `${open} accounts still have no suggestion. Choose their lines under No suggestion yet.`;
+      return "Nothing left to check here.";
+    }
     return `No account is under "${tab ? tab.label : ""}".`;
   }
 
@@ -629,6 +644,7 @@
     const t = ev.target.closest("button, .row, #select-all");
     if (!t) return;
     if (t.id === "check-again") return refreshStatus();
+    if (t.id === "ai-retry") { await api("POST", "/api/suggestions/retry"); return refreshStatus(); }
     if (t.id === "try-again") return showStart();
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();

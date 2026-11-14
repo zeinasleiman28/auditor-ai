@@ -148,6 +148,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/new", None),
     ("POST", "/api/upload/continue-without-last-period", None),
     ("GET", "/api/run-summary", None),
+    ("POST", "/api/suggestions/retry", None),
 ]
 
 
@@ -647,7 +648,8 @@ def test_no_amount_in_any_json_response_is_a_number(client: TestClient) -> None:
             elif isinstance(value, float):
                 assert leaf == "confidence", path
             elif isinstance(value, int) and not isinstance(value, bool):
-                counts = ("hard_flags", "notes_count", "applied", "line_order")  # never an amount
+                # Counts of accounts or reasons, never an amount ("ai_missing": increment 7).
+                counts = ("hard_flags", "notes_count", "applied", "line_order", "ai_missing")
                 assert leaf in counts or ".counts." in path, path
     assert seen_amounts > 0
 

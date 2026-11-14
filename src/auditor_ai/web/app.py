@@ -61,16 +61,19 @@ from auditor_ai.web.state import (
     Workspace,
     continue_saved,
     display_name,
+    missing_suggestions,
     read_upload,
     release,
     review_without_last_period,
     save_progress,
+    suggest_again,
 )
 from auditor_ai.web.statements import statement_views
 from auditor_ai.web.summary import collect, summary_text
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
     EVENT_LABELS,
+    ai_missing_message,
     plain_gate,
     plain_move,
     review_message,
@@ -157,6 +160,10 @@ class EngagementOut(BaseModel):
     """The same, as the page says it (no option name)."""
     saved_as_you_go: bool
     """Whether every decision is written to disk as it is made (a lost connection loses none)."""
+    ai_missing: int
+    """Accounts the AI gave no answer for and that still have no decision."""
+    ai_message: str | None
+    """What the page says about them, with the one action to take; None when there are none."""
 
 
 class QueueOut(BaseModel):
@@ -337,6 +344,9 @@ NOT_SAVED_MESSAGE = (
 NOT_SIGNED_MESSAGE = (
     "Sign off this review before starting another trial balance. To leave it unfinished, "
     "close the window: it is saved and can be continued or discarded next time."
+)
+NOTHING_MISSING_MESSAGE = (
+    "Every account already has a suggestion or a decision. There is nothing to ask the AI again."
 )
 NOTHING_WAITING_MESSAGE = (
     "No file is waiting for that choice any more. Choose the trial balance file again."
@@ -584,6 +594,16 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             raise RefusalError(409, "no upload is waiting", NOTHING_WAITING_MESSAGE)
         return workspace.status()
 
+    @api.post("/suggestions/retry")
+    def retry_suggestions() -> StatusOut:
+        """ "Try again": ask the AI once more, only about the accounts it gave no answer for
+        and that nobody has decided since (increment 7). The review is out of reach while it
+        runs, as during an upload, and comes back whatever the AI does."""
+        state = current()
+        if not missing_suggestions(state) or not suggest_again(workspace):
+            raise RefusalError(409, "no account is waiting for the AI", NOTHING_MISSING_MESSAGE)
+        return workspace.status()
+
     @api.post("/new")
     def new_trial_balance() -> StatusOut:
         """After a sign-off: back to the start screen for the next trial balance, with nothing
@@ -615,6 +635,10 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     def engagement() -> EngagementOut:
         state = current()
         tb = state.session.tb
+        missing = len(missing_suggestions(state))
+        reason = empty_queue_reason(
+            rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
+        )
         return EngagementOut(
             entity=tb.entity,
             period_start=tb.period_start.isoformat(),
@@ -626,13 +650,12 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             counts=tally(state),
             propose_summary=state.propose_summary,
             signed=state.signed is not None,
-            empty_reason=(
-                reason := empty_queue_reason(
-                    rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
-                )
-            ),
-            empty_message=EMPTY_MESSAGE if reason is not None else None,
+            empty_reason=reason,
+            # "No suggestions were made" would hide the cause when the AI did not answer.
+            empty_message=EMPTY_MESSAGE if reason is not None and not missing else None,
             saved_as_you_go=state.saves_to is not None,
+            ai_missing=missing,
+            ai_message=ai_missing_message(missing) if missing else None,
         )
 
     @api.get("/queue")

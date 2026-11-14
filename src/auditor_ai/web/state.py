@@ -147,6 +147,9 @@ class AppState:
     client with no saved period (or one continued without it)."""
     uploaded_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     """When the trial balance was handed over; the run summary measures from here."""
+    unanswered: tuple[str, ...] = ()
+    """Accounts the AI was asked about and gave no answer for; "Try again" asks about those
+    of them that still have no decision (``missing_suggestions``)."""
     proposals: tuple[MappingDecision, ...] = field(init=False)
     """The suggestions as they stood when the review opened: what the saved file replays from."""
     classify_seconds: int = field(init=False)
@@ -265,6 +268,11 @@ class Pipeline(Protocol):
         """As ``review``, without the client's saved choices (they could not be read)."""
         ...
 
+    def suggest_again(self, state: AppState, *, progress: Progress) -> None:
+        """Ask the AI again about ``missing_suggestions(state)`` only, and add what it answers
+        to the review. An account that has a decision is never touched."""
+        ...
+
 
 def display_name(raw: str) -> str:
     """The short, clean name the page shows: the part after the last separator, without
@@ -370,6 +378,18 @@ class Workspace:
             self.phase = Phase.EMPTY
             self.state = None
             self.notice = notice
+
+    def pause(self) -> AppState | None:
+        """Take the open, unsigned review out of reach while the AI is asked again: the
+        workspace is working, and the review routes answer 409 until ``finish``. None when no
+        such review is open."""
+        with self.lock:
+            state = self.state
+            if self.phase is not Phase.READY or state is None or state.signed is not None:
+                return None
+            self.phase = Phase.WORKING
+            self.done = self.total = 0
+            return state
 
     def start_over(self) -> bool:
         """After a sign-off: forget the review and go back to the start screen, for the next
@@ -522,6 +542,38 @@ def _review(
     workspace.finish(state)
 
 
+def missing_suggestions(state: AppState) -> list[str]:
+    """The accounts the AI gave no answer for and that still have no decision: what the page
+    counts and what "Try again" asks about. An account the accountant has decided since is
+    not among them."""
+    decided = {decision.account.code for decision in state.session.decisions}
+    return [code for code in state.unanswered if code not in decided]
+
+
+def suggest_again(workspace: Workspace) -> bool:
+    """Ask the AI again about the accounts it left without an answer, off the request thread,
+    with the same "done of total" progress as an upload. False when no unsigned review is
+    open or its pipeline cannot ask."""
+    pipeline = workspace.pipeline
+    state = workspace.pause() if pipeline is not None else None  # never paused for nothing
+    if pipeline is None or state is None:
+        return False
+    threading.Thread(target=_suggest_again, args=(workspace, pipeline, state), daemon=True).start()
+    return True
+
+
+def _suggest_again(workspace: Workspace, pipeline: Pipeline, state: AppState) -> None:
+    """The review comes back whatever happens: with the new suggestions, or as it was."""
+    try:
+        pipeline.suggest_again(state, progress=workspace.progress)
+        now, who = datetime.now(UTC), state.session.reviewer
+        state.events.append(ReviewEvent(now, who, "retry", "", None, None, None))
+        save_progress(state)
+    except Exception as exc:
+        log_failure("retry_failed", exc, with_traceback=True)
+    workspace.finish(state)
+
+
 def release(state: AppState) -> ReleaseResult:
     """The session's release, remembering every large change since last year it lists, so an
     acknowledged one keeps its text on the page."""
@@ -546,7 +598,7 @@ def continue_saved(workspace: Workspace) -> bool:
         state = pipeline.resume(saved, token=workspace.token)
         state.saves_to = store
         state.uploaded_at, state.classify_seconds = saved.uploaded_at, saved.classify_seconds
-        state.model = saved.model
+        state.model, state.unanswered = saved.model, saved.unanswered
         for event in saved.events:
             if event.action == "acknowledge":
                 release(state)  # as on the page: a change is listed before it is acknowledged
@@ -591,6 +643,7 @@ def snapshot(state: AppState) -> SavedReview:
         uploaded_at=state.uploaded_at,
         classify_seconds=state.classify_seconds,
         model=state.model,
+        unanswered=state.unanswered,
     )
 
 

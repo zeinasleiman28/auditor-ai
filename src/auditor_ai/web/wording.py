@@ -62,7 +62,20 @@ EVENT_LABELS = {
     "group-approve": "Approved with its group",
     "resume": "Review continued",
     "without-last-period": "Continued without last period's choices",
+    "retry": "AI asked again",
 }
+
+
+def ai_missing_message(accounts: int) -> str:
+    """What the review says when the AI gave no answer for some accounts (it stopped
+    answering, was too slow, or sent something unusable): how many, and the two ways on."""
+    noun = "account" if accounts == 1 else "accounts"
+    return (
+        f"The AI could not suggest a line for {accounts} {noun}: it stopped answering. Press "
+        "Try again, or choose their lines yourself under No suggestion yet."
+    )
+
+
 SETUP_MESSAGES = {
     "ai_not_answering": (
         "The AI program on this computer is not answering. Start it (Ollama, in the Start "

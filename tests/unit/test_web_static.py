@@ -389,6 +389,41 @@ console.log(JSON.stringify(setupHtml(["The AI program is not answering. <x>", "T
     assert 'id="setup"' in read("index.html")
 
 
+def test_the_queue_says_the_ai_did_not_answer_and_never_says_done_too_early(
+    tmp_path: Path,
+) -> None:
+    """Increment 7, step 7: "Nothing left to check here." appears only when no account is
+    without a suggestion; when the AI did not answer, the page says so with one action."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const TABS = [{{ id: "check", label: "To check" }}, {{ id: "approved", label: "Approved" }}];
+const S = {{ filter: "", tab: "check", counts: {{}} }};
+{js_function("emptyText")}
+{js_function("aiBannerHtml")}
+const texts = [0, 1, 9].map((n) => {{ S.counts = {{ unproposed: n }}; return emptyText(); }});
+S.tab = "approved";
+console.log(JSON.stringify({{
+  texts, other: emptyText(),
+  told: aiBannerHtml({{ ai_message: "The AI could not suggest a line for 9 accounts <x>." }}),
+  quiet: aiBannerHtml({{ ai_message: null }}),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    assert out["texts"] == [
+        "Nothing left to check here.",
+        "1 account still has no suggestion. Choose its line under No suggestion yet.",
+        "9 accounts still have no suggestion. Choose their lines under No suggestion yet.",
+    ]
+    assert out["other"] == 'No account is under "Approved".'
+    assert "The AI could not suggest a line for 9 accounts &lt;x>." in out["told"]
+    assert out["told"].count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="ai-retry"[^>]*>Try again<', out["told"])
+    assert out["quiet"] == ""
+    js = read("app.js")
+    assert 'api("POST", "/api/suggestions/retry")' in js
+    assert 'id="ai-banner"' in read("index.html")
+
+
 def test_messages_show_above_the_start_screens() -> None:
     """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
     with no file showed nothing. The message and the connection banner are above it now."""
