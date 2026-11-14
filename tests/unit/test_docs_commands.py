@@ -155,6 +155,22 @@ def test_the_launcher_checks_for_uv_and_dot_env_and_names_the_deployment_step() 
     assert text.index('if not exist ".env"') < text.index("uv run auditor-ai")
 
 
+def test_the_launcher_window_stays_open_when_the_program_did_not_start() -> None:
+    """Increment 7: a second double-click finds the port taken, and the program answers that
+    it is already open. The black window must stay until a key is pressed, or nobody reads
+    that sentence. The same holds for a program that stopped by itself: an unexpected stop
+    ends with code 1, like a review closed without signing, so the window waits on anything
+    but 0 and says what to do without assuming which of the two it was (self-check, step 8)."""
+    text = LAUNCHER.read_text(encoding="utf-8")
+    after = text[text.index("uv run auditor-ai") :]
+    assert "if errorlevel 1 (" in after
+    block = after[after.index("if errorlevel 1 (") :]
+    assert "pause" in block
+    assert "press a key" in block.lower()
+    assert "If you did not close it yourself" in block
+    assert "whoever installed" in block
+
+
 def test_the_launcher_reaches_windows_with_crlf_line_endings() -> None:
     attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert re.search(r"^\*\.cmd\s+text\s+eol=crlf\s*$", attributes, re.M)

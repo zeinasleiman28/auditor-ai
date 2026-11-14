@@ -1,0 +1,301 @@
+"""The pilot path in a real browser, with no terminal step (increment 7, step 8, UI rule 8):
+upload the synthetic sample, decide half the accounts, close the program in the middle, start
+it again, continue the review, finish it, read the draft statements and the checks, sign off,
+download the Excel file and the run summary, and start a new trial balance.
+
+The model is the fake local server of ``test_upload_to_sign_off``. Every screen on the way is
+also saved as a PNG under ``Claude outputs/overnight-1/`` (ignored by git), so a person can
+look at what the accountant sees. Run with ``uv run pytest -m browser tests/browser -q``."""
+
+import io
+import os
+import shutil
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor_ai import cli
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.mapping import local_client as local_client_module
+
+playwright_api = pytest.importorskip("playwright.sync_api")
+from test_upload_to_sign_off import ENV, UNSURE, FakeLocalModel, wait_toast  # noqa: E402
+
+from conftest import FIXTURE, REPO, ServerThread, free_port, wait_until_up  # noqa: E402
+
+pytestmark = pytest.mark.browser
+
+SHOTS = REPO / "Claude outputs" / "overnight-1"
+CLIENT = "pilot-demo"
+ENTITY = "Sample Trading SAL"
+
+
+def shot(page: Any, name: str) -> None:
+    """Save what is on screen now, for the review of the screens (not an assertion)."""
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(SHOTS / f"{name}.png"), full_page=False)
+
+
+class Program:
+    """``auditor-ai serve --agent`` with no file, as the desktop launcher starts it. It can be
+    stopped and started again over the same private folder: a new port and a new key each time,
+    as on the firm's machine."""
+
+    def __init__(self) -> None:
+        self.thread: ServerThread | None = None
+
+    def start(self) -> str:
+        port = free_port()
+        thread = ServerThread()
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["serve", "--agent", "--no-browser", "--port", str(port)]
+        thread.start(lambda: cli.main(argv, out=out, err=err, runner=thread.runner))
+        wait_until_up(port)
+        self.thread = thread
+        line = next(x for x in out.getvalue().splitlines() if x.startswith("Review queue: "))
+        return line.removeprefix("Review queue: ")
+
+    def stop(self) -> None:
+        if self.thread is not None:
+            self.thread.stop()
+            self.thread = None
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """As in ``test_upload_to_sign_off``: the server reads the environment while the test
+    runs, so the suite-wide fixture that deletes every ``AUDITOR_AI_*`` variable is replaced."""
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def program() -> Iterator[Program]:
+    """A fresh private folder, the local backend on the fake model, and the program."""
+    folder = Path(tempfile.mkdtemp(prefix="auditor-ai-pilot-"))
+    saved = {key: os.environ.get(key) for key in ENV}
+    os.environ["AUDITOR_AI_PRIVATE_DATA_DIR"] = str(folder)
+    os.environ["AUDITOR_AI_LLM_BACKEND"] = "local"
+    os.environ["AUDITOR_AI_LOCAL_LLM_MODEL"] = "fake"
+    get_settings.cache_clear()
+    real_opener = local_client_module._HTTP_ONLY
+    local_client_module._HTTP_ONLY = FakeLocalModel()  # type: ignore[assignment]
+    running = Program()
+    yield running
+    running.stop()
+    local_client_module._HTTP_ONLY = real_opener
+    for key, value in saved.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    get_settings.cache_clear()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def upload(page: Any, url: str, *, first: bool = True) -> None:
+    page.goto(url)
+    page.wait_for_selector("#start:not(.hidden)")
+    if first:
+        shot(page, "01-start-screen")
+    page.set_input_files("#f-file", str(FIXTURE))
+    page.fill("#f-entity", ENTITY)
+    page.fill("#f-client", CLIENT)
+    page.fill("#f-start", "2025-01-01")
+    page.fill("#f-end", "2025-12-31")
+    page.fill("#f-currency", "USD")
+    page.fill("#f-reviewer", "Zeina")
+    if first:
+        shot(page, "02-start-screen-filled")
+    page.click("#start-button")
+    page.wait_for_selector("#tabs .tab.active")
+    page.wait_for_selector("#rows .row")
+
+
+def counts(page: Any) -> dict[str, int]:
+    return {
+        tab.get_attribute("data-tab"): int(tab.query_selector("b").inner_text())
+        for tab in page.query_selector_all("#tabs .tab")
+    }
+
+
+def approve_groups(page: Any, at_most: int | None = None) -> int:
+    done = 0
+    while page.query_selector("#rows button[data-group]") is not None:
+        if at_most is not None and done >= at_most:
+            break
+        group = page.query_selector("#rows button[data-group]")
+        title = group.get_attribute("data-title")
+        group.click()
+        wait_toast(page, f"approved under {title}")
+        page.wait_for_selector(f'#rows button[data-title="{title}"]', state="detached")
+        done += 1
+    return done
+
+
+def decide_half_then_lose_the_program(page: Any, program: Program) -> dict[str, int]:
+    """Upload, decide about half the accounts, then the black window is closed."""
+    upload(page, program.start())
+    shot(page, "03-review-queue")
+    total = counts(page)["all"]
+    assert total == 19
+    approve_groups(page, at_most=6)
+    before = counts(page)
+    assert 6 <= before["approved"] < total
+    assert before["check"] > 0  # the review is unfinished
+    shot(page, "04-review-half-done")
+    program.stop()
+    page.click("#rows .row")  # the page asks for the account: nothing answers
+    page.wait_for_selector("#offline:not(.hidden)")
+    banner = page.inner_text("#offline-text")
+    assert "Your decisions are saved" in banner
+    assert "lost" not in banner.replace("lost its connection", "")
+    shot(page, "05-connection-lost-work-saved")
+    return before
+
+
+def continue_after_a_restart(page: Any, program: Program, before: dict[str, int]) -> None:
+    """The program is started again: a new key, the same private folder."""
+    page.goto(program.start())
+    page.wait_for_selector("#unfinished:not(.hidden)")
+    card = page.inner_text("#unfinished-card")
+    assert "You have an unfinished review" in card
+    assert f"{ENTITY}, 2025-01-01 to 2025-12-31" in card
+    assert page.locator("#unfinished .btn-accent").count() == 1  # one primary: continue
+    assert page.is_hidden("#start")  # no upload form over an unfinished review
+    shot(page, "06-unfinished-review")
+    page.click("#saved-continue")
+    page.wait_for_selector("#tabs .tab.active")
+    page.wait_for_selector("#rows .row")
+    assert counts(page) == before  # every decision is back
+    assert page.inner_text("#eng-entity") == ENTITY
+    shot(page, "07-review-continued")
+
+
+def finish_the_review(page: Any) -> None:
+    """The remaining groups, then the account the AI was unsure about."""
+    approve_groups(page)
+    page.click(f'#rows .row[data-code="{UNSURE}"]')
+    page.wait_for_selector(f'#panel .p-title .code:text-is("{UNSURE}")')
+    shot(page, "08-account-ai-unsure")
+    page.keyboard.press("a")
+    wait_toast(page, f"{UNSURE} approved")
+    page.wait_for_selector("#rows .row", state="detached")
+    assert "Nothing left to check here." in page.inner_text("#rows")
+    shot(page, "09-nothing-left-to-check")
+
+
+def read_the_statements_and_sign(page: Any) -> None:
+    """The draft statements and the checks, before anything is signed; then the sign-off."""
+    page.click("#nav-release")
+    page.wait_for_selector("#so-button:not([disabled])")
+    draft = page.inner_text("#release-view")
+    assert "draft, not signed yet" in draft.lower()
+    assert "Statement of financial position" in draft
+    assert "135000.00" in draft
+    chips = [
+        chip.text_content().strip()
+        for chip in page.query_selector_all("#release-view .gates .chip")
+    ]
+    assert chips
+    assert set(chips) == {"OK"}
+    assert page.locator("#release-view .btn-accent").count() == 1
+    page.click('#release-view .fs-row summary:has-text("Cash and cash equivalents")')
+    shot(page, "10-draft-statements-and-checks")
+    page.fill("#so-name", "Zeina")
+    page.check("#so-confirm")
+    page.evaluate("document.getElementById('so-button').scrollIntoView()")
+    shot(page, "11-sign-off-box")
+    page.click("#so-button")
+    page.wait_for_selector("#release-view .locked")
+    page.wait_for_selector('#release-view .fs-head .chip:text-is("Signed")')
+    assert page.locator("#release-view .btn-accent").count() == 1
+    # The result and its downloads are in view at once: the sign-off box was at the bottom.
+    box = page.locator("#so-download").bounding_box()
+    assert box is not None
+    assert 0 <= box["y"] < page.viewport_size["height"]
+    assert page.inner_text("#guide").startswith("These statements are signed off.")
+    shot(page, "12-signed-results")
+
+
+def download_both_files(page: Any, tmp_path: Path) -> None:
+    with page.expect_download() as excel:
+        page.click("#so-download")
+    assert excel.value.suggested_filename == f"statements-{CLIENT}-2025-12-31.xlsx"
+    workbook = tmp_path / excel.value.suggested_filename
+    excel.value.save_as(str(workbook))
+    assert workbook.read_bytes().startswith(b"PK")
+    wait_toast(page, "Excel file downloaded")
+    with page.expect_download() as summary:
+        page.click("#so-summary")
+    assert summary.value.suggested_filename == "run-summary.txt"
+    report = tmp_path / "run-summary.txt"
+    summary.value.save_as(str(report))
+    text = report.read_text(encoding="utf-8")
+    assert "Accounts: 19" in text
+    assert "Suggestions changed by the accountant: 0" in text
+    for private in (ENTITY, "Sample", CLIENT, "tb_small_usd", "Zeina", "135000", "2025"):
+        assert private not in text, private
+    wait_toast(page, "Run summary downloaded")
+
+
+def start_the_next_trial_balance(page: Any) -> None:
+    """With no restart: the start screen again, the signed client offered, nothing left over."""
+    page.click("#so-new")
+    page.wait_for_selector("#start:not(.hidden)")
+    assert page.is_hidden("#unfinished")  # signed: nothing is left to continue
+    options = page.eval_on_selector_all("#f-known option", "els => els.map(e => e.textContent)")
+    assert options == [
+        "New client",
+        f"{ENTITY} ({CLIENT}), last signed off for the year ending 2025-12-31",
+    ]
+    assert page.input_value("#f-entity") == ""  # nothing is filled in by itself
+    assert page.inner_text("#eng-entity") == "Loading"  # nothing of the signed review remains
+    assert page.query_selector("#rows .row") is None
+    page.select_option("#f-known", CLIENT)
+    assert page.input_value("#f-entity") == ENTITY
+    assert page.input_value("#f-client") == CLIENT
+    shot(page, "13-new-trial-balance-known-client")
+
+
+def test_the_pilot_path_survives_the_program_being_closed_in_the_middle(
+    page: Any, program: Program, tmp_path: Path
+) -> None:
+    page.set_default_timeout(30_000)
+    before = decide_half_then_lose_the_program(page, program)
+    continue_after_a_restart(page, program, before)
+    finish_the_review(page)
+    read_the_statements_and_sign(page)
+    download_both_files(page, tmp_path)
+    start_the_next_trial_balance(page)
+
+
+def test_an_unfinished_review_can_be_discarded_after_one_question(
+    page: Any, program: Program
+) -> None:
+    page.set_default_timeout(30_000)
+    upload(page, program.start(), first=False)
+    approve_groups(page, at_most=1)
+    program.stop()
+    page.goto(program.start())
+    page.wait_for_selector("#unfinished:not(.hidden)")
+    page.click("#saved-discard")
+    question = page.inner_text("#unfinished-card")
+    assert "Discard this unfinished review?" in question
+    assert "The decisions made in it will be lost." in question
+    assert page.locator("#unfinished .btn-accent").count() == 0  # no primary on a destructive ask
+    shot(page, "14-discard-question")
+    page.click("#saved-keep")  # "No, keep it": the offer is back, nothing was deleted
+    assert "You have an unfinished review" in page.inner_text("#unfinished-card")
+    page.click("#saved-discard")
+    page.click("#saved-discard-yes")
+    page.wait_for_selector("#start:not(.hidden)")
+    assert page.is_hidden("#unfinished")
+    page.reload()
+    page.wait_for_selector("#start:not(.hidden)")  # still nothing to continue after a reload
+    assert page.is_hidden("#unfinished")

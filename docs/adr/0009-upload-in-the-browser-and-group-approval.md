@@ -1,6 +1,7 @@
 # ADR 0009: The trial balance is uploaded in the browser; one per run; group approval is its own event
 
-- Status: Accepted
+- Status: Accepted; decision 2 superseded by
+  [ADR 0010](0010-one-trial-balance-at-a-time-several-per-run.md) on 14 Nov 2026
 - Date: 2026-11-13
 
 ## Context

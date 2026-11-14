@@ -21,13 +21,14 @@ import yaml
 from pydantic import ValidationError
 
 from auditor_ai.config import Settings, get_settings
-from auditor_ai.mapping.saved import SavedMappingsError, _client_id_adapter
+from auditor_ai.mapping.saved import _CLIENT_ID, SavedMappingsError, _client_id_adapter
 from auditor_ai.review.models import SignOff, statements_digest
 from auditor_ai.statements import FinancialStatements
 from auditor_ai.taxonomy import UniqueKeySafeLoader
 
 RELEASES_SUBDIR = "releases"
 _STATEMENTS = re.compile(r"^(\d{4}-\d{2}-\d{2})\.statements\.json$")
+_CLIENT_FOLDER = re.compile(_CLIENT_ID)
 
 
 class ReleaseStoreError(SavedMappingsError):
@@ -87,6 +88,13 @@ class ReleaseStore:
         stem = period_end.isoformat()
         return folder / f"{stem}.statements.json", folder / f"{stem}.signoff.yaml"
 
+    def clients(self) -> list[str]:
+        """The ids of the clients with at least one signed period, sorted."""
+        if not self.root.is_dir():
+            return []
+        valid = (p.name for p in self.root.iterdir() if p.is_dir() and _CLIENT_FOLDER.match(p.name))
+        return sorted(name for name in valid if self.periods(name))
+
     def periods(self, client_id: str) -> list[date]:
         """Signed period ends, oldest first."""
         folder = self.client_dir(client_id)
@@ -136,7 +144,7 @@ class ReleaseStore:
             )
         except OSError as exc:
             raise ReleaseStoreError(f"cannot read {statements_path}: {exc.strerror}") from exc
-        except ValidationError as exc:
+        except (ValidationError, UnicodeDecodeError) as exc:  # not valid, or not text at all
             raise ReleaseStoreError(f"{statements_path}: invalid statements file") from exc
         try:
             text = signoff_path.read_text(encoding="utf-8")
@@ -146,7 +154,7 @@ class ReleaseStore:
             signoff = SignOff.model_validate(data)
         except OSError as exc:
             raise ReleaseStoreError(f"cannot read {signoff_path}: {exc.strerror}") from exc
-        except (yaml.YAMLError, ValidationError) as exc:
+        except (yaml.YAMLError, ValidationError, UnicodeDecodeError) as exc:
             raise ReleaseStoreError(f"{signoff_path}: invalid sign-off file") from exc
         if signoff.statements_sha256 != statements_digest(fs):
             raise ReleaseStoreError(

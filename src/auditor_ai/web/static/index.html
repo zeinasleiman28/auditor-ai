@@ -37,6 +37,7 @@
 
 <main class="main" id="main">
   <div class="grid-wrap" id="queue-view">
+    <div class="ai-banner hidden" id="ai-banner" role="alert"></div>
     <div class="grid" id="grid">
       <div class="ghead">
         <div class="cell c"><span class="chk hdr" id="select-all" title="Select every account shown"></span></div>
@@ -90,18 +91,20 @@
   <div class="card">
     <h1>Review a trial balance</h1>
     <p class="lead">Choose the trial balance export, fill in the client and the period, then press Start.</p>
+    <p class="notice hidden" id="start-notice" role="alert"></p>
     <form id="start-form" autocomplete="off">
       <label class="drop" id="drop">
         <input id="f-file" type="file" accept=".csv,.xlsx">
         <span class="drop-text"><b>Drop the file here</b> or <span class="link">choose a file</span></span>
         <span class="drop-name" id="drop-name">No file chosen yet. Excel (.xlsx) or CSV.</span>
       </label>
+      <label class="known hidden" id="known-row">A client signed off before<select id="f-known"></select></label>
       <div class="fields">
         <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
         <label>Client code<input id="f-client" type="text" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}" placeholder="Short, letters and digits, the same every year"></label>
         <label>Period from<input id="f-start" type="date" required></label>
         <label>Period to<input id="f-end" type="date" required></label>
-        <label>Currency<input id="f-currency" type="text" required maxlength="3" value="USD"></label>
+        <label>Currency<input id="f-currency" type="text" required maxlength="3" placeholder="USD or LBP"></label>
         <label>Your name<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
       </div>
       <details>
@@ -129,6 +132,14 @@
 
 <div class="start hidden" id="failed">
   <div class="card" id="failed-card"></div>
+</div>
+
+<div class="start hidden" id="unfinished">
+  <div class="card" id="unfinished-card"></div>
+</div>
+
+<div class="start hidden" id="setup">
+  <div class="card" id="setup-card"></div>
 </div>
 
 <div class="blocker hidden" id="blocker">

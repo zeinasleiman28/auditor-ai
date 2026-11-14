@@ -331,6 +331,28 @@ def test_a_sure_suggestion_that_waits_says_why(
     )
 
 
+def test_rows_say_whether_last_periods_line_is_kept_or_changed(
+    session: ReviewSession, rules: ChartRules, sample_truth: dict[str, str]
+) -> None:
+    """Increment 7, step 5: for a client signed off before, each account that had a line last
+    period says whether it still has it. A new account, and an account with no line now, say
+    nothing here (they already say "New account" or "No suggestion yet")."""
+    assert all(r.period_mark is None for r in build_queue(session, rules))  # a first-year client
+    last = {code: line for code, line in sample_truth.items() if code != "622"}  # 622 is new
+    rows = {r.code: r for r in build_queue(session, rules, last_lines=last)}
+    assert rows["411"].period_mark == "Same as last period"
+    assert rows["701"].period_mark == "Changed since last period"  # suggested to cash this time
+    assert rows["622"].period_mark is None  # no line last period: a new account
+    assert rows["531"].period_mark is None  # a line last period, none suggested now
+    marks = [r.period_mark for r in rows.values()]
+    assert marks.count("Same as last period") == 16
+    assert marks.count("Changed since last period") == 1
+    # The accountant moves 411 away from last period's line: the mark follows the decision.
+    session.correct("411", "sofp.other_current_financial_assets", "reclassified this year")
+    after = {r.code: r for r in build_queue(session, rules, last_lines=last)}
+    assert after["411"].period_mark == "Changed since last period"
+
+
 def test_line_options_carry_a_plain_reason(session: ReviewSession, rules: ChartRules) -> None:
     options = {o.line_id: o for o in line_options(session, rules, "701")}
     assert (

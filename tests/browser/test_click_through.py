@@ -153,15 +153,17 @@ def test_04_e_opens_the_picker_and_a_correction_needs_a_note(
     assert greyed, "no line is greyed for this account"
     assert greyed[0].get_attribute("title").startswith("Not allowed for a class")
     assert "cannot map to" not in page.inner_text("#panel")  # the raw rule text stays in the API
-    page.click('button[data-act="save-edit"]')
-    wait_toast(page, "Write a short note")
-    assert page.query_selector("#edit-note") is not None  # still editing
-    page.fill("#edit-note", "checked against the ledger")  # the note first, then the line
     allowed = page.query_selector("#panel .popt:not(.violates)")
     assert allowed is not None
     new_line = allowed.get_attribute("data-line")
     new_title = allowed.inner_text().strip()
-    allowed.click()
+    allowed.click()  # Save is off until a line is chosen (increment 7): nothing is pre-chosen
+    page.wait_for_selector(f'#panel .popt.chosen[data-line="{new_line}"]')
+    page.click('button[data-act="save-edit"]')
+    wait_toast(page, "Write a short note")
+    assert page.query_selector("#edit-note") is not None  # still editing
+    page.fill("#edit-note", "checked against the ledger")  # the note first, then the line
+    page.click(f'#panel .popt[data-line="{new_line}"]')
     page.wait_for_selector(f'#panel .popt.chosen[data-line="{new_line}"]')
     assert page.input_value("#edit-note") == "checked against the ledger"  # not blanked
     page.click('button[data-act="save-edit"]')

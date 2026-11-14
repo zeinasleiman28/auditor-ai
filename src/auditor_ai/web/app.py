@@ -34,6 +34,7 @@ from auditor_ai.config import get_settings
 from auditor_ai.export import workbook_bytes
 from auditor_ai.ingest import reader
 from auditor_ai.mapping import SavedMappingsError
+from auditor_ai.observability import log_failure
 from auditor_ai.review import (
     ReviewAction,
     ReviewError,
@@ -41,7 +42,6 @@ from auditor_ai.review import (
     finalize_sign_off,
     retry_export,
 )
-from auditor_ai.statements import ReleaseResult
 from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.queue import (
     QueueRow,
@@ -53,17 +53,28 @@ from auditor_ai.web.queue import (
     sort_rows,
 )
 from auditor_ai.web.state import (
+    YOY_GATE,
     AppState,
+    NotSavedError,
     Phase,
     StatusOut,
     UploadForm,
     Workspace,
+    continue_saved,
     display_name,
+    missing_suggestions,
     read_upload,
+    release,
+    review_without_last_period,
+    save_progress,
+    suggest_again,
 )
+from auditor_ai.web.statements import statement_views
+from auditor_ai.web.summary import collect, summary_text
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
     EVENT_LABELS,
+    ai_missing_message,
     plain_gate,
     plain_move,
     review_message,
@@ -77,7 +88,6 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
 }
-YOY_GATE = "yoy_changes"
 STATIC = resources.files("auditor_ai.web") / "static"
 ASSETS = {"app.css": "text/css; charset=utf-8", "app.js": "text/javascript; charset=utf-8"}
 """The only two files ``/static/{name}`` serves; anything else is 404 (no path traversal)."""
@@ -117,6 +127,7 @@ class RowOut(BaseModel):
     explanation: str | None
     pinned: bool
     line_order: int | None
+    period_mark: str | None
 
 
 class EventOut(BaseModel):
@@ -148,6 +159,12 @@ class EngagementOut(BaseModel):
     """Why no account has a proposal (and what to do), or None once anything was proposed."""
     empty_message: str | None
     """The same, as the page says it (no option name)."""
+    saved_as_you_go: bool
+    """Whether every decision is written to disk as it is made (a lost connection loses none)."""
+    ai_missing: int
+    """Accounts the AI gave no answer for and that still have no decision."""
+    ai_message: str | None
+    """What the page says about them, with the one action to take; None when there are none."""
 
 
 class QueueOut(BaseModel):
@@ -222,6 +239,51 @@ class ReleaseOut(BaseModel):
     signed: bool
 
 
+class AccountAmountOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    code: str
+    name: str
+    amount: str
+
+
+class StatementRowOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    title: str
+    amount: str
+    total: bool
+    accounts: tuple[AccountAmountOut, ...]
+
+
+class FigureOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    title: str
+    amount: str
+
+
+class StatementOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    title: str
+    rows: tuple[StatementRowOut, ...]
+    figures: tuple[FigureOut, ...]
+
+
+class BlockedOut(BaseModel):
+    title: str
+    plain: tuple[str, ...]
+
+
+class StatementsOut(BaseModel):
+    """The statements as the page shows them, or why they cannot be shown yet. Amounts are
+    the builder's values as text; there is never a partial total."""
+
+    ready: bool
+    signed: bool
+    currency: str | None
+    statements: tuple[StatementOut, ...]
+    blocked_by: tuple[BlockedOut, ...]
+    """The checks that are not OK yet, in accounting words, with the accounts involved."""
+
+
 class AcknowledgeIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     line_id: str
@@ -231,6 +293,11 @@ class SignOffIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reviewer: str
     confirm: bool
+
+
+class ConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = False
 
 
 class SignOffOut(BaseModel):
@@ -271,6 +338,30 @@ def _not_open_message() -> str:
 
 
 SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
+NOT_SAVED_MESSAGE = (
+    "Your decision is kept, but it could not be saved on this computer: if the window closes "
+    "now it is lost. Check that the disk is not full; your next decision saves everything "
+    "again."
+)
+NOT_SIGNED_MESSAGE = (
+    "Sign off this review before starting another trial balance. To leave it unfinished, "
+    "close the window: it is saved and can be continued or discarded next time."
+)
+NOTHING_MISSING_MESSAGE = (
+    "Every account already has a suggestion or a decision. There is nothing to ask the AI again."
+)
+NOTHING_WAITING_MESSAGE = (
+    "No file is waiting for that choice any more. Choose the trial balance file again."
+)
+NOTHING_SAVED_MESSAGE = (
+    "There is no unfinished review to continue. Start from the trial balance file."
+)
+UNFINISHED_MESSAGE = (
+    "An unfinished review is saved. Continue it or discard it before starting another."
+)
+CONFIRM_DISCARD_MESSAGE = (
+    "The unfinished review is discarded only after you confirm. Nothing was changed."
+)
 UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance. Reload the page."
 WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
 
@@ -337,6 +428,18 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             status_code=exc.status,
         )
 
+    @app.exception_handler(NotSavedError)
+    async def not_saved(request: Request, exc: NotSavedError) -> Response:
+        return JSONResponse(
+            {
+                "detail": "the review could not be saved",
+                "message": NOT_SAVED_MESSAGE,
+                "problems": [],
+                "kept": True,  # the decision stands in memory: the page shows it as decided
+            },
+            status_code=500,
+        )
+
     @app.middleware("http")
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -370,7 +473,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     # --- helpers over the session (never over the domain directly) ---
 
     def rows(state: AppState) -> list[QueueRow]:
-        return sort_rows(build_queue(state.session, state.rules))
+        return sort_rows(build_queue(state.session, state.rules, last_lines=state.last_lines))
 
     def row_for(state: AppState, code: str) -> QueueRow:
         for row in rows(state):
@@ -423,14 +526,6 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             (d.target_line_id for d in state.session.decisions if d.account.code == code), None
         )
 
-    def release(state: AppState) -> ReleaseResult:
-        released = state.session.release()
-        for result in released.report.failures:
-            if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
-                for detail in result.details:
-                    state.move_details[detail.partition(":")[0]] = detail
-        return released
-
     # --- the page (no token: the browser needs it before it can read the fragment) ---
 
     @app.get("/")
@@ -472,6 +567,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 "a trial balance is being prepared",
                 "The file you chose is still being prepared. Wait for it to finish.",
             )
+        if workspace.unfinished() is not None:  # the start screen offers continue or discard
+            raise RefusalError(409, "an unfinished review is saved", UNFINISHED_MESSAGE)
         if not workspace.claim(display_name(form.file_name)):
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
         cap = reader.MAX_FILE_BYTES
@@ -491,12 +588,59 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             raise RefusalError(500, "preparing the review failed", status.message)
         return status
 
+    @api.post("/upload/continue-without-last-period")
+    def continue_without_last_period() -> StatusOut:
+        """The accountant's click after "last period's choices could not be read": go on
+        without them. The default is to stop; nothing continues without this request."""
+        if not review_without_last_period(workspace):
+            raise RefusalError(409, "no upload is waiting", NOTHING_WAITING_MESSAGE)
+        return workspace.status()
+
+    @api.post("/suggestions/retry")
+    def retry_suggestions() -> StatusOut:
+        """ "Try again": ask the AI once more, only about the accounts it gave no answer for
+        and that nobody has decided since (increment 7). The review is out of reach while it
+        runs, as during an upload, and comes back whatever the AI does."""
+        state = current()
+        if not missing_suggestions(state) or not suggest_again(workspace):
+            raise RefusalError(409, "no account is waiting for the AI", NOTHING_MISSING_MESSAGE)
+        return workspace.status()
+
+    @api.post("/new")
+    def new_trial_balance() -> StatusOut:
+        """After a sign-off: back to the start screen for the next trial balance, with nothing
+        of this one left in memory (increment 7). Still one review at a time."""
+        if not workspace.start_over():
+            raise RefusalError(409, "the review is not signed off", NOT_SIGNED_MESSAGE)
+        return workspace.status()
+
+    @api.post("/saved-review/continue")
+    def continue_saved_review() -> StatusOut:
+        """Open the unfinished review again (increment 7): a closed window lost nothing."""
+        if not continue_saved(workspace):
+            message = workspace.status().notice or NOTHING_SAVED_MESSAGE
+            raise RefusalError(409, "the saved review was not opened", message)
+        return workspace.status()
+
+    @api.post("/saved-review/discard")
+    def discard_saved_review(body: ConfirmIn) -> StatusOut:
+        """Delete the unfinished review; the page asks once before it sends the confirmation."""
+        if not body.confirm:
+            raise RefusalError(422, "confirm must be true", CONFIRM_DISCARD_MESSAGE)
+        if not workspace.discard_saved():
+            raise RefusalError(409, "no saved review to discard", NOTHING_SAVED_MESSAGE)
+        return workspace.status()
+
     # --- the review routes ---
 
     @api.get("/engagement")
     def engagement() -> EngagementOut:
         state = current()
         tb = state.session.tb
+        missing = len(missing_suggestions(state))
+        reason = empty_queue_reason(
+            rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
+        )
         return EngagementOut(
             entity=tb.entity,
             period_start=tb.period_start.isoformat(),
@@ -508,12 +652,12 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             counts=tally(state),
             propose_summary=state.propose_summary,
             signed=state.signed is not None,
-            empty_reason=(
-                reason := empty_queue_reason(
-                    rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
-                )
-            ),
-            empty_message=EMPTY_MESSAGE if reason is not None else None,
+            empty_reason=reason,
+            # "No suggestions were made" would hide the cause when the AI did not answer.
+            empty_message=EMPTY_MESSAGE if reason is not None and not missing else None,
+            saved_as_you_go=state.saves_to is not None,
+            ai_missing=missing,
+            ai_message=ai_missing_message(missing) if missing else None,
         )
 
     @api.get("/queue")
@@ -548,7 +692,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             old = current_line(state, code)
             try:
                 if body.action == "correct":
-                    if body.line_id is None or body.note is None:
+                    if not body.line_id or body.note is None:
                         raise RefusalError(
                             422,
                             "a correction needs a line_id and a note",
@@ -560,6 +704,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             except ReviewError as exc:
                 raise RefusalError(400, str(exc), review_message(exc)) from exc
             record(state, body.action, code, old=old, new=current_line(state, code), note=body.note)
+            save_progress(state)
             return DecisionOut(
                 row=RowOut.model_validate(row_for(state, code)),
                 counts=tally(state),
@@ -593,6 +738,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 except ReviewError as exc:  # pragma: no cover (every code was checked above)
                     raise RefusalError(400, str(exc), review_message(exc)) from exc
                 record(state, body.action, code, old=old, new=current_line(state, code), note=None)
+            save_progress(state)
             return BulkOut(applied=len(codes), counts=tally(state))
 
     @api.post("/lines/{line_id}/approve")
@@ -641,6 +787,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 record(
                     state, "group-approve", code, old=old, new=current_line(state, code), note=None
                 )
+            save_progress(state)
             return BulkOut(applied=len(codes), counts=tally(state))
 
     def release_view(state: AppState) -> ReleaseOut:
@@ -679,6 +826,32 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     def release_route() -> ReleaseOut:
         return release_view(current())
 
+    @api.get("/statements")
+    def statements() -> StatementsOut:
+        """The statements the accountant is about to sign, or has signed (increment 7): the
+        same view for both. Only when every check passes, exactly as ``try_release`` decides;
+        otherwise the checks that block them, and no figure at all."""
+        state = current()
+        released = release(state)
+        fs = released.statements
+        if fs is None:
+            blocked = (plain_gate(r, state.taxonomy) for r in released.report.failures)
+            return StatementsOut(
+                ready=False,
+                signed=False,
+                currency=None,
+                statements=(),
+                blocked_by=tuple(BlockedOut(title=title, plain=plain) for title, plain in blocked),
+            )
+        views = statement_views(fs, state.session.tb, state.session.decisions, state.taxonomy)
+        return StatementsOut(
+            ready=True,
+            signed=state.signed is not None,
+            currency=fs.currency,
+            statements=tuple(StatementOut.model_validate(view) for view in views),
+            blocked_by=(),
+        )
+
     @api.post("/release/acknowledge")
     def acknowledge(body: AcknowledgeIn) -> ReleaseOut:
         state = current()
@@ -689,6 +862,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             except ReviewError as exc:
                 raise RefusalError(400, str(exc), review_message(exc)) from exc
             record(state, "acknowledge", "", old=body.line_id, new=body.line_id, note=None)
+            save_progress(state)
             return release_view(state)
 
     @api.post("/sign-off")
@@ -741,6 +915,11 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             ) from exc
         state.signed = result
         record(state, "sign-off", "", old=None, new=None, note=None)
+        if state.saves_to is not None:  # signed and written: nothing is left to continue
+            try:
+                state.saves_to.discard()
+            except OSError as exc:  # the sign-off stands; the file is offered again next time
+                log_failure("saved_review_not_removed", exc)
         return sign_off_out(result)
 
     def export_again(state: AppState, signed: SignOffResult) -> SignOffOut:
@@ -795,6 +974,25 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+
+    @api.get("/run-summary")
+    def run_summary() -> Response:
+        """How the signed review went, as a small text file of counts and durations (increment
+        7): the one thing about a client's review that may leave the firm. Built from an
+        allow-list (``web/summary.py``); the file name is fixed and names no client."""
+        state = current()
+        if state.signed is None:
+            raise RefusalError(
+                409,
+                "not signed off",
+                "Sign off first; the run summary describes a finished review.",
+            )
+        made = collect(state, release(state), state.signed.signoff.signed_at)
+        return Response(
+            summary_text(made, get_settings().app_name),
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="run-summary.txt"'},
         )
 
     @api.get("/events")

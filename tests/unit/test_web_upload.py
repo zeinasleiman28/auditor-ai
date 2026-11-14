@@ -25,6 +25,8 @@ from auditor_ai.domain import TrialBalance
 from auditor_ai.ingest import IngestOptions, IngestResult, load_trial_balance
 from auditor_ai.ingest import reader as reader_module
 from auditor_ai.taxonomy import Taxonomy
+from auditor_ai.web import state as state_module
+from auditor_ai.web import wording
 from auditor_ai.web.app import TOKEN_HEADER, AppState, create_app
 from auditor_ai.web.state import Phase, UploadForm, Workspace, display_name
 
@@ -139,12 +141,64 @@ def test_status_starts_empty_and_names_the_app(client: TestClient) -> None:
     )
 
 
+def test_the_start_screen_is_told_what_is_missing_before_any_upload(
+    pipeline: FakePipeline,
+) -> None:
+    """Increment 7, step 7: the AI program not answering, the AI not downloaded, the private
+    folder not writable. Each is a plain sentence with the step of the setup guide to do and
+    "Check again"; asking again asks the machine again."""
+    from test_web_ui_words import forbidden_in  # noqa: PLC0415 (the shared word list)
+
+    found = ["folder_not_writable", "ai_not_answering", "ai_not_installed"]
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline, setup=lambda: found)
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
+    status = client.get("/api/status").json()
+    assert status["phase"] == "empty"
+    assert status["setup"] == [wording.SETUP_MESSAGES[kind] for kind in found]
+    assert len(set(status["setup"])) == 3
+    for message in status["setup"]:
+        assert "Check again" in message
+        assert "of the setup guide" in message
+        assert forbidden_in(message) == [], message
+    found.clear()  # fixed
+    assert client.get("/api/status").json()["setup"] == []
+
+
+def test_nothing_is_checked_while_a_review_is_open_or_when_no_check_is_given(
+    canned: AppState, client: TestClient
+) -> None:
+    def never() -> list[str]:
+        raise AssertionError("the machine is not checked while a review is open")
+
+    opened = Workspace.ready(canned)
+    opened.setup = never
+    busy = TestClient(create_app(opened), headers={TOKEN_HEADER: opened.token})
+    assert busy.get("/api/status").json()["setup"] == []
+    assert client.get("/api/status").json()["setup"] == []  # a workspace with no check at all
+
+
+def test_each_setup_message_names_a_step_that_exists_in_the_setup_guide() -> None:
+    deployment = (Path(__file__).parents[2] / "docs" / "firm-deployment.md").read_text(
+        encoding="utf-8"
+    )
+    steps = {
+        "ai_not_answering": (2, "Install Ollama"),
+        "ai_not_installed": (3, "Pull the model"),
+        "folder_not_writable": (8, "Put the client's export"),
+    }
+    assert set(steps) == set(wording.SETUP_MESSAGES)
+    for kind, (step, heading) in steps.items():
+        assert f"step {step} of the setup guide" in wording.SETUP_MESSAGES[kind], kind
+        assert re.search(rf"^{step}\. \*\*{re.escape(heading)}", deployment, re.M), kind
+
+
 def test_every_review_route_is_409_with_a_plain_message_before_a_trial_balance(
     client: TestClient,
 ) -> None:
     for method, path, body in ROUTES:
-        if path in ("/api/status", "/api/upload"):
-            continue
+        workspace_routes = ("/api/status", "/api/new")
+        if path in workspace_routes or path.startswith(("/api/saved-review/", "/api/upload")):
+            continue  # the workspace's own routes: they are for the start screen
         reply = client.request(method, path, json=body)
         assert reply.status_code == 409, (path, reply.text)
         assert reply.json()["detail"] == "no trial balance is open"
@@ -429,6 +483,24 @@ def test_a_failing_review_ends_failed_with_a_plain_message_and_logs_only_the_cla
     assert "Sample Trading" not in logged
     # The start screen is open again.
     assert upload(client, SMALL.read_bytes()).status_code == 200
+
+
+def test_a_failure_is_logged_before_the_phase_turns_failed(
+    canned: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whoever sees ``failed`` may read the log at once, so the line must already be there
+    (the review runs on its own thread; failure-matrix row 59)."""
+    pipeline = FakePipeline(canned)
+    pipeline.raise_in_review = RuntimeError("boom")
+    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=pipeline)
+    seen: list[tuple[str, Phase]] = []
+    monkeypatch.setattr(
+        state_module, "log_failure", lambda event, exc, **_: seen.append((event, workspace.phase))
+    )
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
+    assert upload(client, SMALL.read_bytes()).status_code == 200
+    wait_for(client, "failed")
+    assert seen == [("review_failed", Phase.WORKING)]
 
 
 def test_a_read_that_breaks_for_another_reason_is_500_with_the_plain_message(

@@ -85,9 +85,57 @@ def test_local_model_defaults() -> None:
     assert settings.llm_backend == "none"
     assert settings.local_llm_base_url == "http://127.0.0.1:11434/v1"
     assert settings.local_llm_model is None  # no default: fail closed
-    assert settings.local_llm_timeout_seconds == 300.0
+    assert settings.local_llm_timeout_seconds == 900.0  # was 300: too short on a CPU (inc. 7)
     assert settings.local_llm_api == "openai"
     assert settings.eval_machine == "unspecified"
+
+
+def test_the_local_model_gets_smaller_requests_unless_the_batch_size_is_set() -> None:
+    """Increment 7, step 7: 40 accounts per request and 300 s failed on a CPU. With the local
+    model the default is 10 accounts per request; every other backend keeps 40; an explicit
+    AUDITOR_AI_LLM_BATCH_SIZE wins whatever the backend."""
+    assert Settings(_env_file=None).agent_batch_size == 40  # backend none: unchanged
+    assert Settings(_env_file=None, llm_backend="anthropic").agent_batch_size == 40
+    assert Settings(_env_file=None, llm_backend="anthropic").llm_batch_size == 40
+    local = Settings(_env_file=None, llm_backend="local")
+    assert local.agent_batch_size == 10
+    assert local.llm_batch_size == 40  # the general setting itself is untouched (the eval reads it)
+    assert Settings(_env_file=None, llm_backend="local", llm_batch_size=25).agent_batch_size == 25
+    assert Settings(_env_file=None, llm_backend="local", llm_batch_size=40).agent_batch_size == 40
+    smaller = Settings(_env_file=None, llm_backend="local", local_llm_batch_size=5)
+    assert smaller.agent_batch_size == 5
+    assert Settings(_env_file=None, local_llm_batch_size=5).agent_batch_size == 40  # not local
+
+
+def test_the_batch_size_from_the_environment_wins_for_the_local_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+    assert Settings(_env_file=None).agent_batch_size == 10
+    monkeypatch.setenv("AUDITOR_AI_LLM_BATCH_SIZE", "7")
+    assert Settings(_env_file=None).agent_batch_size == 7
+    monkeypatch.delenv("AUDITOR_AI_LLM_BATCH_SIZE")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_BATCH_SIZE", "3")
+    assert Settings(_env_file=None).agent_batch_size == 3
+
+
+def test_the_local_defaults_finish_a_request_inside_the_timeout_at_the_recorded_speed() -> None:
+    """The seconds come from docs/eval-results.md (qwen2.5:7b-instruct on a CPU): the slower
+    of its two full runs took 236.92 s at the 95th percentile for a request of up to 10
+    accounts; the 14B model's slowest request took 462 s. The old defaults (40 accounts,
+    300 s) could not finish one request at the average speed of 12.4 s per account."""
+    text = (Path(__file__).parents[2] / "docs" / "eval-results.md").read_text(encoding="utf-8")
+    assert "110.56 / 236.92 (14 batches of up to 10)" in text  # the recorded p50 / p95
+    assert "1,353 s for 109 accounts" in text
+    assert "max 462 s per batch" in text
+    p95_per_account = 236.92 / 10
+    average_per_account = 1353 / 109
+    local = Settings(_env_file=None, llm_backend="local")
+    one_request = local.agent_batch_size * p95_per_account
+    assert one_request < local.local_llm_timeout_seconds
+    assert local.local_llm_timeout_seconds / one_request > 3  # room for a slower machine
+    assert local.local_llm_timeout_seconds > 462  # the slowest request ever recorded
+    assert 40 * average_per_account > 300  # why the old defaults produced no suggestion
 
 
 def test_local_fields_load_from_a_dotenv_file(tmp_path: Path) -> None:

@@ -60,7 +60,43 @@ EVENT_LABELS = {
     "sign-off": "Signed off",
     "export": "Excel file written",
     "group-approve": "Approved with its group",
+    "resume": "Review continued",
+    "without-last-period": "Continued without last period's choices",
+    "retry": "AI asked again",
 }
+
+
+def ai_missing_message(accounts: int) -> str:
+    """What the review says when the AI gave no answer for some accounts (it stopped
+    answering, was too slow, or sent something unusable; the page cannot know which, so it
+    names no cause): how many, that nothing else is touched, the action, and the way on if
+    the action does not help."""
+    noun = "account" if accounts == 1 else "accounts"
+    return (
+        f"The AI could not suggest a line for {accounts} {noun}. The rest of the review is not "
+        "affected. Press Try again; if that does not help, choose their lines yourself under "
+        "No suggestion yet."
+    )
+
+
+SETUP_MESSAGES = {
+    "ai_not_answering": (
+        "The AI program on this computer is not answering. Start it (Ollama, in the Start "
+        "menu), or see step 2 of the setup guide. Then press Check again."
+    ),
+    "ai_not_installed": (
+        "The AI program is running, but the AI itself is not downloaded yet. Ask whoever "
+        "installed the program to do step 3 of the setup guide. Then press Check again."
+    ),
+    "folder_not_writable": (
+        "The folder where reviews are saved cannot be written to. Ask whoever installed the "
+        "program to check it: step 8 of the setup guide. Then press Check again."
+    ),
+}
+"""What is missing on this computer before any upload (increment 7), by the kind the pipeline
+reports. The setup guide is ``docs/firm-deployment.md``; a test checks each step exists."""
+SAME_AS_LAST_PERIOD = "Same as last period"
+CHANGED_SINCE_LAST_PERIOD = "Changed since last period"
 
 EMPTY_MESSAGE = (
     "No suggestions were made for this file. Choose a statement line for each account under "

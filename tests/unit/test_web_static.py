@@ -165,6 +165,325 @@ def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker()
     assert options == ["1,234.50", "1 234,50", "1.234,50"]  # the ingest number formats
 
 
+def test_the_start_screen_has_no_default_currency() -> None:
+    """A box that starts with "USD" would label an LBP file USD when Start is pressed without
+    looking (increment 7, step 1: nothing is pre-chosen that changes data)."""
+    html = read("index.html")
+    box = re.search(r'<input[^>]*id="f-currency"[^>]*>', html)
+    assert box is not None
+    assert "value=" not in box.group(0)
+    assert "required" in box.group(0)
+
+
+def test_the_picker_never_chooses_a_line_for_the_accountant(tmp_path: Path) -> None:
+    """Nothing is chosen when the picker opens; a choice survives a search only while its line
+    is still listed; Save is off until a line other than the account's own is chosen."""
+    script = f"""
+{js_function("keptChoice")}
+{js_function("saveBlocked")}
+const options = [{{ line_id: "a", reason: null }}, {{ line_id: "b", reason: null }}];
+console.log(JSON.stringify({{
+  opened: keptChoice(options, null),
+  kept: keptChoice(options, "b"),
+  filtered_out: keptChoice(options, "z"),
+  nothing: saveBlocked({{ line_id: "a" }}, null),
+  same: saveBlocked({{ line_id: "a" }}, "a"),
+  other: saveBlocked({{ line_id: "a" }}, "b"),
+  first_line: saveBlocked({{ line_id: null }}, "b"),
+}}));
+"""
+    assert run_node(tmp_path, script) == {
+        "opened": None,
+        "kept": "b",
+        "filtered_out": None,
+        "nothing": "Choose a line above to save.",
+        "same": "This is the line the account already has.",
+        "other": None,
+        "first_line": None,
+    }
+    js = read("app.js")
+    assert "S.options.find((o) => o.reason === null)" not in js  # the old default is gone
+    assert js.count("keptChoice(S.options, S.chosen)") == 2  # on opening and on every search
+
+
+def test_the_unfinished_review_card_offers_continue_or_discard_and_asks_once(
+    tmp_path: Path,
+) -> None:
+    """Increment 7, step 3: one primary button (continue); discard asks once, in the page."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("unfinishedHtml")}
+const saved = {{ entity: "A <b> SAL", period_start: "2025-01-01", period_end: "2025-12-31" }};
+console.log(JSON.stringify({{
+  offer: unfinishedHtml(saved, "", false),
+  told: unfinishedHtml(saved, "It could not be opened.", false),
+  asking: unfinishedHtml(saved, "", true),
+}}));
+"""
+    cards = run_node(tmp_path, script)
+    offer = cards["offer"]
+    assert "You have an unfinished review" in offer
+    assert "A &lt;b> SAL, 2025-01-01 to 2025-12-31" in offer  # the name is data, escaped
+    assert offer.count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="saved-continue"[^>]*>Continue this review<', offer)
+    assert 'id="saved-discard"' in offer
+    assert "Discard it and start a new one" in offer
+    assert 'role="alert"' not in offer
+    assert 'role="alert">It could not be opened.<' in cards["told"]
+    asking = cards["asking"]
+    assert "Discard this unfinished review?" in asking
+    assert "The decisions made in it will be lost." in asking
+    assert 'id="saved-discard-yes"' in asking
+    assert "Yes, discard it" in asking
+    assert 'id="saved-keep"' in asking
+    assert "No, keep it" in asking
+    assert "btn-accent" not in asking  # no primary button on a destructive question
+    js = read("app.js")
+    assert 'api("POST", "/api/saved-review/discard", { confirm: true })' in js
+    assert "confirm(" not in js.replace(
+        "{ confirm: true }", ""
+    )  # no browser dialog: it shows the address
+    html = read("index.html")
+    assert 'id="unfinished"' in html
+    assert 'id="start-notice"' in html
+
+
+def test_the_statements_are_printed_as_sent_by_one_renderer_with_no_arithmetic(
+    tmp_path: Path,
+) -> None:
+    """Increment 7, step 4: the draft and the signed statements come from one function, which
+    prints the amounts the server sent and computes nothing."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("statementsHtml")}
+const ready = {{ ready: true, signed: false, currency: "USD", blocked_by: [], statements: [
+  {{ title: "Statement of financial position", rows: [
+      {{ title: "Cash", amount: "54000.00", total: false, accounts: [
+          {{ code: "512", name: "Bank <b>", amount: "14000.00" }},
+          {{ code: "531", name: "Cash on hand", amount: "40000.00" }}] }},
+      {{ title: "Total assets", amount: "135000.00", total: true, accounts: [] }}],
+    figures: [{{ title: "Profit for the period", amount: "44000.00" }}] }}] }};
+const blocked = {{ ready: false, signed: false, currency: null, statements: [],
+  blocked_by: [{{ title: "Every account has a line", plain: ["531 has no line yet"] }}] }};
+console.log(JSON.stringify({{
+  draft: statementsHtml(ready),
+  signed: statementsHtml(Object.assign({{}}, ready, {{ signed: true }})),
+  blocked: statementsHtml(blocked),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    draft, signed, blocked = out["draft"], out["signed"], out["blocked"]
+    for amount in ("54000.00", "14000.00", "40000.00", "135000.00", "44000.00"):
+        assert amount in draft, amount
+    assert "Draft, not signed yet" in draft
+    assert "Amounts in USD" in draft
+    assert "Bank &lt;b>" in draft  # a name is data
+    assert 'class="fs-row total"' in draft
+    assert "Signed" in signed
+    assert "Draft, not signed yet" not in signed
+    mark = re.compile(r'<span class="chip [^"]*">[^<]*</span>')
+    assert mark.sub("", signed) == mark.sub("", draft)  # the same figures, the same markup
+    assert "Every account has a line" in blocked
+    assert "fs-row" not in blocked  # no table and no total while a check is not OK
+    assert "54000" not in blocked
+    source = js_function("statementsHtml")
+    for arithmetic in ("parseFloat", "Number(", "toFixed", "Math.", "reduce("):
+        assert arithmetic not in source, arithmetic
+    release = js_function("renderRelease")
+    assert release.count("statementsHtml(") == 1  # one renderer, called once for both views
+    assert ">Download Excel<" in release
+    assert release.count("btn-accent") == 2  # sign off before, download after: never both
+    # After the sign-off, an uploaded review can be followed by the next trial balance; the
+    # page then loads again from nothing, so nothing of the signed review stays on screen.
+    assert 'S.engagement.saved_as_you_go ? \'<button class="btn" id="so-new"' in release
+    assert ">New trial balance<" in release
+    assert (
+        'if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }'
+        in (read("app.js"))
+    )
+    # The run summary (step 6) is a plain button beside the one primary button, and both
+    # downloads go through one function that saves the file under the server's name.
+    assert '<button class="btn" id="so-summary" type="button">Download run summary</button>' in (
+        release
+    )
+    assert "no account, amount or client name" in release
+    js = read("app.js")
+    assert 'download("/api/workbook", "statements.xlsx", "Excel file")' in js
+    assert 'download("/api/run-summary", "run-summary.txt", "run summary")' in js
+
+
+def test_the_known_client_list_chooses_nothing_by_itself(tmp_path: Path) -> None:
+    """Increment 7, step 5: a client signed off before can be picked; the first entry is
+    "New client" and changes no field, so nothing is pre-chosen that changes data."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+{js_function("knownOptionsHtml")}
+console.log(JSON.stringify(knownOptionsHtml([
+  {{ client_id: "acme_sal", entity: 'Acme "A" SAL', period_end: "2024-12-31" }},
+  {{ client_id: "old_co", entity: "", period_end: "2023-12-31" }},
+])));
+"""
+    html = run_node(tmp_path, script)
+    options = re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', html)
+    assert options == [
+        ("", "New client"),
+        (
+            "acme_sal",
+            "Acme &quot;A&quot; SAL (acme_sal), last signed off for the year ending 2024-12-31",
+        ),
+        ("old_co", "old_co, last signed off for the year ending 2023-12-31"),
+    ]
+    assert 'data-entity="Acme &quot;A&quot; SAL"' in html
+    assert "selected" not in html
+    js = read("app.js")
+    assert "if (!chosen || !chosen.value) return;" in js  # "New client" leaves what was typed
+    page = read("index.html")
+    assert 'id="f-known"' in page
+    assert "<option" not in page[page.index('id="f-known"') : page.index('id="f-entity"')]
+
+
+def test_the_failed_card_offers_stop_first_when_last_periods_choices_cannot_be_read(
+    tmp_path: Path,
+) -> None:
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("failedHtml")}
+console.log(JSON.stringify(failedHtml({{
+  message: "Last period's choices for client acme_sal could not be read.",
+  problems: [], can_continue_without_last_period: true }})));
+"""
+    card = run_node(tmp_path, script)
+    assert "Last period's choices could not be read" in card
+    assert "acme_sal could not be read." in card
+    assert card.count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="try-again"[^>]*>Stop<', card)  # stopping is the default
+    assert re.search(r'class="btn" id="without-last"[^>]*>Continue without them<', card)
+    assert "The file could not be used" not in card
+    js = read("app.js")
+    assert 'api("POST", "/api/upload/continue-without-last-period")' in js
+
+
+def test_a_row_says_same_or_changed_since_last_period() -> None:
+    row = js_function("rowHtml")
+    assert "r.period_mark" in row
+    assert 'r.period_mark === "Changed since last period"' in row
+    panel = js_function("renderPanel")
+    assert "<dt>Last period</dt>" in panel
+
+
+def test_the_setup_card_lists_what_is_missing_and_offers_check_again(tmp_path: Path) -> None:
+    """Increment 7, step 7: before any upload, what is missing on this computer, in the
+    server's own sentences, with one primary button."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("setupHtml")}
+console.log(JSON.stringify(setupHtml(["The AI program is not answering. <x>", "The folder."])));
+"""
+    card = run_node(tmp_path, script)
+    assert "<h1>Before you start</h1>" in card
+    assert "<li>The AI program is not answering. &lt;x></li><li>The folder.</li>" in card
+    assert card.count("btn-accent") == 1
+    assert re.search(r'btn-accent" id="check-again"[^>]*>Check again<', card)
+    js = read("app.js")
+    assert 'if (t.id === "check-again") return refreshStatus();' in js
+    status = js_function("refreshStatus")
+    assert "status.setup" in status  # shown before the start screen, whatever else waits
+    assert 'id="setup"' in read("index.html")
+
+
+def test_the_queue_says_the_ai_did_not_answer_and_never_says_done_too_early(
+    tmp_path: Path,
+) -> None:
+    """Increment 7, step 7: "Nothing left to check here." appears only when no account is
+    without a suggestion; when the AI did not answer, the page says so with one action."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const TABS = [{{ id: "check", label: "To check" }}, {{ id: "approved", label: "Approved" }}];
+const S = {{ filter: "", tab: "check", counts: {{}} }};
+{js_function("emptyText")}
+{js_function("aiBannerHtml")}
+const texts = [0, 1, 9].map((n) => {{ S.counts = {{ unproposed: n }}; return emptyText(); }});
+S.tab = "approved";
+console.log(JSON.stringify({{
+  texts, other: emptyText(),
+  told: aiBannerHtml({{ ai_message: "The AI could not suggest a line for 9 accounts <x>." }}),
+  quiet: aiBannerHtml({{ ai_message: null }}),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    assert out["texts"] == [
+        "Nothing left to check here.",
+        "1 account still has no suggestion. Choose its line under No suggestion yet.",
+        "9 accounts still have no suggestion. Choose their lines under No suggestion yet.",
+    ]
+    assert out["other"] == 'No account is under "Approved".'
+    assert "The AI could not suggest a line for 9 accounts &lt;x>." in out["told"]
+    # Not a primary button: the panel beside it has the screen's one (self-check, UI rule 5).
+    assert "btn-accent" not in out["told"]
+    assert re.search(r'class="btn" id="ai-retry"[^>]*>Try again<', out["told"])
+    assert out["quiet"] == ""
+    js = read("app.js")
+    assert 'api("POST", "/api/suggestions/retry")' in js
+    assert 'id="ai-banner"' in read("index.html")
+
+
+def test_what_the_screenshots_of_increment_7_showed_is_fixed() -> None:
+    """Found by looking at the screens (step 8), not by a failing behaviour test:
+    the results sat out of view after signing; the count beside "Accounts" was only right
+    after a reload; a statement line gave no sign that it opens; the guide of the sign-off
+    screen did not mention the statements; an empty "To check" did not say what comes next."""
+    assert '$("release-view").scrollTop = 0' in js_function("signOff")
+    tabs = js_function("renderTabs")
+    assert '$("nav-badge")' in tabs  # redrawn with every change, not only on a reload
+    assert '$("nav-badge")' not in js_function("renderHeader")
+    css = read("app.css")
+    assert ".fs-row>summary::before" in css
+    assert ".fs-row[open]>summary::before" in css
+    assert "Read the statements" in js_function("renderRelease")
+    render = js_function("render")
+    assert "Next: open Statements and sign-off" in render
+
+
+def test_what_the_second_look_at_the_screens_showed_is_fixed() -> None:
+    """The screens the pilot walk does not pass through (step 8): an earlier message stayed
+    on top of the card of a refused file; after signing, the top sentence still said what to
+    do before signing; "Not OK yet: Every account is decided" read as if it were decided."""
+    assert '$("toast").classList.add("hidden")' in js_function("startUpload")
+    release = js_function("renderRelease")
+    assert "These statements are signed off." in release
+    assert '"guide"' not in js_function("showRelease")  # one place writes that sentence
+    waiting = js_function("statementsHtml")
+    assert "Still waiting for:" in waiting
+    assert "Not OK yet:" not in waiting
+
+
+def test_messages_show_above_the_start_screens() -> None:
+    """A message used to sit behind the start screen (product review, 13 Nov): pressing Start
+    with no file showed nothing. The message and the connection banner are above it now."""
+    css = read("app.css")
+
+    def layer(selector: str) -> int:
+        match = re.search(rf"^{re.escape(selector)}\{{[^}}]*z-index:(\d+)", css, re.M)
+        assert match is not None, selector
+        return int(match.group(1))
+
+    assert layer(".toast") > layer(".start")
+    assert layer(".offline") > layer(".start")
+    assert layer(".blocker") > layer(".toast")
+
+
+def test_a_lost_connection_says_the_work_is_saved_when_it_is() -> None:
+    js = read("app.js")
+    gone = js_function("serverGone")
+    assert "S.engagement.saved_as_you_go" in gone
+    assert "showOffline(CONNECTION_SAVED, true)" in gone
+    match = re.search(r'const CONNECTION_SAVED = ("[^;]*);', js, re.S)
+    assert match is not None
+    assert "Your decisions are saved" in match.group(1)
+    assert "Retry" in match.group(1)
+
+
 def test_the_blocker_names_no_command_or_url() -> None:
     html = read("index.html")
     blocker = html[html.index('id="blocker"') :]

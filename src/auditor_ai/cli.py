@@ -44,6 +44,7 @@ import json
 import secrets
 import socket
 import sys
+import tempfile
 import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -70,6 +71,7 @@ from auditor_ai.ingest import (
     FRENCH_POINT,
     FRENCH_SPACE,
     IngestError,
+    IngestNote,
     IngestOptions,
     IngestResult,
     load_trial_balance,
@@ -77,8 +79,10 @@ from auditor_ai.ingest import (
 from auditor_ai.mapping import (
     AgentProposer,
     ChartRules,
+    ClientMappings,
     LLMClient,
     LLMError,
+    LocalClient,
     MappingStore,
     PriorYearProposer,
     PromptError,
@@ -88,13 +92,27 @@ from auditor_ai.mapping import (
 from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
-from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
+from auditor_ai.review import (
+    ReleaseStore,
+    ReleaseStoreError,
+    ReviewSession,
+    TerminalReview,
+    finalize_sign_off,
+)
+from auditor_ai.review.progress import ProgressStore, SavedReview
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 from auditor_ai.web import server
 from auditor_ai.web.app import AppState, create_app
 from auditor_ai.web.events import EventLog
-from auditor_ai.web.state import Progress, UploadForm, Workspace
+from auditor_ai.web.state import (
+    WITHOUT_LAST_PERIOD,
+    LastPeriodUnreadableError,
+    Progress,
+    UploadForm,
+    Workspace,
+    missing_suggestions,
+)
 
 EXIT_READY = 0
 EXIT_BLOCKED = 1
@@ -107,6 +125,21 @@ _HAND_MAPPINGS: TypeAdapter[dict[str, str]] = TypeAdapter(dict[QuotedAccountCode
 
 class UsageError(ValueError):
     """A problem with the arguments or the configuration, reported with exit code 3."""
+
+
+class PortInUseError(UsageError):
+    """The review server's port is taken: most often the program is already open."""
+
+
+def _can_write(folder: Path) -> bool:
+    """Whether a file can be created in ``folder`` (made if missing); nothing is left in it."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            pass
+    except OSError:
+        return False
+    return True
 
 
 # --- Arguments ---------------------------------------------------------------------------
@@ -385,9 +418,28 @@ class Proposed:
     metrics: RunMetrics | None
     saved_found: bool = False
     """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
+    last_lines: dict[str, str] | None = None
+    """The line each account had in the client's last saved period, by code; None without one."""
+    unanswered: tuple[str, ...] = ()
+    """Accounts the agent was asked about and gave no answer for (their request failed)."""
 
 
-def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callback)
+def _unanswered(
+    asked: Sequence[str], proposed: Sequence[MappingDecision], abstained: dict[str, str]
+) -> tuple[str, ...]:
+    """The accounts of ``asked`` with neither a proposal nor an abstention: their request
+    failed (the model stopped answering, was too slow, or sent something unusable)."""
+    answered = {decision.account.code for decision in proposed} | set(abstained)
+    return tuple(code for code in asked if code not in answered)
+
+
+def _last_lines(saved: ClientMappings | None) -> dict[str, str] | None:
+    if saved is None:
+        return None
+    return {entry.account_code: entry.target_line_id for entry in saved.entries}
+
+
+def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, the switch)
     args: argparse.Namespace,
     tb: TrialBalance,
     approver: str | None,
@@ -395,6 +447,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
     out: TextIO,
     *,
     progress: Progress | None = None,
+    use_saved: bool = True,
 ) -> Proposed:
     """Saved mappings, then the hand-written file, then the agent; triaged.
 
@@ -402,10 +455,17 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
     screen can show it. An abstained account has no decision and stays unmapped.
     ``progress(done, total)``, when given, is told how many of the file's accounts are
     resolved before the agent starts, after each of its batches, and at the end.
+    ``use_saved=False`` leaves the client's saved mappings unread (they could not be read
+    and the accountant chose to go on without them), and says so.
     """
     decisions: list[MappingDecision] = []
-    saved = ctx.store.load_latest(args.client)
-    if saved is None:
+    saved = ctx.store.load_latest(args.client) if use_saved else None
+    if not use_saved:
+        print(
+            f"Saved mappings for client {args.client!r} could not be read and were not used.",
+            file=out,
+        )
+    elif saved is None:
         print(f"No saved mappings for client {args.client!r}.", file=out)
     else:
         proposals, report = PriorYearProposer(saved, ctx.taxonomy).propose_with_report(tb)
@@ -425,6 +485,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
     remaining = unproposed_codes(tb, decisions)
     abstained: dict[str, str] = {}
     metrics: RunMetrics | None = None
+    unanswered: tuple[str, ...] = ()
     total = len({r.account_code for r in tb.rows})
     resolved = total - len(remaining)
     if progress is not None:
@@ -433,9 +494,17 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout and the progress callbac
         on_batch = None if progress is None else (lambda done, _n: progress(resolved + done, total))
         proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out, on_batch)
         decisions += proposed
+        unanswered = _unanswered(remaining, proposed, abstained)
     if progress is not None:
         progress(total, total)
-    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
+    return Proposed(
+        triage_all(tb, decisions, ctx.rules),
+        abstained,
+        metrics,
+        saved is not None,
+        _last_lines(saved),
+        unanswered,
+    )
 
 
 def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: TextIO) -> None:
@@ -615,15 +684,19 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         _report_metrics(args, proposed.metrics, err)
 
 
-def _session_for(
+def _session_for(  # noqa: PLR0913 (the pipeline's inputs plus the saved-mappings switch)
     args: argparse.Namespace,
     tb: TrialBalance,
     ctx: RunContext,
     summary: TextIO,
     progress: Progress | None = None,
+    *,
+    use_saved: bool = True,
 ) -> tuple[ReviewSession, Proposed]:
     """The pipeline up to the session, for ``serve FILE`` and for an upload alike."""
-    proposed = _propose(args, tb, args.reviewer, ctx, summary, progress=progress)
+    proposed = _propose(
+        args, tb, args.reviewer, ctx, summary, progress=progress, use_saved=use_saved
+    )
     prior = _prior_year(args, tb, ctx, summary)
     session = ReviewSession(
         tb=tb,
@@ -664,6 +737,8 @@ def _app_state(  # noqa: PLR0913 (every input of the served review, named)
         metrics=proposed.metrics,
         agent_ran=proposed.metrics is not None,
         saved_found=proposed.saved_found,
+        last_lines=proposed.last_lines,
+        unanswered=proposed.unanswered,
     )
 
 
@@ -738,10 +813,37 @@ class CliPipeline:
     def review(
         self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
     ) -> AppState:
+        """The review of an uploaded file. Saved mappings of last period that exist and cannot
+        be read stop it with ``LastPeriodUnreadableError``: going on without them is the
+        accountant's decision. Unreadable *statements* of last period are not that case: they
+        feed the year-over-year check, which must not be skipped quietly."""
+        try:
+            return self._review(form, result, token, progress, use_saved=True)
+        except ReleaseStoreError:
+            raise
+        except SavedMappingsError as exc:
+            raise LastPeriodUnreadableError from exc
+
+    def review_without_last_period(
+        self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
+    ) -> AppState:
+        return self._review(form, result, token, progress, use_saved=False)
+
+    def _review(
+        self,
+        form: UploadForm,
+        result: IngestResult,
+        token: str,
+        progress: Progress,
+        *,
+        use_saved: bool,
+    ) -> AppState:
         args = argparse.Namespace(**vars(self.args))
         args.client, args.reviewer = form.client_id, form.reviewer
         summary = io.StringIO()
-        session, proposed = _session_for(args, result.trial_balance, self.ctx, summary, progress)
+        session, proposed = _session_for(
+            args, result.trial_balance, self.ctx, summary, progress, use_saved=use_saved
+        )
         return _app_state(
             args,
             result,
@@ -752,6 +854,77 @@ class CliPipeline:
             token=token,
             file_name=form.file_name,
         )
+
+    def suggest_again(self, state: AppState, *, progress: Progress) -> None:
+        """Ask the model again, only about the accounts it gave no answer for and that nobody
+        has decided since. What it answers is triaged and added to the review as suggestions,
+        exactly as at the upload; an account with a decision is never touched, and nothing
+        changes at all until the model has answered."""
+        session = state.session
+        codes = missing_suggestions(state)
+        proposed, abstained, metrics = _agent_decisions(
+            session.tb, codes, self.ctx, io.StringIO(), progress
+        )
+        triaged = triage_all(session.tb, proposed, self.ctx.rules)
+        session.decisions = [*session.decisions, *triaged]
+        session.abstained.update(abstained)
+        state.proposals = (*state.proposals, *triaged)
+        state.unanswered = _unanswered(codes, proposed, abstained)
+        state.metrics = metrics
+        state.classify_seconds += round(sum(batch.latency_s for batch in metrics.batches))
+
+    def setup_problems(self) -> list[str]:
+        """What is missing on this computer before a review can start, as the kinds the page
+        turns into sentences (``wording.SETUP_MESSAGES``): the private folder cannot be
+        written; and, when the AI was asked for and it is the local model, its program does
+        not answer or does not have the configured model. One short request, no account data."""
+        settings = get_settings()
+        problems = []
+        if not _can_write(settings.private_data_dir):
+            problems.append("folder_not_writable")
+        if self.args.agent and settings.llm_backend == "local":
+            client = LocalClient.from_settings(settings)
+            try:
+                installed = client.installed_models()
+            except LLMError:
+                problems.append("ai_not_answering")
+            else:
+                if client.model not in installed:
+                    problems.append("ai_not_installed")
+        return problems
+
+    def resume(self, saved: SavedReview, *, token: str) -> AppState:
+        """The saved review as it was when it opened: its trial balance and its suggestions,
+        with last year's signed statements read again. No file is read and no model is asked;
+        the caller re-applies the recorded actions."""
+        args = argparse.Namespace(**vars(self.args))
+        args.client, args.reviewer = saved.client_id, saved.reviewer
+        session = ReviewSession(
+            tb=saved.tb,
+            decisions=list(saved.proposals),
+            taxonomy=self.ctx.taxonomy,
+            reviewer=saved.reviewer,
+            client_id=saved.client_id,
+            prior=_prior_year(args, saved.tb, self.ctx, io.StringIO()),
+            abstained=dict(saved.abstained),
+            rules=self.ctx.rules,
+        )
+        notes = tuple(IngestNote(row=row, message=message) for row, message in saved.notes)
+        state = _app_state(
+            args,
+            IngestResult(trial_balance=saved.tb, notes=notes),
+            self.ctx,
+            session=session,
+            summary=saved.propose_summary,
+            proposed=Proposed([], {}, None, saved.saved_found),
+            token=token,
+            file_name=saved.file_name,
+        )
+        state.agent_ran = saved.agent_ran
+        without = any(event.action == WITHOUT_LAST_PERIOD for event in saved.events)
+        if not without:  # the choice to go on without last period's file holds on resume
+            state.last_lines = _last_lines(self.ctx.store.load_latest(saved.client_id))
+        return state
 
 
 def _serve_empty(
@@ -770,14 +943,22 @@ def _serve_empty(
         )
     if args.agent:
         _llm_client()  # a missing backend is refused before the URL, as with a file
-    workspace = Workspace(token=secrets.token_urlsafe(32), pipeline=CliPipeline(args, ctx))
+    pipeline = CliPipeline(args, ctx)
+    workspace = Workspace(
+        token=secrets.token_urlsafe(32),
+        pipeline=pipeline,
+        saves_to=ProgressStore.from_settings(),
+        releases=ctx.releases,
+        setup=pipeline.setup_problems,
+    )
     config = _start_server(args, workspace.token, out)
     try:
         server.run(create_app(workspace), config, runner=runner)
     finally:
         state = workspace.state
         _report_metrics(args, None if state is None else state.metrics, err)
-    return EXIT_READY if state is not None and state.signed is not None else EXIT_BLOCKED
+    signed = workspace.signed_off > 0 or (state is not None and state.signed is not None)
+    return EXIT_READY if signed else EXIT_BLOCKED
 
 
 def _check_port_is_free(host: str, port: int) -> None:
@@ -793,7 +974,7 @@ def _check_port_is_free(host: str, port: int) -> None:
         try:
             probe.bind((host, port))
         except OSError as exc:
-            raise UsageError(
+            raise PortInUseError(
                 f"port {port} is in use on {host}; is another serve running? Pass --port "
                 "with a free port"
             ) from exc
@@ -809,6 +990,25 @@ def _context() -> RunContext:
     )
 
 
+def _serve_start_screen(
+    args: argparse.Namespace, out: TextIO, err: TextIO, runner: Callable[..., Any] | None
+) -> int:
+    """``serve`` with no file, as the desktop shortcut starts it: what could not start is said
+    in this window, which the accountant reads."""
+    try:
+        return _serve_empty(args, _context(), out, err=err, runner=runner)
+    except PortInUseError:  # the shortcut was double-clicked again
+        # One plain sentence, no port and no option.
+        print(
+            f"{get_settings().app_name} is already open on this computer. Use its "
+            "browser window, or close its black window and start it again.",
+            file=err,
+        )
+    except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
+        print(f"error: {exc}", file=err)
+    return EXIT_USAGE
+
+
 def main(
     argv: Sequence[str] | None = None,
     out: TextIO = sys.stdout,
@@ -821,11 +1021,7 @@ def main(
     if args.command == "serve":
         _check_serve_args(parser, args)
         if args.file is None:
-            try:
-                return _serve_empty(args, _context(), out, err=err, runner=runner)
-            except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
-                print(f"error: {exc}", file=err)
-                return EXIT_USAGE
+            return _serve_start_screen(args, out, err, runner)
     try:
         result = load_trial_balance(
             args.file,

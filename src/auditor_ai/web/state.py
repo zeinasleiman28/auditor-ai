@@ -22,8 +22,8 @@ import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
@@ -31,6 +31,8 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from auditor_ai.config import get_settings
+from auditor_ai.domain import MappingDecision
+from auditor_ai.domain.text import Label
 from auditor_ai.ingest import (
     ENGLISH,
     FRENCH_POINT,
@@ -43,10 +45,20 @@ from auditor_ai.mapping import ChartRules, MappingStore
 from auditor_ai.mapping.saved import ClientId
 from auditor_ai.observability import log_failure
 from auditor_ai.observability.metrics import RunMetrics
-from auditor_ai.review import ReleaseStore, ReviewSession, SignOffResult
+from auditor_ai.review import ReleaseStore, ReleaseStoreError, ReviewSession, SignOffResult
+from auditor_ai.review.progress import (
+    FORMAT_VERSION,
+    ProgressStore,
+    SavedEvent,
+    SavedReview,
+    SavedReviewError,
+    apply_event,
+    tb_digest,
+)
+from auditor_ai.statements import ReleaseResult
 from auditor_ai.taxonomy import Taxonomy
-from auditor_ai.web.events import EventLog
-from auditor_ai.web.wording import plain_ingest_problem
+from auditor_ai.web.events import EventLog, ReviewEvent
+from auditor_ai.web.wording import SETUP_MESSAGES, plain_ingest_problem
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx"}
 """What an uploaded file may be called, by its last extension; the temporary file takes
@@ -65,6 +77,35 @@ FAILED_MESSAGE = (
     "Something went wrong while preparing the review. Nothing was saved. Choose the file "
     "again; if it happens twice, ask for help."
 )
+UNREADABLE_MESSAGE = (
+    "The saved review could not be read, so it cannot be continued. It was set aside and "
+    "nothing else was changed. Start the review again from the trial balance file."
+)
+STUCK_MESSAGE = (
+    "The saved review could not be read, and its file could not be moved out of the way "
+    "(another program may have it open). Nothing was deleted. Close this program and ask "
+    "for help before starting a new review."
+)
+NOT_OPENED_MESSAGE = (
+    "The saved review could not be opened this time. Nothing was lost: every decision is "
+    "still saved. Try again; if it happens twice, ask for help."
+)
+YOY_GATE = "yoy_changes"
+WITHOUT_LAST_PERIOD = "without-last-period"
+"""The audit event of a review the accountant chose to continue without last period's choices."""
+
+
+class LastPeriodUnreadableError(Exception):
+    """The client's saved choices of last period exist and cannot be read. Whether to go on
+    without them is the accountant's decision; the default is to stop."""
+
+
+def last_period_message(client_id: str) -> str:
+    return (
+        f"Last period's choices for client {client_id} could not be read. You can stop here "
+        "and ask for help, or continue without them: every account is then checked as a new "
+        "account."
+    )
 
 
 class Phase(StrEnum):
@@ -104,6 +145,29 @@ class AppState:
     correction could land between the sign-off's gates and its save, and the saved mappings
     would not describe the signed statements (Codex audit, item 2).
     """
+    saves_to: ProgressStore | None = None
+    """Where this review is saved after every accepted change (increment 7); None for a review
+    started with the file on the command line, which is not saved as it goes."""
+    last_lines: dict[str, str] | None = None
+    """The line each account had in the client's last signed period, by code; None for a
+    client with no saved period (or one continued without it)."""
+    uploaded_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """When the trial balance was handed over; the run summary measures from here."""
+    unanswered: tuple[str, ...] = ()
+    """Accounts the AI was asked about and gave no answer for; "Try again" asks about those
+    of them that still have no decision (``missing_suggestions``)."""
+    proposals: tuple[MappingDecision, ...] = field(init=False)
+    """The suggestions as they stood when the review opened: what the saved file replays from."""
+    classify_seconds: int = field(init=False)
+    """Seconds the AI spent on this review's suggestions (whole seconds, from the metrics)."""
+    model: str = field(init=False)
+    """The model that answered, as its server named it; empty when no AI ran."""
+
+    def __post_init__(self) -> None:
+        self.proposals = tuple(self.session.decisions)
+        batches = self.metrics.batches if self.metrics is not None else ()
+        self.classify_seconds = round(sum(batch.latency_s for batch in batches))
+        self.model = batches[-1].model if batches else ""
 
 
 class UploadForm(BaseModel):
@@ -117,7 +181,9 @@ class UploadForm(BaseModel):
     period_end: date
     currency: Annotated[str, Field(min_length=1, max_length=8)] | None = None
     client_id: ClientId
-    reviewer: Annotated[str, Field(min_length=1, max_length=512)]
+    reviewer: Label
+    """The same type as in the saved review: a name that file would refuse (an invisible or
+    direction-changing character pasted with it) is refused here, before the AI is asked."""
     number_format: str = ENGLISH.name
     encoding: Literal["utf-8", "cp1256"] = "utf-8"
     sheet: Annotated[str, Field(min_length=1, max_length=255)] | None = None
@@ -137,6 +203,23 @@ class UploadForm(BaseModel):
         return EXTENSIONS.get(tail)
 
 
+class SavedOut(BaseModel):
+    """Which unfinished review is waiting, as the start screen names it."""
+
+    entity: str
+    period_start: str
+    period_end: str
+
+
+class ClientOut(BaseModel):
+    """A client the firm has signed off before, as the start screen offers it."""
+
+    client_id: str
+    entity: str
+    """The name on its latest signed statements; empty when they cannot be read."""
+    period_end: str
+
+
 class StatusOut(BaseModel):
     phase: Phase
     done: int
@@ -145,6 +228,33 @@ class StatusOut(BaseModel):
     problems: tuple[str, ...]
     file_name: str
     app_name: str
+    saved: SavedOut | None = None
+    """The unfinished review the start screen offers to continue or discard, if any."""
+    notice: str = ""
+    """What the start screen must say first (a saved review that could not be read)."""
+    clients: tuple[ClientOut, ...] = ()
+    """Clients signed off before, for the start screen; empty while a review is open."""
+    can_continue_without_last_period: bool = False
+    """The upload stopped because last period's choices could not be read, and is waiting for
+    the accountant: stop (the default) or continue without them."""
+    setup: tuple[str, ...] = ()
+    """What is missing on this computer before a trial balance can be reviewed (the AI program
+    not answering, the AI not downloaded, the private folder not writable), as sentences."""
+
+
+def known_clients(releases: ReleaseStore) -> tuple[ClientOut, ...]:
+    """Every client with a signed period, with the name and the date of its latest one. A
+    client whose latest statements cannot be read is listed by its code alone: the list is a
+    convenience, and the review itself says what is wrong with the file."""
+    found = []
+    for client_id in releases.clients():
+        period = releases.periods(client_id)[-1]
+        try:
+            entity = releases.load(client_id, period).statements.entity
+        except ReleaseStoreError:
+            entity = ""
+        found.append(ClientOut(client_id=client_id, entity=entity, period_end=period.isoformat()))
+    return tuple(found)
 
 
 class Pipeline(Protocol):
@@ -155,6 +265,21 @@ class Pipeline(Protocol):
     def review(
         self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
     ) -> AppState: ...
+
+    def resume(self, saved: SavedReview, *, token: str) -> AppState:
+        """The saved review as it was when it opened; the caller re-applies its events."""
+        ...
+
+    def review_without_last_period(
+        self, form: UploadForm, result: IngestResult, *, token: str, progress: Progress
+    ) -> AppState:
+        """As ``review``, without the client's saved choices (they could not be read)."""
+        ...
+
+    def suggest_again(self, state: AppState, *, progress: Progress) -> None:
+        """Ask the AI again about ``missing_suggestions(state)`` only, and add what it answers
+        to the review. An account that has a decision is never touched."""
+        ...
 
 
 def display_name(raw: str) -> str:
@@ -184,6 +309,22 @@ class Workspace:
     problems: tuple[str, ...] = ()
     file_name: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock)
+    saves_to: ProgressStore | None = None
+    """Where an uploaded review is saved as it goes; None when nothing is saved."""
+    notice: str = ""
+    """What the start screen says first, until the next review starts."""
+    signed_off: int = 0
+    """Reviews signed off and then left for a new one, in this run of the program."""
+    releases: ReleaseStore | None = None
+    """Where signed periods are kept: the clients the start screen offers."""
+    pending: tuple[UploadForm, IngestResult] | None = None
+    """An upload that stopped on unreadable last-period choices, kept until the accountant
+    decides (continue without them) or starts again."""
+    claimed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """When the upload in hand arrived."""
+    setup: Callable[[], Sequence[str]] | None = None
+    """Asks this computer what is missing (kinds of ``wording.SETUP_MESSAGES``); asked each
+    time the start screen is shown, never while a review is open."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -197,8 +338,97 @@ class Workspace:
                 return False
             self.phase = Phase.WORKING
             self.done = self.total = 0
-            self.message, self.problems = "", ()
+            self.message, self.problems, self.notice = "", (), ""
             self.file_name = file_name
+            self.pending = None
+            self.claimed_at = datetime.now(UTC)
+            return True
+
+    def ask_about_last_period(self, form: UploadForm, result: IngestResult) -> None:
+        """Stop (the default) and keep the upload: the accountant may continue without the
+        choices of last period that could not be read."""
+        self.fail(last_period_message(form.client_id))
+        with self.lock:
+            self.pending = (form, result)
+
+    def take_pending(self) -> tuple[UploadForm, IngestResult] | None:
+        """The upload waiting for the accountant's choice, handed out once; the workspace is
+        then working again. None when nothing waits."""
+        with self.lock:
+            pending, self.pending = self.pending, None
+            if pending is not None:
+                self.phase = Phase.WORKING
+                self.done = self.total = 0
+                self.message = ""
+            return pending
+
+    def unfinished(self) -> SavedReview | None:
+        """The saved review waiting to be continued, when no review is open. One that cannot be
+        read is never half-loaded: it is moved aside and the notice says so."""
+        store = self.saves_to
+        if store is None or self.phase not in (Phase.EMPTY, Phase.FAILED) or not store.exists():
+            return None
+        try:
+            return store.load()
+        except SavedReviewError as exc:
+            self.set_aside(store, exc)
+            return None
+
+    def set_aside(self, store: ProgressStore, exc: SavedReviewError) -> None:
+        """The saved review cannot be used: log the class and the place (nothing from the
+        file), move the file aside inside the private folder, and say so on the start screen."""
+        log_failure("saved_review_unreadable", exc, with_traceback=True)
+        try:
+            store.set_aside(datetime.now(UTC))
+        except OSError as stuck:  # locked by another program: say so, by class only in the log
+            log_failure("saved_review_not_moved", stuck)
+            self.back_to_start(STUCK_MESSAGE)
+            return
+        self.back_to_start(UNREADABLE_MESSAGE)
+
+    def back_to_start(self, notice: str) -> None:
+        with self.lock:
+            self.phase = Phase.EMPTY
+            self.state = None
+            self.notice = notice
+
+    def pause(self) -> AppState | None:
+        """Take the open, unsigned review out of reach while the AI is asked again: the
+        workspace is working, and the review routes answer 409 until ``finish``. None when no
+        such review is open."""
+        with self.lock:
+            state = self.state
+            if self.phase is not Phase.READY or state is None or state.signed is not None:
+                return None
+            self.phase = Phase.WORKING
+            self.done = self.total = 0
+            return state
+
+    def start_over(self) -> bool:
+        """After a sign-off: forget the review and go back to the start screen, for the next
+        trial balance (increment 7). False while the review is not signed off, and for a review
+        started with the file argument, which has no start screen. Nothing of the review stays
+        in the workspace: its files are already on disk, and the next one starts from empty."""
+        with self.lock:
+            state = self.state
+            signed = self.phase is Phase.READY and state is not None and state.signed is not None
+            if self.pipeline is None or not signed:
+                return False
+            self.signed_off += 1
+            self.phase, self.state = Phase.EMPTY, None
+            self.done = self.total = 0
+            self.message, self.problems, self.notice, self.file_name = "", (), "", ""
+            return True
+
+    def discard_saved(self) -> bool:
+        """Delete the unfinished review; False when there is none to discard here."""
+        with self.lock:
+            store = self.saves_to
+            waiting = self.phase in (Phase.EMPTY, Phase.FAILED)
+            if store is None or not waiting or not store.exists():
+                return False
+            store.discard()
+            self.notice = ""
             return True
 
     def progress(self, done: int, total: int) -> None:
@@ -217,8 +447,17 @@ class Workspace:
             self.state = None
             self.message = message
             self.problems = tuple(problems)
+            self.pending = None
 
     def status(self) -> StatusOut:
+        saved = self.unfinished()
+        releases = self.releases
+        at_start = self.phase in (Phase.EMPTY, Phase.FAILED)
+        clients = known_clients(releases) if at_start and releases is not None else ()
+        # A saved review is offered first: continuing it asks the AI nothing, so a computer
+        # that is not ready for a new review must not hide the work already done.
+        setup = self.setup if at_start and saved is None else None
+        missing = setup() if setup is not None else ()
         with self.lock:
             return StatusOut(
                 phase=self.phase,
@@ -228,6 +467,17 @@ class Workspace:
                 problems=self.problems,
                 file_name=self.file_name,
                 app_name=get_settings().app_name,
+                saved=None
+                if saved is None
+                else SavedOut(
+                    entity=saved.tb.entity,
+                    period_start=saved.tb.period_start.isoformat(),
+                    period_end=saved.tb.period_end.isoformat(),
+                ),
+                notice=self.notice,
+                clients=clients,
+                can_continue_without_last_period=self.pending is not None,
+                setup=tuple(SETUP_MESSAGES[kind] for kind in missing),
             )
 
 
@@ -262,14 +512,165 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
     return True
 
 
+def review_without_last_period(workspace: Workspace) -> bool:
+    """The accountant chose to go on without last period's choices: build the review from the
+    upload that was kept. False when no upload is waiting."""
+    pending, pipeline = workspace.take_pending(), workspace.pipeline
+    if pending is None or pipeline is None:
+        return False
+    threading.Thread(
+        target=_review,
+        args=(workspace, pipeline, *pending),
+        kwargs={"last_period": False},
+        daemon=True,
+    ).start()
+    return True
+
+
 def _review(
-    workspace: Workspace, pipeline: Pipeline, form: UploadForm, result: IngestResult
+    workspace: Workspace,
+    pipeline: Pipeline,
+    form: UploadForm,
+    result: IngestResult,
+    *,
+    last_period: bool = True,
 ) -> None:
     try:
-        state = pipeline.review(form, result, token=workspace.token, progress=workspace.progress)
-    except Exception as exc:
-        workspace.fail(FAILED_MESSAGE)
-        log_failure("review_failed", exc, with_traceback=True)
+        build = pipeline.review if last_period else pipeline.review_without_last_period
+        state = build(form, result, token=workspace.token, progress=workspace.progress)
+        state.file_name = workspace.file_name
+        state.saves_to = workspace.saves_to
+        state.uploaded_at = workspace.claimed_at
+        if not last_period:  # the accountant's choice is part of the audit trail
+            now, who = datetime.now(UTC), state.session.reviewer
+            state.events.append(ReviewEvent(now, who, WITHOUT_LAST_PERIOD, "", None, None, None))
+        save_progress(state)  # before any decision: the suggestions took the AI minutes to make
+    except LastPeriodUnreadableError as exc:
+        # The class of what broke underneath, never its text: the path names the client.
+        log_failure("last_period_unreadable", exc.__cause__ or exc)
+        workspace.ask_about_last_period(form, result)
         return
-    state.file_name = workspace.file_name
+    except Exception as exc:
+        # Logged first: whoever sees ``failed`` may read the log at once (failure-matrix row 59).
+        log_failure("review_failed", exc, with_traceback=True)
+        workspace.fail(FAILED_MESSAGE)
+        return
     workspace.finish(state)
+
+
+def missing_suggestions(state: AppState) -> list[str]:
+    """The accounts the AI gave no answer for and that still have no decision: what the page
+    counts and what "Try again" asks about. An account the accountant has decided since is
+    not among them."""
+    decided = {decision.account.code for decision in state.session.decisions}
+    return [code for code in state.unanswered if code not in decided]
+
+
+def suggest_again(workspace: Workspace) -> bool:
+    """Ask the AI again about the accounts it left without an answer, off the request thread,
+    with the same "done of total" progress as an upload. False when no unsigned review is
+    open or its pipeline cannot ask."""
+    pipeline = workspace.pipeline
+    state = workspace.pause() if pipeline is not None else None  # never paused for nothing
+    if pipeline is None or state is None:
+        return False
+    workspace.progress(0, len(missing_suggestions(state)))  # "0 of 9" before the first answer
+    threading.Thread(target=_suggest_again, args=(workspace, pipeline, state), daemon=True).start()
+    return True
+
+
+def _suggest_again(workspace: Workspace, pipeline: Pipeline, state: AppState) -> None:
+    """The review comes back whatever happens: with the new suggestions, or as it was."""
+    try:
+        pipeline.suggest_again(state, progress=workspace.progress)
+        now, who = datetime.now(UTC), state.session.reviewer
+        state.events.append(ReviewEvent(now, who, "retry", "", None, None, None))
+        save_progress(state)
+    except Exception as exc:
+        log_failure("retry_failed", exc, with_traceback=True)
+    workspace.finish(state)
+
+
+def release(state: AppState) -> ReleaseResult:
+    """The session's release, remembering every large change since last year it lists, so an
+    acknowledged one keeps its text on the page."""
+    released = state.session.release()
+    for result in released.report.failures:
+        if result.gate == YOY_GATE:  # every detail of a failed yoy gate is "line: ..."
+            for detail in result.details:
+                state.move_details[detail.partition(":")[0]] = detail
+    return released
+
+
+def continue_saved(workspace: Workspace) -> bool:
+    """Open the saved review again: the suggestions as it opened, then every recorded action
+    re-applied through the session, in order, as the live review applied it. True when the
+    review is open. False when there was none, when the file could not be used (it is then
+    moved aside), or when something else failed (the file then stays): the notice says which.
+    The review is in the workspace only once every action has applied: never half-loaded."""
+    saved, pipeline, store = workspace.unfinished(), workspace.pipeline, workspace.saves_to
+    if saved is None or pipeline is None or store is None or not workspace.claim(saved.file_name):
+        return False
+    try:
+        state = pipeline.resume(saved, token=workspace.token)
+        state.saves_to = store
+        state.uploaded_at, state.classify_seconds = saved.uploaded_at, saved.classify_seconds
+        state.model, state.unanswered = saved.model, saved.unanswered
+        for event in saved.events:
+            if event.action == "acknowledge":
+                release(state)  # as on the page: a change is listed before it is acknowledged
+            apply_event(state.session, event)
+            state.events.append(ReviewEvent(**event.model_dump()))
+        state.events.append(
+            ReviewEvent(datetime.now(UTC), state.session.reviewer, "resume", "", None, None, None)
+        )
+        save_progress(state)
+    except SavedReviewError as exc:
+        workspace.set_aside(store, exc)
+        return False
+    except Exception as exc:
+        log_failure("resume_failed", exc, with_traceback=True)
+        workspace.back_to_start(NOT_OPENED_MESSAGE)
+        return False
+    workspace.finish(state)
+    return True
+
+
+class NotSavedError(Exception):
+    """The review could not be written to the disk; the decision stands in memory only."""
+
+
+def snapshot(state: AppState) -> SavedReview:
+    """The review as the saved file holds it: the opening suggestions and the audit trail."""
+    session = state.session
+    return SavedReview(
+        format_version=FORMAT_VERSION,
+        tb_sha256=tb_digest(session.tb),
+        client_id=session.client_id,
+        reviewer=session.reviewer,
+        file_name=state.file_name,
+        tb=session.tb,
+        proposals=state.proposals,
+        abstained=session.abstained,
+        notes=tuple((note.row, note.message) for note in state.notes),
+        events=tuple(SavedEvent(**asdict(event)) for event in state.events.all()),
+        propose_summary=state.propose_summary,
+        agent_ran=state.agent_ran,
+        saved_found=state.saved_found,
+        uploaded_at=state.uploaded_at,
+        classify_seconds=state.classify_seconds,
+        model=state.model,
+        unanswered=state.unanswered,
+    )
+
+
+def save_progress(state: AppState) -> None:
+    """Write the review as it stands, when this review is saved as it goes. A failure is
+    logged by its class (a path may name the client) and raised as ``NotSavedError``."""
+    if state.saves_to is None:
+        return
+    try:
+        state.saves_to.save(snapshot(state))
+    except OSError as exc:
+        log_failure("save_failed", exc)
+        raise NotSavedError from exc

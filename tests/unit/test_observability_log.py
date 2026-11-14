@@ -3,14 +3,19 @@ keys are always there, the handler is installed once, and the web layer installs
 
 import json
 import logging
+import re
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.observability import ALLOWED_KEYS, get_logger, log_failure
+from auditor_ai.observability import log as log_module
 from auditor_ai.observability.log import HEADER_KEYS, LOGGER_NAME, JsonFormatter, StderrHandler
 from auditor_ai.observability.metrics import BATCH_FIELDS, RUN_FIELDS
+from auditor_ai.review.progress import ProgressStore, SavedReviewError
 
 ACCOUNT_KEYS = ("code", "name", "debit", "credit", "client_id", "reason", "rationale", "file_name")
 
@@ -135,6 +140,55 @@ def test_log_failure_can_add_the_frames_it_passed_through_but_still_not_the_text
     assert "SENTINELSHEET" not in err
     assert "987654" not in err
     assert set(data) <= ALLOWED_KEYS
+
+
+MACHINE = "C:\\Users\\SENTINELUSER\\Desktop\\Ai Auditor\\src\\auditor_ai\\web\\"
+"""Where the project sits on a firm's machine: under the Windows user's name (personal data)."""
+
+
+@pytest.mark.parametrize(
+    ("module", "file_name", "shown"),
+    [
+        ("auditor_ai.web.state", "state.py", "auditor_ai/web/state.py"),
+        ("auditor_ai.web", "__init__.py", "auditor_ai/web/__init__.py"),
+        ("auditor_ai", "__init__.py", "auditor_ai/__init__.py"),
+        ("openpyxl.reader.excel", "excel.py", "openpyxl.reader.excel"),
+        ("auditor_ai_plugin", "state.py", "auditor_ai_plugin"),  # another package: its name only
+    ],
+)
+def test_a_frame_is_named_without_the_machine_path(module: str, file_name: str, shown: str) -> None:
+    """A frame of this package is named by its path below the package, built from the module's
+    name; any other frame by its module's name (increment 7, step 2)."""
+    frame = SimpleNamespace(
+        f_globals={"__name__": module}, f_code=SimpleNamespace(co_filename=MACHINE + file_name)
+    )
+    assert log_module._where(frame) == shown  # type: ignore[arg-type]
+
+
+def test_log_failure_writes_package_relative_paths_never_the_machine_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """End to end: code compiled under the user's folder calls into the package, which fails.
+    The log names the three frames without one path of the machine."""
+    monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "WARNING")
+    get_settings.cache_clear()
+    scope: dict[str, Any] = {"__name__": "a_script_of_the_firm"}
+    source = "def review(store):\n    store.load()\n"
+    exec(compile(source, MACHINE + "script.py", "exec"), scope)  # noqa: S102 (a literal above)
+    try:
+        scope["review"](ProgressStore(tmp_path / "nothing-saved.json"))
+    except SavedReviewError as exc:
+        log_failure("review_failed", exc, with_traceback=True)
+    err = capsys.readouterr().err
+    event = json.loads(err)["event"]
+    assert "SENTINELUSER" not in err
+    assert "\\" not in event  # no Windows path at all
+    assert tmp_path.name not in err
+    assert Path(__file__).name not in err
+    here = "test_log_failure_writes_package_relative_paths_never_the_machine_path"
+    assert re.search(rf'File "{re.escape(__name__)}", line \d+, in {here}', event)
+    assert 'File "a_script_of_the_firm", line 2, in review' in event
+    assert re.search(r'File "auditor_ai/review/progress.py", line \d+, in load', event)
 
 
 def test_the_web_layer_never_touches_the_logger() -> None:

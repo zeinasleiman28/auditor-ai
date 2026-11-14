@@ -8,7 +8,7 @@ that has no decision and is not dormant; dormant accounts are excluded exactly a
 ``ReviewSession.items`` excludes them.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -17,6 +17,8 @@ from auditor_ai.mapping import RULE_PREFIX, ChartRules
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review import ReviewSession
 from auditor_ai.web.wording import (
+    CHANGED_SINCE_LAST_PERIOD,
+    SAME_AS_LAST_PERIOD,
     UNSURE,
     Certainty,
     explanation,
@@ -78,6 +80,10 @@ class QueueRow:
     balance that changed side since last year. Excluded from group and bulk approval."""
     line_order: int | None = None
     """The suggested line's position in the taxonomy, for grouping the queue by line."""
+    period_mark: str | None = None
+    """For an account that had a line last period and has one now: "Same as last period" or
+    "Changed since last period". None for a new account, an account with no line, and a client
+    with no saved period."""
 
 
 @dataclass(frozen=True)
@@ -91,15 +97,27 @@ class LineOption:
     """The first objection in plain words, for the picker."""
 
 
-def _text(amount: Decimal) -> str:
+def amount_text(amount: Decimal) -> str:
+    """A ``Decimal`` as the page shows it: its exact digits, nothing rounded."""
     return format(amount, "f")
 
 
+def _period_mark(line_id: str | None, last_line: str | None) -> str | None:
+    if line_id is None or last_line is None:
+        return None
+    return SAME_AS_LAST_PERIOD if line_id == last_line else CHANGED_SINCE_LAST_PERIOD
+
+
 def build_queue(
-    session: ReviewSession, rules: ChartRules, certainty: Certainty | None = None
+    session: ReviewSession,
+    rules: ChartRules,
+    certainty: Certainty | None = None,
+    last_lines: Mapping[str, str] | None = None,
 ) -> list[QueueRow]:
-    """One row per non-dormant TB account, in TB order, with its plain words."""
+    """One row per non-dormant TB account, in TB order, with its plain words. ``last_lines``
+    is the line each account had in the client's last signed period, by code, when known."""
     cert = certainty or Certainty.from_settings()
+    last = last_lines or {}
     by_code = {d.account.code: d for d in session.decisions}
     lines = session.taxonomy.lines_by_id()
     order = {line_id: i for i, line_id in enumerate(lines)}
@@ -110,7 +128,7 @@ def build_queue(
         sides.setdefault(row.account_code, []).append((row.debit, row.credit))
         names.setdefault(row.account_code, row.account_name)
         amounts.setdefault(row.account_code, []).append(
-            AmountView(row.currency, _text(row.debit), _text(row.credit))
+            AmountView(row.currency, amount_text(row.debit), amount_text(row.credit))
         )
     rows = []
     for code, pairs in sides.items():
@@ -157,6 +175,9 @@ def build_queue(
                 explanation=explanation(decision) if decision is not None else None,
                 pinned=decision is None or word == UNSURE or any(r.pins for r in reasons),
                 line_order=(order.get(decision.target_line_id) if decision is not None else None),
+                period_mark=_period_mark(
+                    decision.target_line_id if decision is not None else None, last.get(code)
+                ),
             )
         )
     return rows

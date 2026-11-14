@@ -60,6 +60,24 @@ def _leaf_balances(
     return net, codes
 
 
+def presented_by_account(
+    tb: TrialBalance, mappings: Sequence[MappingDecision], taxonomy: Taxonomy
+) -> dict[str, Decimal]:
+    """Each mapped account's amount as its line presents it: its net balance on a debit line,
+    minus its net on a credit line. A presented line is the sum of these over its accounts
+    (a subtotal's leaves share one sign), so a figure can be shown with the TB rows behind it
+    (principle 2). For mappings the statements were built from: every account and line exists.
+    """
+    rows = {row.account_code: row for row in tb.rows}
+    presented = {}
+    for mapping in mappings:
+        row = rows[mapping.account.code]
+        net = row.debit - row.credit
+        debit_line = taxonomy.sign_of(mapping.target_line_id) is Sign.DEBIT
+        presented[mapping.account.code] = net if debit_line else -net
+    return presented
+
+
 class _Evaluator:
     """Presented amounts of lines and figures, evaluated recursively over the taxonomy."""
 

@@ -547,6 +547,14 @@ def test_create_reads_the_batch_size_from_settings() -> None:
     assert AgentProposer.create(FakeClient(), IFRS, RULES).batch_size == Settings().llm_batch_size
 
 
+def test_create_sends_smaller_requests_to_the_local_model() -> None:
+    """Increment 7: 40 accounts in one request never came back in time from a CPU."""
+    local = Settings(_env_file=None, llm_backend="local")
+    assert AgentProposer.create(FakeClient(), IFRS, RULES, local).batch_size == 10
+    chosen = Settings(_env_file=None, llm_backend="local", llm_batch_size=7)
+    assert AgentProposer.create(FakeClient(), IFRS, RULES, chosen).batch_size == 7
+
+
 def test_agent_result_defaults() -> None:
     assert AgentResult(()).usage == LLMUsage()
     assert AgentResult(()).requests == 0

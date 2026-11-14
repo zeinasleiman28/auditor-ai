@@ -16,7 +16,7 @@ Planned: export (step 8).
 Numbers are never "fixed" to make them tie; failures are reported.
 """
 
-from auditor_ai.statements.builder import BuildError, build_statements
+from auditor_ai.statements.builder import BuildError, build_statements, presented_by_account
 from auditor_ai.statements.gates import (
     GateReport,
     GateResult,
@@ -54,6 +54,7 @@ __all__ = [
     "gate_tb_balanced",
     "gate_ties_to_tb",
     "gate_yoy_changes",
+    "presented_by_account",
     "run_gates",
     "triage_all",
     "try_release",

@@ -29,6 +29,8 @@
   const EXPLANATION_HEADINGS = { ai: "AI's explanation", last: "Last year", note: "Note" };
   const CONNECTION_LOST = "This window has lost its connection to the review. If the review was closed, " +
     "decisions not yet signed off are lost. Press Retry to reconnect.";
+  const CONNECTION_SAVED = "This window has lost its connection to the review. Your decisions are saved. " +
+    "Press Retry to reconnect.";
   const RESTARTED = "This window is no longer connected to the review. Close it and open the review " +
     "again from its desktop shortcut.";
 
@@ -43,12 +45,15 @@
   const S = {
     ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
-    options: [], chosen: null, release: null, signed: false,
+    options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
   };
 
   // ---------- api ----------
   function serverGone() {
-    showOffline(CONNECTION_LOST, true);
+    // A review opened from the start screen is saved after every decision; one started with the
+    // file on the command line is not, and the banner must not promise what is not true.
+    if (S.engagement && S.engagement.saved_as_you_go) showOffline(CONNECTION_SAVED, true);
+    else showOffline(CONNECTION_LOST, true);
     return new Error("Connection lost.");
   }
 
@@ -84,7 +89,10 @@
     }
     if (!response.ok) {
       const message = data && data.message ? data.message : "That could not be done. Nothing was changed. Reload the page and try again.";
-      throw new Error(message);
+      const error = new Error(message);
+      // The decision counts but could not be written to the disk: the list must show it.
+      if (data) error.kept = data.kept === true;
+      throw error;
     }
     return data;
   }
@@ -100,7 +108,10 @@
   }
   function guarded(fn) {
     return async function (...args) {
-      try { await fn(...args); } catch (err) { toast(err.message || String(err)); }
+      try { await fn(...args); } catch (err) {
+        toast(err.message || String(err));
+        if (err.kept) await loadQueue();
+      }
     };
   }
 
@@ -172,10 +183,16 @@
     $("eng-file").textContent = e.file_name;
     $("reviewer").textContent = e.reviewer;
     $("avatar").textContent = e.reviewer.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
-    const waiting = (e.counts.needs_review || 0) + (e.counts.proposed || 0);
-    $("nav-badge").textContent = waiting;
-    $("nav-badge").classList.toggle("hidden", waiting === 0);
     document.title = `Review: ${e.entity}`;
+    $("ai-banner").innerHTML = aiBannerHtml(e);
+    $("ai-banner").classList.toggle("hidden", !e.ai_message);
+  }
+
+  function aiBannerHtml(e) {
+    // The AI gave no answer for some accounts: say so, with the one action (Try again asks
+    // only about those accounts). A plain button: the panel beside it holds the primary one.
+    if (!e.ai_message) return "";
+    return `<span>${esc(e.ai_message)}</span><button class="btn" id="ai-retry" type="button">Try again</button>`;
   }
 
   function tabCount(tab) {
@@ -187,6 +204,10 @@
   function renderTabs() {
     $("tabs").innerHTML = TABS.map((t) => t === null ? '<span class="tab-sep"></span>' :
       `<button class="tab ${t.id === S.tab ? "active" : ""}" type="button" data-tab="${t.id}">${esc(t.label)} <b>${tabCount(t)}</b></button>`).join("");
+    // The count beside "Accounts" is what is still to check, redrawn with every change.
+    const waiting = (S.counts.needs_review || 0) + (S.counts.proposed || 0);
+    $("nav-badge").textContent = waiting;
+    $("nav-badge").classList.toggle("hidden", waiting === 0);
   }
 
   function renderStatus(visible) {
@@ -201,14 +222,17 @@
   // ---------- grid ----------
   function rowHtml(r) {
     const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
-    const why = r.reasons.length ? r.reasons.map((t) => `<span class="why ${t.startsWith("Breaks a rule") ? "hard" : ""}">${esc(t)}</span>`).join('<span class="sep">·</span>') : "";
+    // For a client signed off before: a line that changed is a reason to look; one that is
+    // the same is not, and is said in the detail panel only.
+    const mark = r.period_mark === "Changed since last period" ? [`<span class="why changed">${esc(r.period_mark)}</span>`] : [];
+    const why = mark.concat(r.reasons.map((t) => `<span class="why ${t.startsWith("Breaks a rule") ? "hard" : ""}">${esc(t)}</span>`)).join('<span class="sep">·</span>');
     return `<div class="row ${r.code === S.focus ? "focused" : ""} ${S.selected.has(r.code) ? "selected" : ""}" data-code="${esc(r.code)}" tabindex="-1">
       <div class="cell c"><span class="chk"></span></div>
       <div class="cell code">${esc(r.code)}</div>
       <div class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
       <div class="cell r"><span class="amts">${amounts}</span></div>
       <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_title || "")}">${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</div>
-      <div class="cell whys" title="${esc(r.reasons.join("; "))}">${why}</div>
+      <div class="cell whys" title="${esc((mark.length ? [r.period_mark] : []).concat(r.reasons).join("; "))}">${why}</div>
     </div>`;
   }
 
@@ -247,7 +271,13 @@
   function emptyText() {
     const tab = TABS.find((t) => t && t.id === S.tab);
     if (S.filter) return "No account matches what you typed.";
-    if (S.tab === "check") return "Nothing left to check here.";
+    if (S.tab === "check") {
+      // "Nothing left" only when it is true: an account with no suggestion is still to do.
+      const open = S.counts.unproposed || 0;
+      if (open === 1) return "1 account still has no suggestion. Choose its line under No suggestion yet.";
+      if (open > 1) return `${open} accounts still have no suggestion. Choose their lines under No suggestion yet.`;
+      return "Nothing left to check here.";
+    }
     return `No account is under "${tab ? tab.label : ""}".`;
   }
 
@@ -262,7 +292,11 @@
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
-      const why = S.engagement && S.engagement.empty_message && !S.filter ? `<p>${esc(S.engagement.empty_message)}</p>` : "";
+      // Under the empty list: why nothing was suggested, or, once every account has a line,
+      // what comes next (the accountant should not have to hunt for it).
+      const nothingOpen = S.tab === "check" && !S.filter && !(S.counts.unproposed || 0);
+      const why = S.engagement && S.engagement.empty_message && !S.filter ? `<p>${esc(S.engagement.empty_message)}</p>`
+        : nothingOpen && !S.signed ? "<p>Next: open Statements and sign-off, at the top, to read the statements and sign.</p>" : "";
       rows.innerHTML = `<div class="empty-state"><div class="card"><h2>${esc(emptyText())}</h2>${why}</div></div>`;
     }
     $("select-all").classList.toggle("on", visible.length > 0 && visible.every((r) => S.selected.has(r.code)));
@@ -316,7 +350,7 @@
       ? `<ul class="flist">${r.reasons.map((t) => { const hard = t.startsWith("Breaks a rule"); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(t)}</span></li>`; }).join("")}</ul>`
       : '<div class="note">Nothing to check: this line was accepted.</div>';
     const suggestion = `<section class="sec"><div class="sec-h">Suggested line <span class="right">${certaintyHtml(r)}</span></div>
-      <dl class="kv"><dt>Goes to</dt><dd>${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</dd><dt>From</dt><dd>${esc(r.suggested_by)}</dd></dl>
+      <dl class="kv"><dt>Goes to</dt><dd>${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</dd><dt>From</dt><dd>${esc(r.suggested_by)}</dd>${r.period_mark ? `<dt>Last period</dt><dd>${esc(r.period_mark)}</dd>` : ""}</dl>
       ${r.why_not_automatic ? `<p class="note">${esc(r.why_not_automatic)}</p>` : ""}
       ${r.explanation ? `<div class="lbl">${esc(explanationHeading(r))}</div><p class="reason">${esc(r.explanation)}</p>` : ""}
       ${r.abstain_reason ? `<div class="lbl">The AI did not suggest a line</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
@@ -325,8 +359,9 @@
       ${detail.events.length ? `<ul class="hist">${detail.events.map(historyLine).join("")}</ul>` : '<div class="note">Nothing yet.</div>'}</section>`;
     const edit = S.editing ? editHtml(r) : "";
     const canAct = !S.signed;
+    const blocked = saveBlocked(r, S.chosen);
     const foot = S.editing
-      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saving approves this account under your name.</span>`
+      ? `<button class="btn btn-accent" type="button" data-act="save-edit" ${blocked ? "disabled" : ""}>Save</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">${esc(blocked || "Saving approves this account under your name.")}</span>`
       : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>Change line <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Later <kbd>S</kbd></button><span class="hint">${S.signed ? "Signed off: nothing can be changed" : ""}</span>`;
     panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : suggestion}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
     applyBars(panel);
@@ -342,12 +377,26 @@
       const bad = o.reason !== null;
       return `<button class="popt ${chosen ? "chosen" : ""} ${bad ? "violates" : ""}" type="button" data-line="${esc(o.line_id)}" title="${esc(bad ? o.reason : o.title)}"><span class="rad"></span><span>${esc(o.title)}</span>${o.line_id === r.line_id ? '<span class="tag">current</span>' : bad ? `<span class="tag">${esc(o.reason)}</span>` : ""}</button>`;
     }).join("");
-    const chosenTitle = (S.options.find((o) => o.line_id === S.chosen) || {}).title || "…";
+    const chosen = S.options.find((o) => o.line_id === S.chosen);
+    const chosenHtml = chosen ? `<b>${esc(chosen.title)}</b>` : '<span class="faint">No line chosen yet</span>';
     return `<section class="sec"><div class="sec-h">Choose the statement line</div>
       <div class="picker"><div class="pf"><input id="pick-q" type="search" placeholder="Type to find a line" autocomplete="off"><kbd>↑↓</kbd></div><div class="popts">${opts || '<div class="popt faint">No line matches.</div>'}</div></div>
       <div class="lbl">Why <span class="req">· required, 1 to 500 characters</span></div>
       <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Why this line? Kept with the decision."></textarea>
-      <div class="change"><div class="l">What will be recorded</div><div><b>${esc(S.engagement.reviewer)}</b> changes <span class="old">${esc(r.line_title || "no suggestion")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
+      <div class="change"><div class="l">What will be recorded</div><div><b>${esc(S.engagement.reviewer)}</b> changes <span class="old">${esc(r.line_title || "no suggestion")}</span><span class="arrow">→</span>${chosenHtml}</div></div></section>`;
+  }
+
+  function keptChoice(options, chosen) {
+    // Nothing is ever chosen for the accountant: the picker opens with no line, and a choice
+    // survives a search only while its line is still listed.
+    return options.some((o) => o.line_id === chosen) ? chosen : null;
+  }
+
+  function saveBlocked(r, chosen) {
+    // Why Save is off, in words; null when it may be pressed.
+    if (!chosen) return "Choose a line above to save.";
+    if (chosen === r.line_id) return "This is the line the account already has.";
+    return null;
   }
 
   let linesSeq = 0;
@@ -364,10 +413,7 @@
     const options = await fetchLines(r.code, q);
     if (options === null) return; // a newer search replaced this one
     S.options = options;
-    if (S.chosen === null || !S.options.some((o) => o.line_id === S.chosen)) {
-      const first = S.options.find((o) => o.reason === null) || S.options[0];
-      S.chosen = first ? first.line_id : null;
-    }
+    S.chosen = keptChoice(S.options, S.chosen);
     S.editing = true;
     const note = $("edit-note") ? $("edit-note").value : "";
     await renderPanel();
@@ -403,6 +449,11 @@
     const overrode = reply.warnings && reply.warnings.length ? ". Recorded as a departure from the chart of accounts" : "";
     const line = action === "skip" || !reply.row.line_title ? "" : `: ${reply.row.line_title}`;
     toast(`${code} ${ACTION_WORDS[action]}${line}${overrode}`, !overrode);
+    if (S.engagement.ai_missing) {
+      // A line chosen by hand is one account fewer for "Try again": keep the count true.
+      S.engagement = await api("GET", "/api/engagement");
+      renderHeader();
+    }
   }
 
   async function act(action) {
@@ -418,6 +469,7 @@
     const r = rowByCode(S.focus);
     const note = ($("edit-note") ? $("edit-note").value : "").trim();
     if (!r || !S.chosen) { toast("Choose a line first."); return; }
+    if (S.chosen === r.line_id) { toast(saveBlocked(r, S.chosen)); return; } // nothing to change, nothing sent
     if (!note) { toast("Write a short note saying why, then save."); $("edit-note").focus(); return; }
     await decide(r.code, "correct", { line_id: S.chosen, note });
     S.editing = false; S.options = []; S.chosen = null;
@@ -485,7 +537,6 @@
     $("queue-view").classList.add("hidden");
     $("panel").classList.add("hidden");
     $("release-view").classList.remove("hidden");
-    $("guide").textContent = "Every check below must be OK before you sign off. Acknowledge each large change since last year.";
     renderSelbar();
     await loadRelease();
   }
@@ -502,8 +553,24 @@
   }
 
   async function loadRelease() {
-    S.release = await api("GET", "/api/release");
+    [S.release, S.statements] = await Promise.all([api("GET", "/api/release"), api("GET", "/api/statements")]);
     renderRelease();
+  }
+
+  function statementsHtml(st) {
+    // The statements as the server built them. The same function draws the draft before the
+    // sign-off and the signed statements after it, so what is signed is what was on screen.
+    // Every amount is printed as it was sent: nothing is added up or rounded here.
+    if (!st.ready) {
+      const waiting = st.blocked_by.map((b) => esc(b.title)).join("; ");
+      return `<div class="note warn">The statements appear here once every check below is OK. Still waiting for: ${waiting}. Each check below lists the accounts involved.</div>`;
+    }
+    const account = (a) => `<li><span class="code">${esc(a.code)}</span><span>${esc(a.name)}</span><span class="a">${esc(a.amount)}</span></li>`;
+    const row = (r) => `<details class="fs-row${r.total ? " total" : ""}"><summary><span>${esc(r.title)}</span><span class="a">${esc(r.amount)}</span></summary><ul class="fs-accounts">${r.accounts.map(account).join("")}</ul></details>`;
+    const figure = (f) => `<div class="fs-row figure"><span>${esc(f.title)}</span><span class="a">${esc(f.amount)}</span></div>`;
+    const tables = st.statements.map((s) => `<h4>${esc(s.title)}</h4><div class="fs">${s.rows.map(row).join("")}${s.figures.map(figure).join("")}</div>`).join("");
+    const mark = st.signed ? '<span class="chip st-approved">Signed</span>' : '<span class="chip st-needs_review">Draft, not signed yet</span>';
+    return `<div class="fs-head">${mark}<span class="note">Amounts in ${esc(st.currency)}. Open a line to see the accounts in it.</span></div>${tables}`;
   }
 
   function renderRelease() {
@@ -515,15 +582,29 @@
     const exportAgain = S.exportError
       ? `<div class="note warn">The Excel file could not be written. Your sign-off is saved. If the file is open in Excel, close it, then press Retry.</div><div><button class="btn" id="so-retry" type="button">Retry</button></div>`
       : "";
-    const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download the Excel file</button></div>`
-      : `<div class="signoff">
+    // Before the sign-off: the draft statements, the checks, then the sign-off box (its button
+    // is the one primary button). After it: the result first, with Download Excel as the one
+    // primary button, then the same statements and checks, now signed.
+    const done = S.signed || rel.signed;
+    if (S.view === "release") {
+      // The one sentence at the top says what to do now, so it changes once signed.
+      $("guide").textContent = done
+        ? "These statements are signed off. Download the Excel file to use them."
+        : "Read the statements, then the checks below them. Every check must be OK, and each large change since last year acknowledged, before you sign off.";
+    }
+    // A review opened from the start screen can be followed by another without a restart.
+    const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">New trial balance</button>' : "";
+    const result = done
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button><button class="btn" id="so-summary" type="button">Download run summary</button>${another}</div><div class="note">The run summary is a small text file for whoever supports this program: counts, times, versions and the result of each check; no account, amount or client name.</div>`
+      : "";
+    const signoff = done ? "" : `<h3>Sign-off</h3><div class="signoff">
           <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
-          <label><input id="so-confirm" type="checkbox"> I have checked every account and every check above, and I sign off these statements.</label>
+          <label><input id="so-confirm" type="checkbox"> I have read the statements and every check above, and I sign off these statements.</label>
           <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Available when every check is OK.</span>'}</div>
         </div>`;
-    view.innerHTML = `<h2>${esc(S.engagement.entity)} · year ending ${esc(S.engagement.period_end)}</h2>
-      <h3>Checks before sign-off</h3>${gates}<h3>Large changes since last year</h3>${moves}<h3>Sign-off</h3>${signoff}`;
+    view.innerHTML = `<h2>${esc(S.engagement.entity)} · year ending ${esc(S.engagement.period_end)}</h2>${result}
+      <h3>Statements</h3>${statementsHtml(S.statements)}
+      <h3>Checks before sign-off</h3>${gates}<h3>Large changes since last year</h3>${moves}${signoff}`;
   }
 
   async function signOff() {
@@ -537,32 +618,34 @@
     if (S.exportError) toast("Signed off. The Excel file could not be written; see below.");
     else toast("Signed off.", true);
     await loadRelease();
+    $("release-view").scrollTop = 0; // the result and its downloads are at the top
     await loadQueue();
     $("sb-right").textContent = "Signed off";
   }
 
-  async function downloadWorkbook() {
-    // The signed statements as an Excel file, fetched with the key and saved by the browser.
+  async function download(path, fallbackName, what) {
+    // A file of the signed review (the Excel statements, the run summary), fetched with the
+    // key and saved by the browser under the name the server gives it.
     let response;
     try {
-      response = await fetch("/api/workbook", { headers: { "X-Review-Token": token } });
+      response = await fetch(path, { headers: { "X-Review-Token": token } });
     } catch (err) {
       throw serverGone();
     }
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      throw new Error((data && data.message) || "The Excel file could not be prepared. Try again; if it happens twice, ask for help.");
+      throw new Error((data && data.message) || `The ${what} could not be prepared. Try again; if it happens twice, ask for help.`);
     }
     const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
     const blob = await response.blob();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = match ? match[1] : "statements.xlsx";
+    link.download = match ? match[1] : fallbackName;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-    toast("Excel file downloaded.", true);
+    toast(`${what.charAt(0).toUpperCase()}${what.slice(1)} downloaded.`, true);
   }
 
   async function exportAgain() {
@@ -583,7 +666,14 @@
   document.addEventListener("click", guarded(async (ev) => {
     const t = ev.target.closest("button, .row, #select-all");
     if (!t) return;
-    if (t.id === "try-again") return showScreen("start");
+    if (t.id === "check-again") return refreshStatus();
+    if (t.id === "ai-retry") { await api("POST", "/api/suggestions/retry"); return refreshStatus(); }
+    if (t.id === "try-again") return showStart();
+    if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
+    if (t.id === "saved-continue") return continueSaved();
+    if (t.id === "saved-discard") return showUnfinished(true);
+    if (t.id === "saved-keep") return showUnfinished(false);
+    if (t.id === "saved-discard-yes") return discardSaved();
     if (t.id === "offline-retry") return refreshStatus();
     if (t.id === "help-button") return toggleHelp($("help").classList.contains("hidden"));
     if (t.id === "help-close") return toggleHelp(false);
@@ -596,10 +686,13 @@
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
-    if (t.id === "so-download") return downloadWorkbook();
+    if (t.id === "so-download") return download("/api/workbook", "statements.xlsx", "Excel file");
+    if (t.id === "so-summary") return download("/api/run-summary", "run-summary.txt", "run summary");
+    // The page is loaded again from nothing, so no line of the signed review stays on screen.
+    if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }
     if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);
     if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
-    if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
+    if (t.dataset.ack) { await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return loadRelease(); }
     if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
     if (t.dataset.act) {
       const act_ = t.dataset.act;
@@ -626,7 +719,7 @@
       const options = await fetchLines(S.focus, q);
       if (options === null) return; // a newer keystroke's search replaced this one
       S.options = options;
-      if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.reason === null) || S.options[0]; S.chosen = first ? first.line_id : null; }
+      S.chosen = keptChoice(S.options, S.chosen);
       const note = $("edit-note") ? $("edit-note").value : "";
       await renderPanel();
       const input = $("pick-q");
@@ -695,6 +788,13 @@
   }
 
   function failedHtml(status) {
+    if (status.can_continue_without_last_period) {
+      // Last period's choices exist and cannot be read. Stopping is the default (the primary
+      // button); going on without them is the accountant's own click.
+      return `<h1>Last period's choices could not be read</h1><p class="lead">${esc(status.message)}</p>` +
+        '<div class="actions"><button class="btn" id="without-last" type="button">Continue without them</button>' +
+        '<button class="btn btn-accent" id="try-again" type="button">Stop</button></div>';
+    }
     const rows = status.problems && status.problems.length
       ? `<ul class="problems">${status.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` : "";
     return `<h1>The file could not be used</h1><p class="lead">${esc(status.message)}</p>${rows}` +
@@ -702,8 +802,54 @@
   }
 
   function showScreen(which) {
-    // "start", "working", "failed", or null for the review itself.
-    for (const id of ["start", "working", "failed"]) $(id).classList.toggle("hidden", id !== which);
+    // "start", "working", "failed", "unfinished", or null for the review itself.
+    for (const id of ["start", "working", "failed", "unfinished", "setup"]) $(id).classList.toggle("hidden", id !== which);
+  }
+
+  function setupHtml(problems) {
+    // What is missing on this computer before a trial balance can be reviewed, in the
+    // server's own sentences (each names the step of the setup guide). One action: check again.
+    return `<h1>Before you start</h1><p class="lead">Something on this computer needs attention first.</p>` +
+      `<ul class="problems plain">${problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>` +
+      '<div class="actions"><button class="btn btn-accent" id="check-again" type="button">Check again</button></div>';
+  }
+
+  function unfinishedHtml(saved, notice, asking) {
+    // The review a closed window left behind: continue it (the one primary button) or discard
+    // it. Discarding asks once, here in the page: a browser dialog would show the address.
+    const which = `${esc(saved.entity)}, ${esc(saved.period_start)} to ${esc(saved.period_end)}`;
+    if (asking) {
+      return `<h1>Discard this unfinished review?</h1><p class="lead">${which}. The decisions made in it will be lost.</p>` +
+        '<div class="actions"><button class="btn" id="saved-keep" type="button">No, keep it</button>' +
+        '<button class="btn btn-danger-outline" id="saved-discard-yes" type="button">Yes, discard it</button></div>';
+    }
+    const told = notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : "";
+    return `<h1>You have an unfinished review</h1><p class="lead">${which}. Every decision made so far is saved. Continue it, or discard it to start a new one.</p>${told}` +
+      '<div class="actions"><button class="btn" id="saved-discard" type="button">Discard it and start a new one</button>' +
+      '<button class="btn btn-accent" id="saved-continue" type="button">Continue this review</button></div>';
+  }
+
+  function showUnfinished(asking) {
+    $("unfinished-card").innerHTML = unfinishedHtml(S.saved, S.notice, asking);
+    showScreen("unfinished");
+  }
+
+  function showStart() {
+    // The start screen, or the unfinished review when one is saved (nothing new starts over it).
+    if (S.saved) return showUnfinished(false);
+    $("start-notice").textContent = S.notice || "";
+    $("start-notice").classList.toggle("hidden", !S.notice);
+    $("known-row").classList.toggle("hidden", S.clients.length === 0);
+    $("f-known").innerHTML = knownOptionsHtml(S.clients);
+    showScreen("start");
+  }
+
+  function knownOptionsHtml(clients) {
+    // The clients signed off before. The first entry, "New client", changes no field: nothing
+    // is chosen for the accountant.
+    const label = (c) => `${c.entity ? `${c.entity} (${c.client_id})` : c.client_id}, last signed off for the year ending ${c.period_end}`;
+    return '<option value="">New client</option>' +
+      clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}">${esc(label(c))}</option>`).join("");
   }
 
   function showWorking(status) {
@@ -722,7 +868,14 @@
     clearTimeout(statusTimer);
     const status = await api("GET", "/api/status");
     if (status.app_name) { $("brand").textContent = status.app_name; }
-    if (status.phase === "ready") {
+    S.saved = status.saved || null;
+    S.notice = status.notice || "";
+    S.clients = status.clients || [];
+    if (status.setup && status.setup.length) {
+      // Before anything else: nothing can be reviewed until this computer is ready.
+      $("setup-card").innerHTML = setupHtml(status.setup);
+      showScreen("setup");
+    } else if (status.phase === "ready") {
       showScreen(null);
       S.ready = true;
       await loadQueue();
@@ -732,8 +885,18 @@
     } else if (status.phase === "failed") {
       showFailed(status);
     } else {
-      showScreen("start");
+      showStart();
     }
+  }
+
+  async function continueSaved() {
+    // Whatever the answer, the status says what to show next: the review, or why not.
+    try { await api("POST", "/api/saved-review/continue"); } finally { await refreshStatus(); }
+  }
+
+  async function discardSaved() {
+    await api("POST", "/api/saved-review/discard", { confirm: true });
+    await refreshStatus();
   }
 
   function chosenFile() {
@@ -763,6 +926,7 @@
     const file = chosenFile();
     if (!file) { toast("Choose the trial balance file first."); return; }
     const { url, init } = uploadRequest(file, formFields());
+    $("toast").classList.add("hidden"); // an earlier message is about an earlier attempt
     $("start-button").disabled = true;
     showWorking({ done: 0, total: 0 });
     let response;
@@ -786,6 +950,12 @@
   }
 
   $("start-form").addEventListener("submit", guarded(startUpload));
+  $("f-known").addEventListener("change", (ev) => {
+    const chosen = ev.target.selectedOptions[0];
+    if (!chosen || !chosen.value) return; // "New client": what was typed stays as it is
+    $("f-client").value = chosen.value;
+    if (chosen.dataset.entity) $("f-entity").value = chosen.dataset.entity;
+  });
   $("f-file").addEventListener("change", () => {
     const file = chosenFile();
     $("drop-name").textContent = file ? file.name : NO_FILE_YET;
