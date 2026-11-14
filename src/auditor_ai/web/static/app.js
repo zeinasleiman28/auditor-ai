@@ -325,8 +325,9 @@
       ${detail.events.length ? `<ul class="hist">${detail.events.map(historyLine).join("")}</ul>` : '<div class="note">Nothing yet.</div>'}</section>`;
     const edit = S.editing ? editHtml(r) : "";
     const canAct = !S.signed;
+    const blocked = saveBlocked(r, S.chosen);
     const foot = S.editing
-      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saving approves this account under your name.</span>`
+      ? `<button class="btn btn-accent" type="button" data-act="save-edit" ${blocked ? "disabled" : ""}>Save</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">${esc(blocked || "Saving approves this account under your name.")}</span>`
       : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>Change line <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Later <kbd>S</kbd></button><span class="hint">${S.signed ? "Signed off: nothing can be changed" : ""}</span>`;
     panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : suggestion}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
     applyBars(panel);
@@ -342,12 +343,26 @@
       const bad = o.reason !== null;
       return `<button class="popt ${chosen ? "chosen" : ""} ${bad ? "violates" : ""}" type="button" data-line="${esc(o.line_id)}" title="${esc(bad ? o.reason : o.title)}"><span class="rad"></span><span>${esc(o.title)}</span>${o.line_id === r.line_id ? '<span class="tag">current</span>' : bad ? `<span class="tag">${esc(o.reason)}</span>` : ""}</button>`;
     }).join("");
-    const chosenTitle = (S.options.find((o) => o.line_id === S.chosen) || {}).title || "…";
+    const chosen = S.options.find((o) => o.line_id === S.chosen);
+    const chosenHtml = chosen ? `<b>${esc(chosen.title)}</b>` : '<span class="faint">No line chosen yet</span>';
     return `<section class="sec"><div class="sec-h">Choose the statement line</div>
       <div class="picker"><div class="pf"><input id="pick-q" type="search" placeholder="Type to find a line" autocomplete="off"><kbd>↑↓</kbd></div><div class="popts">${opts || '<div class="popt faint">No line matches.</div>'}</div></div>
       <div class="lbl">Why <span class="req">· required, 1 to 500 characters</span></div>
       <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Why this line? Kept with the decision."></textarea>
-      <div class="change"><div class="l">What will be recorded</div><div><b>${esc(S.engagement.reviewer)}</b> changes <span class="old">${esc(r.line_title || "no suggestion")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
+      <div class="change"><div class="l">What will be recorded</div><div><b>${esc(S.engagement.reviewer)}</b> changes <span class="old">${esc(r.line_title || "no suggestion")}</span><span class="arrow">→</span>${chosenHtml}</div></div></section>`;
+  }
+
+  function keptChoice(options, chosen) {
+    // Nothing is ever chosen for the accountant: the picker opens with no line, and a choice
+    // survives a search only while its line is still listed.
+    return options.some((o) => o.line_id === chosen) ? chosen : null;
+  }
+
+  function saveBlocked(r, chosen) {
+    // Why Save is off, in words; null when it may be pressed.
+    if (!chosen) return "Choose a line above to save.";
+    if (chosen === r.line_id) return "This is the line the account already has.";
+    return null;
   }
 
   let linesSeq = 0;
@@ -364,10 +379,7 @@
     const options = await fetchLines(r.code, q);
     if (options === null) return; // a newer search replaced this one
     S.options = options;
-    if (S.chosen === null || !S.options.some((o) => o.line_id === S.chosen)) {
-      const first = S.options.find((o) => o.reason === null) || S.options[0];
-      S.chosen = first ? first.line_id : null;
-    }
+    S.chosen = keptChoice(S.options, S.chosen);
     S.editing = true;
     const note = $("edit-note") ? $("edit-note").value : "";
     await renderPanel();
@@ -418,6 +430,7 @@
     const r = rowByCode(S.focus);
     const note = ($("edit-note") ? $("edit-note").value : "").trim();
     if (!r || !S.chosen) { toast("Choose a line first."); return; }
+    if (S.chosen === r.line_id) { toast(saveBlocked(r, S.chosen)); return; } // nothing to change, nothing sent
     if (!note) { toast("Write a short note saying why, then save."); $("edit-note").focus(); return; }
     await decide(r.code, "correct", { line_id: S.chosen, note });
     S.editing = false; S.options = []; S.chosen = null;
@@ -626,7 +639,7 @@
       const options = await fetchLines(S.focus, q);
       if (options === null) return; // a newer keystroke's search replaced this one
       S.options = options;
-      if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.reason === null) || S.options[0]; S.chosen = first ? first.line_id : null; }
+      S.chosen = keptChoice(S.options, S.chosen);
       const note = $("edit-note") ? $("edit-note").value : "";
       await renderPanel();
       const input = $("pick-q");

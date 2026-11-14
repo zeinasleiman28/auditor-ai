@@ -124,6 +124,7 @@ def upload_the_sample(page: Any, url: str) -> None:
     page.fill("#f-client", "browser-upload")
     page.fill("#f-start", "2025-01-01")
     page.fill("#f-end", "2025-12-31")
+    page.fill("#f-currency", "USD")  # no default currency (increment 7): the accountant types it
     page.fill("#f-reviewer", "Zeina")
     page.click("#start-button")
     page.wait_for_selector("#working:not(.hidden)")

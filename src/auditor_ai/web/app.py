@@ -548,7 +548,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             old = current_line(state, code)
             try:
                 if body.action == "correct":
-                    if body.line_id is None or body.note is None:
+                    if not body.line_id or body.note is None:
                         raise RefusalError(
                             422,
                             "a correction needs a line_id and a note",

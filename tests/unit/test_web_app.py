@@ -276,6 +276,26 @@ def test_correct_needs_a_note_and_records_old_and_new_lines(client: TestClient) 
     assert event["note"] == "sales, not cash"
 
 
+def test_a_correction_with_an_empty_line_is_refused_like_a_missing_one(
+    client: TestClient,
+) -> None:
+    """A picker with nothing chosen must not move an account (increment 7, step 1)."""
+    before = client.get("/api/accounts/701").json()["row"]
+    missing = client.post("/api/accounts/701/decision", json={"action": "correct", "note": "n"})
+    empty = client.post(
+        "/api/accounts/701/decision", json={"action": "correct", "line_id": "", "note": "n"}
+    )
+    for reply in (missing, empty):
+        assert reply.status_code == 422
+        assert reply.json() == {
+            "detail": "a correction needs a line_id and a note",
+            "message": "Choose a line and write a short note before saving.",
+            "problems": [],
+        }
+    assert client.get("/api/accounts/701").json()["row"] == before
+    assert client.get("/api/events").json() == []
+
+
 def test_a_correction_against_the_chart_rule_returns_the_warning_and_records_the_override(
     client: TestClient,
 ) -> None:

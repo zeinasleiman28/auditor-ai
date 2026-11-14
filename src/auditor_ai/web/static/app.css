@@ -229,6 +229,7 @@ code{font-family:var(--mono);font-size:11.5px}
 .change .l{color:var(--muted);font-size:10.5px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;margin-bottom:3px}
 .change .old{text-decoration:line-through;color:var(--muted)}
 .change .arrow{color:var(--faint);margin:0 4px}
+.change .faint{color:var(--faint)}
 
 /* ---------- release view ---------- */
 .release{flex:1;overflow:auto;padding:18px 24px;max-width:860px}

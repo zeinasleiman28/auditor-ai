@@ -165,6 +165,47 @@ def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker()
     assert options == ["1,234.50", "1 234,50", "1.234,50"]  # the ingest number formats
 
 
+def test_the_start_screen_has_no_default_currency() -> None:
+    """A box that starts with "USD" would label an LBP file USD when Start is pressed without
+    looking (increment 7, step 1: nothing is pre-chosen that changes data)."""
+    html = read("index.html")
+    box = re.search(r'<input[^>]*id="f-currency"[^>]*>', html)
+    assert box is not None
+    assert "value=" not in box.group(0)
+    assert "required" in box.group(0)
+
+
+def test_the_picker_never_chooses_a_line_for_the_accountant(tmp_path: Path) -> None:
+    """Nothing is chosen when the picker opens; a choice survives a search only while its line
+    is still listed; Save is off until a line other than the account's own is chosen."""
+    script = f"""
+{js_function("keptChoice")}
+{js_function("saveBlocked")}
+const options = [{{ line_id: "a", reason: null }}, {{ line_id: "b", reason: null }}];
+console.log(JSON.stringify({{
+  opened: keptChoice(options, null),
+  kept: keptChoice(options, "b"),
+  filtered_out: keptChoice(options, "z"),
+  nothing: saveBlocked({{ line_id: "a" }}, null),
+  same: saveBlocked({{ line_id: "a" }}, "a"),
+  other: saveBlocked({{ line_id: "a" }}, "b"),
+  first_line: saveBlocked({{ line_id: null }}, "b"),
+}}));
+"""
+    assert run_node(tmp_path, script) == {
+        "opened": None,
+        "kept": "b",
+        "filtered_out": None,
+        "nothing": "Choose a line above to save.",
+        "same": "This is the line the account already has.",
+        "other": None,
+        "first_line": None,
+    }
+    js = read("app.js")
+    assert "S.options.find((o) => o.reason === null)" not in js  # the old default is gone
+    assert js.count("keptChoice(S.options, S.chosen)") == 2  # on opening and on every search
+
+
 def test_the_blocker_names_no_command_or_url() -> None:
     html = read("index.html")
     blocker = html[html.index('id="blocker"') :]

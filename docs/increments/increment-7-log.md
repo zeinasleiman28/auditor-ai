@@ -260,4 +260,49 @@ time on the old order, not one run in three. Failure-matrix row 59. 3 source lin
 FAILED tests/unit/test_web_upload.py::test_a_failure_is_logged_before_the_phase_turns_failed
 1 failed, 33 deselected in 1.00s
 34 passed in 2.11s
+==================== 1408 passed, 13 deselected in 41.21s =====================   (poe check)
+```
+
+### Step 1: the Change line picker has no default
+
+What changed. The picker opens with no line chosen and says "No line chosen yet"; Save is off,
+with the reason beside it ("Choose a line above to save." or "This is the line the account
+already has."), until the accountant picks a line other than the account's own. A choice
+survives a search only while its line is still listed. The keyboard way to save (Ctrl+Enter in
+the note) follows the same rule and sends nothing. On the server, a change-line request with an
+empty target is refused exactly like a missing one (422, the same body). Why: the old picker
+pre-chose the first allowed line in alphabetical order, so a note and one press of Save moved
+"Sales of goods" to "Finance income"; a default that changes data is a decision nobody made.
+
+EXISTS: the 422 for a missing target (`web/app.py::decide`). Built: the empty target, the page.
+
+Every other pre-set control of the web UI, audited:
+
+| Control | Starts as | Verdict |
+|---|---|---|
+| Change line picker (the list of lines) | first allowed line chosen | **FIXED**: nothing chosen |
+| Currency box on the start screen | "USD" typed in | **FIXED**: empty, required, placeholder "USD or LBP". A file with no currency column takes this value for every row, so an LBP file started without looking was labelled USD. ASSUMPTION-7; see the questions |
+| "Numbers in the file are written as" (select) | 1,234.50 | SAFE: a file in another format is refused with its row numbers, not misread; the amount pattern demands exact thousands grouping and the currency's decimal places (`ingest/amounts.py:69-72`). One gap, in the questions: a three-decimal currency |
+| "The CSV comes from an Arabic Windows program" (checkbox) | unticked | SAFE: the wrong choice fails to decode; nothing is saved |
+| "Skip summary accounts that repeat their sub-accounts" (checkbox) | ticked | SAFE: each skipped account is checked against its sub-accounts first and listed in the notes; same default as the command line |
+| Sign-off confirmation (checkbox) | unticked | SAFE: the sign-off is refused without it, on the page and by the API |
+| Header box "select every account shown" | off | SAFE: selecting changes nothing until a visible button is pressed |
+| Tab shown first ("To check"), "More options" folded | - | SAFE: display only |
+
+The page has no radio button besides the picker's list and no other select.
+
+Two existing browser tests were adapted without changing an assertion: the click-through's item
+4 now chooses a line before its first press of Save (Save is off until then) and chooses it
+again after typing the note, so "the note is not blanked" is still proved; the upload test types
+the currency. 27 source lines (expected 40).
+
+```
+FAILED tests/unit/test_web_app.py::test_a_correction_with_an_empty_line_is_refused_like_a_missing_one
+FAILED tests/unit/test_web_static.py::test_the_start_screen_has_no_default_currency
+FAILED tests/unit/test_web_static.py::test_the_picker_never_chooses_a_line_for_the_accountant
+3 failed, 75 deselected in 1.01s
+FAILED tests/browser/test_change_line_picker.py::test_the_picker_opens_with_nothing_chosen_and_save_sends_nothing
+1 failed in 2.44s        (against the old script: a line was pre-chosen)
+83 passed in 6.23s       (test_web_app, test_web_static, test_web_ui_words)
+14 passed in 24.41s      (uv run pytest -m browser tests/browser)
 ```
