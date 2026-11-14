@@ -346,7 +346,7 @@ class AgentProposer:
             client,
             taxonomy,
             rules,
-            s.llm_batch_size,
+            s.agent_batch_size,
             s.llm_max_output_tokens,
             prompt,
             backend=s.llm_backend,

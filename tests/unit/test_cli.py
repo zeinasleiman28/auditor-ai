@@ -801,6 +801,9 @@ def fake_local_server(monkeypatch: pytest.MonkeyPatch) -> FakeLocalServer:
     server = FakeLocalServer()
     monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
     monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    # These tests count one request for the 19 accounts: the request size they were written
+    # for, set here now that the local default is 10 (increment 7).
+    monkeypatch.setenv("AUDITOR_AI_LLM_BATCH_SIZE", "40")
     monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
     return server
 
@@ -826,6 +829,7 @@ def test_local_server_down_leaves_every_account_unproposed(
 
     monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
     monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setenv("AUDITOR_AI_LLM_BATCH_SIZE", "40")  # one request, as this test counts
     monkeypatch.setattr(local_client_module, "_HTTP_ONLY", Down())
     code, out, err = run(
         "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"

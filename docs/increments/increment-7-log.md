@@ -617,4 +617,47 @@ FAILED tests/unit/test_web_app.py::test_every_api_route_needs_the_token[/api/run
 1 failed, 131 passed in 12.41s   (an existing test lists the downloads that answer 409 before
                                   a sign-off; the new download joined the workbook there)
 228 passed in 37.40s     (test_run_summary, test_web_app, test_web_static, test_web_ui_words, test_web_upload, test_cli)
+=============== 1529 passed, 14 deselected in 163.82s (0:02:43) ===============   (poe check)
+```
+
+### Step 7, part 1: defaults that work on a CPU for the local model
+
+What changed. With the local model, the tool now sends 10 accounts per request and waits up to
+900 seconds for each, when nothing else is configured. Before, it sent 40 and waited 300.
+
+Why these two numbers, from `docs/eval-results.md` (qwen2.5:7b-instruct on this CPU):
+
+| Recorded | Value | What it means for the defaults |
+|---|---|---|
+| Average speed | 1,353 s for 109 accounts = 12.4 s per account | 40 accounts in one request need about 500 s: longer than the old 300 s, so the request was cut off and no account got a suggestion |
+| Slower full run, 95th percentile | 236.92 s for a request of up to 10 accounts | 10 accounts fit in 900 s with more than three times the room |
+| Slowest request ever recorded (14B model) | 462 s for 10 accounts | still inside 900 s |
+| Size of every recorded local run | 10 accounts per request | the default is the size the eval numbers were measured at |
+
+A test reads these three figures from the eval page and checks the arithmetic, so the defaults
+cannot drift from the measurements unnoticed.
+
+How it is wired. `local_llm_timeout_seconds` defaults to 900. `Settings.agent_batch_size`
+gives the accounts per request: `AUDITOR_AI_LLM_BATCH_SIZE` when it was set (for any backend);
+otherwise `local_llm_batch_size` (10) for the local model and the unchanged 40 for the cloud
+adapter. Both stay overridable, and `docs/firm-deployment.md` and `.env.example` say so.
+
+The eval numbers do not move. The eval runner reads `llm_batch_size` itself, which is
+untouched (40 unless set), so the old value stays pinned there without a line of eval code
+changing; the timeout is not pinned because a longer wait cannot change a quality number
+(ASSUMPTION-9). The mapping prompt and `PROMPT_VERSION` are untouched.
+
+Existing tests touched, and why. Two assertions spelled out the old default itself (300 s in
+`test_local_model_defaults` and in the factory's client): they now state 900, the value this
+step is asked to change. Three command-line tests count one request for the sample's 19
+accounts; that is the request size they were written for, so their fixture now sets it
+(`AUDITOR_AI_LLM_BATCH_SIZE=40`) and no assertion changed.
+
+About 15 source lines.
+
+```
+5 failed, 1 passed, 81 deselected in 0.45s   (test_config, test_agent: the new defaults)
+FAILED tests/unit/test_factory.py::test_backend_local_builds_the_local_client_from_settings
+3 failed, 173 passed in 22.56s   (test_cli: the three one-request tests, before their fixture set the size)
+1533 passed in 78.13s (0:01:18)  (the whole suite, no coverage)
 ```

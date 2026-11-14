@@ -68,6 +68,10 @@ names in angle brackets are yours to replace; the dates shown are the 2025 finan
    ```
    `.env` is ignored by git. On a machine without a dedicated GPU a batch of 10 accounts
    takes one to four minutes; that is expected (`docs/eval-results.md`, reading note 6).
+   The two run settings above (900 seconds, 10 accounts per request) are also what the tool
+   uses for the local model when the lines are left out. Both stay yours to change: lower
+   the batch size or raise the timeout on a slower machine; `AUDITOR_AI_LOCAL_LLM_BATCH_SIZE`
+   sets the batch size for the local model only.
 
 6. **Check the model answers in the required format** (two invented accounts, no client
    data):
