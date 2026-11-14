@@ -122,8 +122,8 @@ def summary_text(summary: RunSummary, app_name: str) -> str:
     lines = [
         f"{app_name} run summary",
         f"Program version: {summary.app_version}",
-        f"Prompt version: {summary.prompt_version}",
-        f"AI model: {summary.model}",
+        f"Version of the AI's instructions: {summary.prompt_version}",
+        f"AI used: {summary.model}",
         f"Accounts: {summary.accounts}",
         f"Accepted automatically: {summary.accepted_automatically}",
         f"Needed a check: {summary.needed_a_check}",
@@ -134,7 +134,7 @@ def summary_text(summary: RunSummary, app_name: str) -> str:
             f'Check "{label}": {"passed" if passed else "failed"}'
             for label, passed in summary.checks
         ),
-        f"Seconds classifying: {summary.seconds_classifying}",
+        f"Seconds the AI took: {summary.seconds_classifying}",
         f"Minutes from upload to sign-off: {summary.minutes_to_sign_off}",
     ]
     return "\n".join(lines) + "\n"

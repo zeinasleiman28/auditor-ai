@@ -118,16 +118,23 @@ suggestions as the review opened, and everything the accountant did. It is clien
 |---|---|---|
 | The file leaks: committed, logged, sent | It lives only under the gitignored private folder, beside the saved mappings; nothing reads it but the store; a failure logs the error's class and the code frames, never a value | `tests/unit/test_review_progress.py::test_the_file_lives_in_the_private_folder_which_git_ignores`; `tests/unit/test_web_continue.py::test_an_unreadable_saved_review_is_set_aside_and_said_in_plain_words` (sentinels absent from the log) |
 | A crash or a power cut leaves half a file | Temporary file in the same folder, flush to disk, `os.replace` | `tests/unit/test_review_progress.py::test_a_crash_between_the_temporary_write_and_the_replace_leaves_the_previous_file` |
-| A damaged or hand-edited file puts the review in a false state (an account "approved" that nobody approved) | The file holds no decisions, only the opening suggestions and the list of actions; opening it replays the actions through `ReviewSession`. A suggestion may not arrive approved, rejected, or accepted automatically with a reason attached; the trial balance must match its SHA-256; the format version must be known | `::test_a_file_that_does_not_hold_together_is_refused`, `::test_an_action_that_cannot_be_applied_refuses_the_file`; `tests/unit/test_web_continue.py::test_an_action_that_cannot_be_applied_refuses_the_whole_file` |
+| A damaged file, or a careless hand edit, puts the review in a false state (an account "approved" that nobody approved) | The file holds no decisions, only the opening suggestions and the list of actions; opening it replays the actions through `ReviewSession`. A suggestion may not arrive approved, rejected, or accepted automatically with a reason attached; the trial balance must match its SHA-256; the format version must be known. This catches damage and a single edit, not a deliberate, consistent one (below) | `::test_a_file_that_does_not_hold_together_is_refused`, `::test_an_action_that_cannot_be_applied_refuses_the_file`; `tests/unit/test_web_continue.py::test_an_action_that_cannot_be_applied_refuses_the_whole_file` |
 | A file that fails is half-loaded, or silently lost | It is never loaded in part; it is moved aside in the private folder, not deleted, and the start screen says so | `tests/unit/test_web_continue.py::test_an_unreadable_saved_review_is_set_aside_and_said_in_plain_words` |
 | A request discards or overwrites the saved work | Discard needs the per-run key and an explicit confirmation; an upload is refused while a saved review exists; "New trial balance" is refused until the review is signed off | `::test_discard_asks_for_the_confirmation_then_deletes_the_file`, `::test_a_new_upload_is_refused_while_a_review_is_unfinished`; `tests/unit/test_web_next.py::test_a_new_trial_balance_starts_after_the_sign_off_and_nothing_of_the_old_one_remains` |
 | A resumed review differs from the one that was interrupted | Same code path for the replay as for the live review; the resume is its own audit event | `tests/unit/test_web_continue.py::test_resume_then_sign_off_matches_the_uninterrupted_run` |
 
-What it does not stop: a person with access to the private folder who edits the suggestions
-consistently (the hash covers the trial balance, not the suggestions). The same is true of
-every file in that folder; the accountant still sees every account, and every check is
-recomputed from the trial balance. A temporary file can be left behind by a power cut during a
-write; it stays in the private folder.
+What it does not stop: a person who can write to the private folder and edits the file
+consistently. The SHA-256 has no secret behind it, so it detects damage, not intent: whoever
+changes two amounts so that debits still equal credits can recompute it; an "approve" line
+added to the list of actions replays as an approval; a suggestion set to "accepted
+automatically" with no reason attached passes. A secret kept in the same folder would not
+change this. What limits the damage is outside the file: the Windows permissions on the
+folder (the firm's, `docs/firm-deployment.md`), every check recomputed from the trial balance
+when the review opens, the accountant reading the statements before signing, and the audit
+trail saved with the release. The same is true of every file in that folder
+(`tests/unit/test_self_check_7.py::test_a_consistent_edit_is_not_detected_and_the_threat_model_says_so`
+keeps this limit visible). A temporary file can be left behind by a power cut during a write;
+it stays in the private folder.
 
 ## The downloads and the run summary (increment 7)
 
@@ -145,7 +152,7 @@ increment 6) and the run summary (`GET /api/run-summary`).
 The first-run check (`LocalClient.installed_models`) is one GET with no body to the local
 model server, through the same host guard as every model request: it sends nothing about any
 account, and it is never made to a host that is not loopback or RFC 1918. The list of clients
-on the start screen (name and last signed date) is read from the signed statements under the
+on the start screen (name and the end of the last signed year) is read from the signed statements under the
 private folder and is served only with the per-run key.
 
 ## Existing controls

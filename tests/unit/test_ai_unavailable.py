@@ -155,8 +155,9 @@ def test_the_ai_dies_after_the_first_request_and_try_again_asks_only_the_rest(
     engagement = client.get("/api/engagement").json()
     assert engagement["ai_missing"] == 9
     assert engagement["ai_message"] == (
-        "The AI could not suggest a line for 9 accounts: it stopped answering. Press Try "
-        "again, or choose their lines yourself under No suggestion yet."
+        "The AI could not suggest a line for 9 accounts. The rest of the review is not "
+        "affected. Press Try again; if that does not help, choose their lines yourself under "
+        "No suggestion yet."
     )
     no_row_is_marked_done(client, REST)
     assert all(rows(client)[code]["status"] == "needs_review" for code in FIRST)
@@ -206,7 +207,7 @@ def test_one_account_missing_is_said_in_the_singular(launch: Any) -> None:
         assert client.post(f"/api/accounts/{code}/decision", json=hand).status_code == 200
     engagement = client.get("/api/engagement").json()
     assert engagement["ai_missing"] == 1
-    assert engagement["ai_message"].startswith("The AI could not suggest a line for 1 account:")
+    assert engagement["ai_message"].startswith("The AI could not suggest a line for 1 account.")
 
 
 def test_an_account_decided_by_hand_meanwhile_is_not_asked_again(launch: Any) -> None:

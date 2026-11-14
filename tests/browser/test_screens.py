@@ -141,8 +141,10 @@ def test_the_ai_stops_in_the_middle_and_try_again_brings_the_rest(
     upload(page, program.start(), first=False)
     page.wait_for_selector("#ai-banner:not(.hidden)")
     banner = page.inner_text("#ai-banner")
-    assert "The AI could not suggest a line for 9 accounts: it stopped answering." in banner
-    assert page.locator("#ai-banner .btn-accent").count() == 1
+    assert "The AI could not suggest a line for 9 accounts. The rest of the review" in banner
+    # One primary button on the screen: Approve, in the panel. Try again is a plain button.
+    assert page.locator("#ai-banner .btn-accent").count() == 0
+    assert page.locator("#queue-view .btn-accent:visible, #panel .btn-accent:visible").count() == 1
     assert page.inner_text("#ai-retry") == "Try again"
     assert tab_count(page, "none") == 9  # shown as "No suggestion yet", never as done
     assert tab_count(page, "approved") == tab_count(page, "auto") == 0

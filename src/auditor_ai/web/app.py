@@ -34,6 +34,7 @@ from auditor_ai.config import get_settings
 from auditor_ai.export import workbook_bytes
 from auditor_ai.ingest import reader
 from auditor_ai.mapping import SavedMappingsError
+from auditor_ai.observability import log_failure
 from auditor_ai.review import (
     ReviewAction,
     ReviewError,
@@ -338,8 +339,9 @@ def _not_open_message() -> str:
 
 SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
 NOT_SAVED_MESSAGE = (
-    "That decision could not be saved on this computer, so closing the window now would lose "
-    "it. Check that the disk is not full; your next decision saves everything again."
+    "Your decision is kept, but it could not be saved on this computer: if the window closes "
+    "now it is lost. Check that the disk is not full; your next decision saves everything "
+    "again."
 )
 NOT_SIGNED_MESSAGE = (
     "Sign off this review before starting another trial balance. To leave it unfinished, "
@@ -358,8 +360,7 @@ UNFINISHED_MESSAGE = (
     "An unfinished review is saved. Continue it or discard it before starting another."
 )
 CONFIRM_DISCARD_MESSAGE = (
-    "Confirm that the unfinished review may be discarded; there is no unfinished review to "
-    "discard otherwise."
+    "The unfinished review is discarded only after you confirm. Nothing was changed."
 )
 UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance. Reload the page."
 WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
@@ -434,6 +435,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 "detail": "the review could not be saved",
                 "message": NOT_SAVED_MESSAGE,
                 "problems": [],
+                "kept": True,  # the decision stands in memory: the page shows it as decided
             },
             status_code=500,
         )
@@ -914,7 +916,10 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         state.signed = result
         record(state, "sign-off", "", old=None, new=None, note=None)
         if state.saves_to is not None:  # signed and written: nothing is left to continue
-            state.saves_to.discard()
+            try:
+                state.saves_to.discard()
+            except OSError as exc:  # the sign-off stands; the file is offered again next time
+                log_failure("saved_review_not_removed", exc)
         return sign_off_out(result)
 
     def export_again(state: AppState, signed: SignOffResult) -> SignOffOut:

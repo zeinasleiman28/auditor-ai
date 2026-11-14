@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from auditor_ai.config import get_settings
 from auditor_ai.domain import MappingDecision
+from auditor_ai.domain.text import Label
 from auditor_ai.ingest import (
     ENGLISH,
     FRENCH_POINT,
@@ -79,6 +80,11 @@ FAILED_MESSAGE = (
 UNREADABLE_MESSAGE = (
     "The saved review could not be read, so it cannot be continued. It was set aside and "
     "nothing else was changed. Start the review again from the trial balance file."
+)
+STUCK_MESSAGE = (
+    "The saved review could not be read, and its file could not be moved out of the way "
+    "(another program may have it open). Nothing was deleted. Close this program and ask "
+    "for help before starting a new review."
 )
 NOT_OPENED_MESSAGE = (
     "The saved review could not be opened this time. Nothing was lost: every decision is "
@@ -175,7 +181,9 @@ class UploadForm(BaseModel):
     period_end: date
     currency: Annotated[str, Field(min_length=1, max_length=8)] | None = None
     client_id: ClientId
-    reviewer: Annotated[str, Field(min_length=1, max_length=512)]
+    reviewer: Label
+    """The same type as in the saved review: a name that file would refuse (an invisible or
+    direction-changing character pasted with it) is refused here, before the AI is asked."""
     number_format: str = ENGLISH.name
     encoding: Literal["utf-8", "cp1256"] = "utf-8"
     sheet: Annotated[str, Field(min_length=1, max_length=255)] | None = None
@@ -370,7 +378,12 @@ class Workspace:
         """The saved review cannot be used: log the class and the place (nothing from the
         file), move the file aside inside the private folder, and say so on the start screen."""
         log_failure("saved_review_unreadable", exc, with_traceback=True)
-        store.set_aside(datetime.now(UTC))
+        try:
+            store.set_aside(datetime.now(UTC))
+        except OSError as stuck:  # locked by another program: say so, by class only in the log
+            log_failure("saved_review_not_moved", stuck)
+            self.back_to_start(STUCK_MESSAGE)
+            return
         self.back_to_start(UNREADABLE_MESSAGE)
 
     def back_to_start(self, notice: str) -> None:
@@ -441,7 +454,10 @@ class Workspace:
         releases = self.releases
         at_start = self.phase in (Phase.EMPTY, Phase.FAILED)
         clients = known_clients(releases) if at_start and releases is not None else ()
-        missing = self.setup() if at_start and self.setup is not None else ()
+        # A saved review is offered first: continuing it asks the AI nothing, so a computer
+        # that is not ready for a new review must not hide the work already done.
+        setup = self.setup if at_start and saved is None else None
+        missing = setup() if setup is not None else ()
         with self.lock:
             return StatusOut(
                 phase=self.phase,
@@ -558,6 +574,7 @@ def suggest_again(workspace: Workspace) -> bool:
     state = workspace.pause() if pipeline is not None else None  # never paused for nothing
     if pipeline is None or state is None:
         return False
+    workspace.progress(0, len(missing_suggestions(state)))  # "0 of 9" before the first answer
     threading.Thread(target=_suggest_again, args=(workspace, pipeline, state), daemon=True).start()
     return True
 

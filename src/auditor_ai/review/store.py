@@ -144,7 +144,7 @@ class ReleaseStore:
             )
         except OSError as exc:
             raise ReleaseStoreError(f"cannot read {statements_path}: {exc.strerror}") from exc
-        except ValidationError as exc:
+        except (ValidationError, UnicodeDecodeError) as exc:  # not valid, or not text at all
             raise ReleaseStoreError(f"{statements_path}: invalid statements file") from exc
         try:
             text = signoff_path.read_text(encoding="utf-8")
@@ -154,7 +154,7 @@ class ReleaseStore:
             signoff = SignOff.model_validate(data)
         except OSError as exc:
             raise ReleaseStoreError(f"cannot read {signoff_path}: {exc.strerror}") from exc
-        except (yaml.YAMLError, ValidationError) as exc:
+        except (yaml.YAMLError, ValidationError, UnicodeDecodeError) as exc:
             raise ReleaseStoreError(f"{signoff_path}: invalid sign-off file") from exc
         if signoff.statements_sha256 != statements_digest(fs):
             raise ReleaseStoreError(

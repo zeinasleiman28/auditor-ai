@@ -250,7 +250,10 @@ def start_the_next_trial_balance(page: Any) -> None:
     page.wait_for_selector("#start:not(.hidden)")
     assert page.is_hidden("#unfinished")  # signed: nothing is left to continue
     options = page.eval_on_selector_all("#f-known option", "els => els.map(e => e.textContent)")
-    assert options == ["New client", f"{ENTITY} ({CLIENT}), last signed 2025-12-31"]
+    assert options == [
+        "New client",
+        f"{ENTITY} ({CLIENT}), last signed off for the year ending 2025-12-31",
+    ]
     assert page.input_value("#f-entity") == ""  # nothing is filled in by itself
     assert page.inner_text("#eng-entity") == "Loading"  # nothing of the signed review remains
     assert page.query_selector("#rows .row") is None

@@ -990,6 +990,25 @@ def _context() -> RunContext:
     )
 
 
+def _serve_start_screen(
+    args: argparse.Namespace, out: TextIO, err: TextIO, runner: Callable[..., Any] | None
+) -> int:
+    """``serve`` with no file, as the desktop shortcut starts it: what could not start is said
+    in this window, which the accountant reads."""
+    try:
+        return _serve_empty(args, _context(), out, err=err, runner=runner)
+    except PortInUseError:  # the shortcut was double-clicked again
+        # One plain sentence, no port and no option.
+        print(
+            f"{get_settings().app_name} is already open on this computer. Use its "
+            "browser window, or close its black window and start it again.",
+            file=err,
+        )
+    except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
+        print(f"error: {exc}", file=err)
+    return EXIT_USAGE
+
+
 def main(
     argv: Sequence[str] | None = None,
     out: TextIO = sys.stdout,
@@ -1002,17 +1021,7 @@ def main(
     if args.command == "serve":
         _check_serve_args(parser, args)
         if args.file is None:
-            try:
-                return _serve_empty(args, _context(), out, err=err, runner=runner)
-            except (UsageError, SavedMappingsError, TaxonomyError, PromptError) as exc:
-                print(f"error: {exc}", file=err)
-                if isinstance(exc, PortInUseError):  # the shortcut was double-clicked again
-                    print(
-                        f"{get_settings().app_name} is already open on this computer. Use its "
-                        "browser window, or close its black window and start it again.",
-                        file=err,
-                    )
-                return EXIT_USAGE
+            return _serve_start_screen(args, out, err, runner)
     try:
         result = load_trial_balance(
             args.file,

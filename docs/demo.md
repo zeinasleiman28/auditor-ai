@@ -200,7 +200,7 @@ one on top, one **Approve group** button per line. Decide a few accounts, close 
 window, double-click again: the page offers **Continue** and the decisions are back (every
 decision is saved as it is made). **Statements and sign-off** shows the draft statements
 before the signature; after it, **Download Excel** saves the signed workbook from the
-browser, **Download run summary** saves counts and times only, and **New trial balance**
+browser, **Download run summary** saves counts, times and versions (no client data), and **New trial balance**
 starts the next file without a restart. Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or
 xlsx, zip bomb, formulas never evaluated), under a generated name in a temporary folder that
 is deleted at once; the only words on screen are accounting words, and a test fails if a

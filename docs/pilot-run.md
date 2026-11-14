@@ -61,7 +61,7 @@ If in doubt, it stays.
 Copy the numbers from each `run-summary.txt`. The first column is your own label for the
 file ("A", "B", ...), never the client's name.
 
-| File | Accounts | Accepted automatically | Needed a check | No suggestion | Changed by the accountant | Checks passed | Seconds classifying | Minutes upload to sign-off | Model | Notes (shape only) |
+| File | Accounts | Accepted automatically | Needed a check | No suggestion | Changed by the accountant | Checks passed | Seconds the AI took | Minutes upload to sign-off | Model | Notes (shape only) |
 |---|---|---|---|---|---|---|---|---|---|---|
 | A | | | | | | | | | | |
 | B | | | | | | | | | | |

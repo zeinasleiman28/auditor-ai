@@ -808,3 +808,50 @@ nothing ran. No other command left the list.
 22 passed in 51.48s            (uv run pytest -m browser tests/browser)
 =============== 1568 passed, 22 deselected in 180.59s (0:03:00) ===============   (poe check, coverage 100.00%)
 ```
+
+### Step 8, the independent self-check
+
+A reviewer with no knowledge of this run read the increment (`git diff` against the base) and
+answered three things: (a) every new sentence against the UI rules, (b) every new route for
+the key check, what it takes from the request and what it logs, (c) five tests chosen by a
+fixed rule (the middle test of five files), each broken by hand in the source and run.
+
+Result: (a) 13 FLAG, 17 MATCH; (b) 5 FLAG, 17 MATCH, and all 22 routes need the key and
+refuse a foreign origin; (c) 4 MATCH, 1 FLAG. Every FLAG below; "fixed" means a test in
+`tests/unit/test_self_check_7.py` was red first and is green now.
+
+| FLAG | What was done |
+|---|---|
+| Two primary buttons: "Try again" beside "Approve" | Fixed: "Try again" is a plain button. The run file asked for it as the one primary action; UI rule 5 (one per screen) wins, and the message itself carries the emphasis |
+| After Try again the page said "Reading the file…" for minutes | Fixed: the count is known at once, "Classifying accounts, 0 of N" |
+| The black window showed the developer's line about ports above the plain sentence | Fixed for the busy port: only the plain sentence. Other start failures still print a developer line; the window now says to show it to whoever installed the program |
+| The window closed silently when the program stopped by itself (same exit code as "closed without signing") | Fixed in the launcher: it waits on any code but 0 and does not assume which of the two happened |
+| "Before you start" hid the unfinished review when the AI program was off | Fixed: the saved review is offered first; continuing asks the AI nothing |
+| "last signed 2025-12-31" showed the period end, not a signing date | Fixed: "last signed off for the year ending 2025-12-31" |
+| "Same as last period" on nearly every row of the "why" column | Fixed: only "Changed since last period" is listed; the panel says which of the two |
+| "last year" and "last period" side by side in the panel | **Not fixed**: the older screens say "last year", this increment's say "last period". One word must be chosen for all of them; QUESTION FOR ZEINA |
+| "it stopped answering" for an AI that may have been slow or unusable; no word on the rest of the work | Fixed: no cause named, "The rest of the review is not affected", one action then the way on |
+| "not downloaded yet: step 3 of the setup guide" gave the accountant nothing to do | Fixed: "Ask whoever installed the program to do step 3 of the setup guide" |
+| The not-saved message did not say whether the decision counts; the page showed the account as undecided and a second approval was recorded twice | Fixed: "Your decision is kept, but..."; the reply says so and the page reloads the list |
+| Run summary: "Prompt version", "AI model", "Seconds classifying"; the note "counts and times only" was not accurate | Fixed: "Version of the AI's instructions", "AI used", "Seconds the AI took"; the note says who the file is for and what is in it |
+| A refusal sentence that did not parse | Fixed |
+| The unfinished-review screen had no sentence saying what to do | Fixed |
+| A consistently edited saved file loads (amounts with a recomputed hash, an added "approve" line) | **Not preventable** by anything kept in the same folder. The threat model presented the hash as a defence against a hand edit; it now says what the hash is (a check against damage) and what limits a deliberate edit. A first attempt to refuse hand-made approvals at opening was reverted: `--mappings` makes them legitimate |
+| Statements of an earlier client that are not text broke every status request | Fixed (failure-matrix row 75) |
+| A locked file raised, with machine paths, into the server's error log; a sign-off that succeeded looked failed | Fixed (row 76) |
+| A reviewer name with an invisible character broke the first save after the AI's minutes | Fixed: refused at the upload (row 78) |
+| The test of the run facts covered the save, not the resume | Fixed: `test_a_continued_review_keeps_the_facts_of_its_run` |
+
+Seen by the reviewer and left, with the reason: the line "One process, one trial balance, one
+reviewer" printed by `serve` is older than this increment and is quoted in the setup guide;
+whether a model tag written without its `:latest` suffix would be reported as "not
+downloaded" was not checked (the documented tag has none).
+
+```
+19 failed, 1 passed in 4.33s   (tests/unit/test_self_check_7.py, before the fixes)
+46 passed in 5.69s             (test_self_check_7, test_review_progress)
+2 failed, 3 passed, 92 deselected in 14.91s   (the launcher tests, before)
+2 failed, 1586 passed, 22 deselected in 200.94s   (first full check: two older tests quoted sentences that changed; one updated, one sentence kept as the test had it)
+=============== 1588 passed, 22 deselected in 183.43s (0:03:03) ===============   (poe check, coverage 100.00%)
+22 passed in 57.61s            (uv run pytest -m browser tests/browser)
+```

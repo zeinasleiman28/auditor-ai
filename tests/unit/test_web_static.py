@@ -328,8 +328,11 @@ console.log(JSON.stringify(knownOptionsHtml([
     options = re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', html)
     assert options == [
         ("", "New client"),
-        ("acme_sal", "Acme &quot;A&quot; SAL (acme_sal), last signed 2024-12-31"),
-        ("old_co", "old_co, last signed 2023-12-31"),
+        (
+            "acme_sal",
+            "Acme &quot;A&quot; SAL (acme_sal), last signed off for the year ending 2024-12-31",
+        ),
+        ("old_co", "old_co, last signed off for the year ending 2023-12-31"),
     ]
     assert 'data-entity="Acme &quot;A&quot; SAL"' in html
     assert "selected" not in html
@@ -416,8 +419,9 @@ console.log(JSON.stringify({{
     ]
     assert out["other"] == 'No account is under "Approved".'
     assert "The AI could not suggest a line for 9 accounts &lt;x>." in out["told"]
-    assert out["told"].count("btn-accent") == 1
-    assert re.search(r'btn-accent" id="ai-retry"[^>]*>Try again<', out["told"])
+    # Not a primary button: the panel beside it has the screen's one (self-check, UI rule 5).
+    assert "btn-accent" not in out["told"]
+    assert re.search(r'class="btn" id="ai-retry"[^>]*>Try again<', out["told"])
     assert out["quiet"] == ""
     js = read("app.js")
     assert 'api("POST", "/api/suggestions/retry")' in js

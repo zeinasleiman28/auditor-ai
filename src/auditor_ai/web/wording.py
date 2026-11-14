@@ -68,11 +68,14 @@ EVENT_LABELS = {
 
 def ai_missing_message(accounts: int) -> str:
     """What the review says when the AI gave no answer for some accounts (it stopped
-    answering, was too slow, or sent something unusable): how many, and the two ways on."""
+    answering, was too slow, or sent something unusable; the page cannot know which, so it
+    names no cause): how many, that nothing else is touched, the action, and the way on if
+    the action does not help."""
     noun = "account" if accounts == 1 else "accounts"
     return (
-        f"The AI could not suggest a line for {accounts} {noun}: it stopped answering. Press "
-        "Try again, or choose their lines yourself under No suggestion yet."
+        f"The AI could not suggest a line for {accounts} {noun}. The rest of the review is not "
+        "affected. Press Try again; if that does not help, choose their lines yourself under "
+        "No suggestion yet."
     )
 
 
@@ -82,8 +85,8 @@ SETUP_MESSAGES = {
         "menu), or see step 2 of the setup guide. Then press Check again."
     ),
     "ai_not_installed": (
-        "The AI program is running, but the AI itself is not downloaded yet: step 3 of the "
-        "setup guide. Then press Check again."
+        "The AI program is running, but the AI itself is not downloaded yet. Ask whoever "
+        "installed the program to do step 3 of the setup guide. Then press Check again."
     ),
     "folder_not_writable": (
         "The folder where reviews are saved cannot be written to. Ask whoever installed the "

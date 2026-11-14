@@ -89,7 +89,10 @@
     }
     if (!response.ok) {
       const message = data && data.message ? data.message : "That could not be done. Nothing was changed. Reload the page and try again.";
-      throw new Error(message);
+      const error = new Error(message);
+      // The decision counts but could not be written to the disk: the list must show it.
+      if (data) error.kept = data.kept === true;
+      throw error;
     }
     return data;
   }
@@ -105,7 +108,10 @@
   }
   function guarded(fn) {
     return async function (...args) {
-      try { await fn(...args); } catch (err) { toast(err.message || String(err)); }
+      try { await fn(...args); } catch (err) {
+        toast(err.message || String(err));
+        if (err.kept) await loadQueue();
+      }
     };
   }
 
@@ -184,9 +190,9 @@
 
   function aiBannerHtml(e) {
     // The AI gave no answer for some accounts: say so, with the one action (Try again asks
-    // only about those accounts). Choosing their lines by hand stays possible.
+    // only about those accounts). A plain button: the panel beside it holds the primary one.
     if (!e.ai_message) return "";
-    return `<span>${esc(e.ai_message)}</span><button class="btn btn-accent" id="ai-retry" type="button">Try again</button>`;
+    return `<span>${esc(e.ai_message)}</span><button class="btn" id="ai-retry" type="button">Try again</button>`;
   }
 
   function tabCount(tab) {
@@ -216,8 +222,9 @@
   // ---------- grid ----------
   function rowHtml(r) {
     const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
-    // For a client signed off before: whether the account keeps last period's line.
-    const mark = r.period_mark ? [`<span class="why ${r.period_mark === "Changed since last period" ? "changed" : "same"}">${esc(r.period_mark)}</span>`] : [];
+    // For a client signed off before: a line that changed is a reason to look; one that is
+    // the same is not, and is said in the detail panel only.
+    const mark = r.period_mark === "Changed since last period" ? [`<span class="why changed">${esc(r.period_mark)}</span>`] : [];
     const why = mark.concat(r.reasons.map((t) => `<span class="why ${t.startsWith("Breaks a rule") ? "hard" : ""}">${esc(t)}</span>`)).join('<span class="sep">·</span>');
     return `<div class="row ${r.code === S.focus ? "focused" : ""} ${S.selected.has(r.code) ? "selected" : ""}" data-code="${esc(r.code)}" tabindex="-1">
       <div class="cell c"><span class="chk"></span></div>
@@ -225,7 +232,7 @@
       <div class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
       <div class="cell r"><span class="amts">${amounts}</span></div>
       <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_title || "")}">${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</div>
-      <div class="cell whys" title="${esc((r.period_mark ? [r.period_mark] : []).concat(r.reasons).join("; "))}">${why}</div>
+      <div class="cell whys" title="${esc((mark.length ? [r.period_mark] : []).concat(r.reasons).join("; "))}">${why}</div>
     </div>`;
   }
 
@@ -588,7 +595,7 @@
     // A review opened from the start screen can be followed by another without a restart.
     const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">New trial balance</button>' : "";
     const result = done
-      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button><button class="btn" id="so-summary" type="button">Download run summary</button>${another}</div><div class="note">The run summary holds counts and times only: no account, amount or client name.</div>`
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button><button class="btn" id="so-summary" type="button">Download run summary</button>${another}</div><div class="note">The run summary is a small text file for whoever supports this program: counts, times, versions and the result of each check; no account, amount or client name.</div>`
       : "";
     const signoff = done ? "" : `<h3>Sign-off</h3><div class="signoff">
           <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
@@ -817,7 +824,7 @@
         '<button class="btn btn-danger-outline" id="saved-discard-yes" type="button">Yes, discard it</button></div>';
     }
     const told = notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : "";
-    return `<h1>You have an unfinished review</h1><p class="lead">${which}. Every decision made so far is saved.</p>${told}` +
+    return `<h1>You have an unfinished review</h1><p class="lead">${which}. Every decision made so far is saved. Continue it, or discard it to start a new one.</p>${told}` +
       '<div class="actions"><button class="btn" id="saved-discard" type="button">Discard it and start a new one</button>' +
       '<button class="btn btn-accent" id="saved-continue" type="button">Continue this review</button></div>';
   }
@@ -840,7 +847,7 @@
   function knownOptionsHtml(clients) {
     // The clients signed off before. The first entry, "New client", changes no field: nothing
     // is chosen for the accountant.
-    const label = (c) => `${c.entity ? `${c.entity} (${c.client_id})` : c.client_id}, last signed ${c.period_end}`;
+    const label = (c) => `${c.entity ? `${c.entity} (${c.client_id})` : c.client_id}, last signed off for the year ending ${c.period_end}`;
     return '<option value="">New client</option>' +
       clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}">${esc(label(c))}</option>`).join("");
   }

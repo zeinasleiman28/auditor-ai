@@ -130,8 +130,8 @@ def test_no_sentinel_reaches_the_summary_and_every_line_fits_the_grammar(
         assert LINE.match(line), line
     assert lines == [
         f"Program version: {auditor_ai.__version__}",
-        f"Prompt version: {PROMPT_VERSION}",
-        "AI model: qwen2.5:7b-instruct",
+        f"Version of the AI's instructions: {PROMPT_VERSION}",
+        "AI used: qwen2.5:7b-instruct",
         "Accounts: 10",
         "Accepted automatically: 0",
         "Needed a check: 9",
@@ -147,7 +147,7 @@ def test_no_sentinel_reaches_the_summary_and_every_line_fits_the_grammar(
         'Check "Each line adds up to its accounts": passed',
         'Check "Assets equal liabilities plus equity": passed',
         'Check "Large changes since last year are acknowledged": passed',
-        "Seconds classifying: 0",
+        "Seconds the AI took: 0",
         "Minutes from upload to sign-off: 0",
     ]
 
@@ -157,7 +157,7 @@ def test_the_durations_come_from_the_run_and_the_clock(client: TestClient, state
     state.classify_seconds = 1353
     review_and_sign(client)
     lines = client.get("/api/run-summary").text.splitlines()
-    assert "Seconds classifying: 1353" in lines
+    assert "Seconds the AI took: 1353" in lines
     assert "Minutes from upload to sign-off: 14" in lines
 
 

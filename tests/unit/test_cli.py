@@ -1620,8 +1620,9 @@ def test_the_launcher_path_says_the_program_is_already_open_on_a_busy_port(
     private_dir: Path, no_real_browser: list[str]
 ) -> None:
     """Increment 7: a second double-click on the desktop shortcut. The first window still
-    holds the port, so the second says, in plain words, that the program is already open; the
-    line for the developer stays, and no key is printed."""
+    holds the port, so the second says, in plain words, that the program is already open, and
+    no key is printed. The developer's line about ports and options is not shown there (the
+    self-check of step 8): the person at that window is the accountant."""
     runner = RecordingRunner()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
         held.bind(("127.0.0.1", 0))
@@ -1631,11 +1632,10 @@ def test_the_launcher_path_says_the_program_is_already_open_on_a_busy_port(
     assert code == EXIT_USAGE
     assert runner.calls == []
     assert "#token=" not in out
-    assert f"port {port} is in use" in err  # the existing line, unchanged
-    assert (
+    assert err.strip() == (
         f"{get_settings().app_name} is already open on this computer. Use its browser window, "
         "or close its black window and start it again."
-    ) in err
+    )
     # A review started with a file argument is the developer's path: no such sentence there.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
         held.bind(("127.0.0.1", 0))
@@ -1644,6 +1644,7 @@ def test_the_launcher_path_says_the_program_is_already_open_on_a_busy_port(
         code, out, err = serve(runner, *SERVE_ARGS, "--no-browser", "--port", str(port))
     assert code == EXIT_USAGE
     assert "already open on this computer" not in err
+    assert f"port {port} is in use" in err  # the developer's line, unchanged
 
 
 # --- First-run checks: what the start screen is told before any upload (increment 7) ---------
