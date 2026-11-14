@@ -558,7 +558,7 @@
     // A review opened from the start screen can be followed by another without a restart.
     const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">New trial balance</button>' : "";
     const result = done
-      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button>${another}</div>`
+      ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button><button class="btn" id="so-summary" type="button">Download run summary</button>${another}</div><div class="note">The run summary holds counts and times only: no account, amount or client name.</div>`
       : "";
     const signoff = done ? "" : `<h3>Sign-off</h3><div class="signoff">
           <label>Type your name to sign: <input id="so-name" type="text" autocomplete="off"></label>
@@ -585,28 +585,29 @@
     $("sb-right").textContent = "Signed off";
   }
 
-  async function downloadWorkbook() {
-    // The signed statements as an Excel file, fetched with the key and saved by the browser.
+  async function download(path, fallbackName, what) {
+    // A file of the signed review (the Excel statements, the run summary), fetched with the
+    // key and saved by the browser under the name the server gives it.
     let response;
     try {
-      response = await fetch("/api/workbook", { headers: { "X-Review-Token": token } });
+      response = await fetch(path, { headers: { "X-Review-Token": token } });
     } catch (err) {
       throw serverGone();
     }
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      throw new Error((data && data.message) || "The Excel file could not be prepared. Try again; if it happens twice, ask for help.");
+      throw new Error((data && data.message) || `The ${what} could not be prepared. Try again; if it happens twice, ask for help.`);
     }
     const match = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
     const blob = await response.blob();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = match ? match[1] : "statements.xlsx";
+    link.download = match ? match[1] : fallbackName;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 10000);
-    toast("Excel file downloaded.", true);
+    toast(`${what.charAt(0).toUpperCase()}${what.slice(1)} downloaded.`, true);
   }
 
   async function exportAgain() {
@@ -645,7 +646,8 @@
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
-    if (t.id === "so-download") return downloadWorkbook();
+    if (t.id === "so-download") return download("/api/workbook", "statements.xlsx", "Excel file");
+    if (t.id === "so-summary") return download("/api/run-summary", "run-summary.txt", "run summary");
     // The page is loaded again from nothing, so no line of the signed review stays on screen.
     if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }
     if (t.dataset.group) return approveGroup(t.dataset.group, t.dataset.title);

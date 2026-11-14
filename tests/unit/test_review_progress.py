@@ -64,6 +64,9 @@ def saved(sample_tb: TrialBalance, sample_truth: dict[str, str], ifrs: Taxonomy)
         propose_summary="No saved mappings for client 'sample_sal'.",
         agent_ran=True,
         saved_found=False,
+        uploaded_at=AT,
+        classify_seconds=135,
+        model="qwen2.5:7b-instruct",
     )
 
 

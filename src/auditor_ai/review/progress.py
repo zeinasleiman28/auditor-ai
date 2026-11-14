@@ -104,6 +104,11 @@ class SavedReview(BaseModel):
     propose_summary: str
     agent_ran: bool
     saved_found: bool
+    uploaded_at: AwareDatetime
+    classify_seconds: Annotated[int, Field(ge=0)]
+    model: Annotated[str, Field(max_length=200)]
+    """When the file was handed over, the seconds the AI spent and the model that answered:
+    the three facts of the run summary that the decisions do not hold."""
 
     @model_validator(mode="after")
     def _check_hash(self) -> Self:

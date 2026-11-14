@@ -67,6 +67,7 @@ from auditor_ai.web.state import (
     save_progress,
 )
 from auditor_ai.web.statements import statement_views
+from auditor_ai.web.summary import collect, summary_text
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
     EVENT_LABELS,
@@ -945,6 +946,25 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+
+    @api.get("/run-summary")
+    def run_summary() -> Response:
+        """How the signed review went, as a small text file of counts and durations (increment
+        7): the one thing about a client's review that may leave the firm. Built from an
+        allow-list (``web/summary.py``); the file name is fixed and names no client."""
+        state = current()
+        if state.signed is None:
+            raise RefusalError(
+                409,
+                "not signed off",
+                "Sign off first; the run summary describes a finished review.",
+            )
+        made = collect(state, release(state), state.signed.signoff.signed_at)
+        return Response(
+            summary_text(made, get_settings().app_name),
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="run-summary.txt"'},
         )
 
     @api.get("/events")

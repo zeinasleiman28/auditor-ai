@@ -301,6 +301,15 @@ console.log(JSON.stringify({{
         'if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }'
         in (read("app.js"))
     )
+    # The run summary (step 6) is a plain button beside the one primary button, and both
+    # downloads go through one function that saves the file under the server's name.
+    assert '<button class="btn" id="so-summary" type="button">Download run summary</button>' in (
+        release
+    )
+    assert "no account, amount or client name" in release
+    js = read("app.js")
+    assert 'download("/api/workbook", "statements.xlsx", "Excel file")' in js
+    assert 'download("/api/run-summary", "run-summary.txt", "run summary")' in js
 
 
 def test_the_known_client_list_chooses_nothing_by_itself(tmp_path: Path) -> None:

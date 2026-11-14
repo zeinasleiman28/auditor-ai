@@ -145,11 +145,20 @@ class AppState:
     last_lines: dict[str, str] | None = None
     """The line each account had in the client's last signed period, by code; None for a
     client with no saved period (or one continued without it)."""
+    uploaded_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """When the trial balance was handed over; the run summary measures from here."""
     proposals: tuple[MappingDecision, ...] = field(init=False)
     """The suggestions as they stood when the review opened: what the saved file replays from."""
+    classify_seconds: int = field(init=False)
+    """Seconds the AI spent on this review's suggestions (whole seconds, from the metrics)."""
+    model: str = field(init=False)
+    """The model that answered, as its server named it; empty when no AI ran."""
 
     def __post_init__(self) -> None:
         self.proposals = tuple(self.session.decisions)
+        batches = self.metrics.batches if self.metrics is not None else ()
+        self.classify_seconds = round(sum(batch.latency_s for batch in batches))
+        self.model = batches[-1].model if batches else ""
 
 
 class UploadForm(BaseModel):
@@ -292,6 +301,8 @@ class Workspace:
     pending: tuple[UploadForm, IngestResult] | None = None
     """An upload that stopped on unreadable last-period choices, kept until the accountant
     decides (continue without them) or starts again."""
+    claimed_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    """When the upload in hand arrived."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -308,6 +319,7 @@ class Workspace:
             self.message, self.problems, self.notice = "", (), ""
             self.file_name = file_name
             self.pending = None
+            self.claimed_at = datetime.now(UTC)
             return True
 
     def ask_about_last_period(self, form: UploadForm, result: IngestResult) -> None:
@@ -484,6 +496,7 @@ def _review(
         state = build(form, result, token=workspace.token, progress=workspace.progress)
         state.file_name = workspace.file_name
         state.saves_to = workspace.saves_to
+        state.uploaded_at = workspace.claimed_at
         if not last_period:  # the accountant's choice is part of the audit trail
             now, who = datetime.now(UTC), state.session.reviewer
             state.events.append(ReviewEvent(now, who, WITHOUT_LAST_PERIOD, "", None, None, None))
@@ -524,6 +537,8 @@ def continue_saved(workspace: Workspace) -> bool:
     try:
         state = pipeline.resume(saved, token=workspace.token)
         state.saves_to = store
+        state.uploaded_at, state.classify_seconds = saved.uploaded_at, saved.classify_seconds
+        state.model = saved.model
         for event in saved.events:
             if event.action == "acknowledge":
                 release(state)  # as on the page: a change is listed before it is acknowledged
@@ -565,6 +580,9 @@ def snapshot(state: AppState) -> SavedReview:
         propose_summary=state.propose_summary,
         agent_ran=state.agent_ran,
         saved_found=state.saved_found,
+        uploaded_at=state.uploaded_at,
+        classify_seconds=state.classify_seconds,
+        model=state.model,
     )
 
 

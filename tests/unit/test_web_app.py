@@ -147,6 +147,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/statements", None),
     ("POST", "/api/new", None),
     ("POST", "/api/upload/continue-without-last-period", None),
+    ("GET", "/api/run-summary", None),
 ]
 
 
@@ -183,7 +184,8 @@ def test_every_api_route_needs_the_token(
     right = bare.request(method, path, json=body, headers={TOKEN_HEADER: state.token})
     assert right.status_code not in (401, 403), right.text
     if method == "GET":
-        served = 409 if path == "/api/workbook" else 200  # nothing signed to download yet
+        downloads = ("/api/workbook", "/api/run-summary")
+        served = 409 if path in downloads else 200  # nothing signed to download yet
         assert right.status_code == served
 
 

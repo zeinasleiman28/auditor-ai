@@ -568,4 +568,53 @@ Step 5 in all: about 330 source lines (expected 300).
 172 passed in 13.77s     (the web tests around it)
 33 passed in 2.14s       (test_web_static, test_web_ui_words)
 14 passed in 13.85s      (uv run pytest -m browser tests/browser)
+==================== 1516 passed, 14 deselected in 56.68s =====================   (poe check)
+```
+
+### Step 6: the run summary, with no client data
+
+What changed. After the sign-off the results offer "Download run summary": a text file of about
+twenty lines, `run-summary.txt`, from `GET /api/run-summary` (the per-run key, 409 before the
+sign-off, a fixed file name that names no client). It holds the program and prompt versions,
+the model's name, the number of accounts, how many were accepted automatically, how many needed
+a check and how many for each kind of reason, how many had no suggestion, how many suggestions
+the accountant changed, each check as passed or failed, the seconds the AI took and the minutes
+from upload to sign-off. Why: Zeina runs the firm's real files herself and has to report how
+the run went; that report must be safe to paste anywhere.
+
+Why it cannot leak. The file is built from an allow-list, not by removing things from a fuller
+record: `RunSummary` has one field per number the file may carry and no field that could hold a
+code, a name, an amount, an entity, a client code, a file name, a period or a reviewer. Its
+labels come from two fixed tables in `web/summary.py`, never from the sentences on screen (a
+sentence can hold an account name). The one free text is the model's name, which comes from the
+model server; it is written only when it is a plain tag, otherwise as "unknown", so a made-up
+line cannot be smuggled in through it (ASSUMPTION-8). A field added to the review later cannot
+reach the file unless someone adds it to the allow-list.
+
+"Changed by the accountant" counts the accounts whose signed line differs from the line that
+was suggested: the override rate. An account that had no suggestion is counted under "No
+suggestion", not here.
+
+Three facts of the summary are not in the decisions: when the file was uploaded, the seconds
+the AI spent and which model answered. They are kept on the review and written to the saved
+file, so a review resumed after a closed window still reports them.
+
+The Excel download and this one now share one function in the page.
+
+Tests: a review whose every code, name, amount, entity, client code, file name, reviewer, note
+and period is a sentinel leaves no sentinel in the file, and the file equals an expected text
+line for line; a property test over any counts, reasons, checks and model names shows every
+line matches one fixed grammar (a label, then a whole number, a result, a version or a tag);
+every kind of reason `wording.py` can produce has a label (read from its source), and a check
+added later gets "Other check". `docs/pilot-run.md` is the sheet for the firm visit: the
+steps, what may leave the firm (this file only), what never may, and the table to fill in.
+
+About 150 source lines (expected 150).
+
+```
+ERROR tests/unit/test_run_summary.py     (ImportError: auditor_ai.web.summary)
+FAILED tests/unit/test_web_app.py::test_every_api_route_needs_the_token[/api/run-summary]
+1 failed, 131 passed in 12.41s   (an existing test lists the downloads that answer 409 before
+                                  a sign-off; the new download joined the workbook there)
+228 passed in 37.40s     (test_run_summary, test_web_app, test_web_static, test_web_ui_words, test_web_upload, test_cli)
 ```
