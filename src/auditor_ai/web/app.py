@@ -42,7 +42,7 @@ from auditor_ai.review import (
     finalize_sign_off,
     retry_export,
 )
-from auditor_ai.review.store import ReleaseWriteError
+from auditor_ai.review.store import ReleaseStore, ReleaseStoreError, ReleaseWriteError
 from auditor_ai.web.asking import (
     BUSY,
     ActionOut,
@@ -54,6 +54,14 @@ from auditor_ai.web.asking import (
     engagement_of,
 )
 from auditor_ai.web.events import ReviewEvent
+from auditor_ai.web.history import (
+    NOT_FOUND,
+    UNREADABLE,
+    ArchivedOut,
+    ClientPeriodsOut,
+    archived,
+    signed_periods,
+)
 from auditor_ai.web.queue import (
     QueueRow,
     QueueStatus,
@@ -1026,6 +1034,30 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             media_type="text/plain; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="run-summary.txt"'},
         )
+
+    def release_store() -> ReleaseStore | None:
+        """Where signed periods are kept: the open review's store, else the workspace's."""
+        return workspace.state.releases if workspace.state is not None else workspace.releases
+
+    @api.get("/history")
+    def history() -> tuple[ClientPeriodsOut, ...]:
+        """The firm's clients and their signed periods (read-only); with or without an open
+        review."""
+        store = release_store()
+        return signed_periods(store) if store is not None else ()
+
+    @api.get("/history/{client_id}/{period_end}")
+    def history_period(client_id: str, period_end: str) -> ArchivedOut:
+        """One signed period read back from the store, checked against its sign-off."""
+        store = release_store()
+        try:
+            found = archived(store, client_id, period_end) if store is not None else None
+        except ReleaseStoreError as exc:
+            log_failure("signed_period_unreadable", exc)
+            raise RefusalError(409, "signed period unreadable", UNREADABLE) from exc
+        if found is None:
+            raise RefusalError(404, "no such signed period", NOT_FOUND)
+        return found
 
     @api.post("/ask")
     def ask(body: AskIn) -> AskOut:

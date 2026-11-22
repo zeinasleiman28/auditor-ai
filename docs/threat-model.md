@@ -174,6 +174,16 @@ accountant. What can go wrong, and what stops it:
 Not covered: a claim made in words without a number is not verified, and the account data in
 the action log is as protected as the open review itself (in memory, behind the per-run key).
 
+## Signed periods read back (overview)
+
+`GET /api/history` and `GET /api/history/{client}/{period_end}` read the release store and
+write nothing. They need the per-run key like every route, and are served on loopback only.
+The client code is validated by the store's own type before any path is built, and the period
+must be one the store lists, so neither value can reach another folder. A period is shown only
+after its statements match the digest in its sign-off; a failure is logged by class, never
+with the file's text or path. The stored statements hold account codes per line and no account
+names, so an archived period shows codes only.
+
 ## Existing controls
 
 - Pydantic validation at boundaries; immutable models; unknown fields rejected.

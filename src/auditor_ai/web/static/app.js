@@ -537,7 +537,7 @@
   // ---------- statements and sign-off ----------
   function markNav(id) {
     // One section of the top bar is the current one.
-    for (const nav of ["nav-queue", "nav-issues", "nav-ask", "nav-release"]) $(nav).classList.toggle("active", nav === id);
+    for (const nav of ["nav-overview", "nav-queue", "nav-issues", "nav-ask", "nav-release"]) $(nav).classList.toggle("active", nav === id);
   }
 
   function openDocument(id) {
@@ -563,6 +563,7 @@
     $("panel").classList.toggle("hidden", name !== "queue");
     $("release-view").classList.toggle("hidden", name !== "release");
     $("ask-view").classList.toggle("hidden", name !== "ask");
+    $("overview-view").classList.toggle("hidden", name !== "overview");
   }
 
   async function showRelease() {
@@ -577,6 +578,52 @@
     markNav("nav-queue");
     $("guide").textContent = "Check each account's statement line: approve what is right, change what is not.";
     render();
+  }
+
+  // ---------- overview: this engagement, the firm's signed periods ----------
+  function historyHtml(clients) {
+    // The firm's signed periods, client by client, newest first; each opens read-only.
+    if (!clients.length) return '<div class="note">No period has been signed off on this computer yet.</div>';
+    const period = (c, p) => p.readable
+      ? `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note">Signed by ${esc(p.signed_by)} on ${esc(longDate(p.signed_on))}</span><button class="btn" type="button" data-client="${esc(c.client_id)}" data-period="${esc(p.period_end)}">Open</button></li>`
+      : `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note warn">Its saved files cannot be read. They were not changed.</span></li>`;
+    return clients.map((c) => `<section class="hist-client"><h3>${esc(c.entity || c.client_id)} <span class="note">${esc(c.client_id)}</span></h3><ul class="hist-periods">${c.periods.map((p) => period(c, p)).join("")}</ul></section>`).join("");
+  }
+
+  function overviewHtml(e, clients) {
+    const c = e.counts;
+    const fact = (label, value) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`;
+    const waiting = (c.needs_review || 0) + (c.proposed || 0);
+    return `<section class="ov-part"><h3>This engagement</h3><table class="ov-facts"><tbody>
+      ${fact("Client", `${e.entity} (${e.client_id})`)}${fact("Period", `${longDate(e.period_start)} to ${longDate(e.period_end)}`)}
+      ${fact("Trial balance", e.file_name)}${fact("Reviewer", e.reviewer)}
+      ${fact("Accounts to check", waiting)}${fact("Accounts with no suggestion yet", c.unproposed || 0)}
+      ${fact("Accounts approved", c.approved || 0)}${fact("Accounts accepted automatically", c.auto_passed || 0)}
+      ${fact("State", e.signed ? "Signed off" : "Not signed yet")}</tbody></table></section>
+      <section class="ov-part"><h3>Clients and signed periods</h3>${historyHtml(clients)}</section>`;
+  }
+
+  async function showOverview() {
+    openView("overview");
+    markNav("nav-overview");
+    renderSelbar();
+    $("guide").textContent = "Where this engagement stands, and every period your firm has signed off. A signed period opens read-only.";
+    const [engagement, clients] = await Promise.all([api("GET", "/api/engagement"), api("GET", "/api/history")]);
+    $("overview-body").innerHTML = overviewHtml(engagement, clients);
+  }
+
+  function archiveHtml(a) {
+    // A signed period read back from this computer, drawn by the same function as the open
+    // statements. Read-only: there is no button here that changes anything.
+    const head = `<div class="archive-head"><div><h2>${esc(a.entity)} · period ending ${esc(longDate(a.period_end))}</h2><div class="note">Signed by ${esc(a.signed_by)} on ${esc(longDate(a.signed_on))}. Read-only: a signed period is never changed.</div></div><button class="btn" id="archive-close" type="button">Close</button></div>`;
+    return head + (a.note ? `<div class="note warn">${esc(a.note)}</div>` : statementsHtml(a));
+  }
+
+  async function openArchive(client, period) {
+    const signed = await api("GET", `/api/history/${encodeURIComponent(client)}/${encodeURIComponent(period)}`);
+    $("archive-card").innerHTML = archiveHtml(signed);
+    $("archive").classList.remove("hidden");
+    $("archive").scrollTop = 0;
   }
 
   // ---------- questions about the figures ----------
@@ -806,6 +853,9 @@
     if (t.id === "nav-release") return showRelease();
     if (t.id === "nav-issues") return showIssues();
     if (t.id === "nav-ask") return showAsk();
+    if (t.id === "nav-overview") return showOverview();
+    if (t.id === "archive-close") return $("archive").classList.add("hidden");
+    if (t.dataset.client && t.dataset.period) return openArchive(t.dataset.client, t.dataset.period);
     if (t.id === "ask-record-button") return showRecord();
     if (t.dataset.ask) return askQuestion(t.dataset.ask);
     if (t.dataset.doc) return openDocument(t.dataset.doc);
@@ -1019,6 +1069,10 @@
       showFailed(status);
     } else {
       showStart();
+      // The start screen also lists what the firm has signed off, to open read-only.
+      const clients = S.clients.length ? await api("GET", "/api/history") : [];
+      $("start-history").innerHTML = clients.length ? `<h2>Signed periods</h2>${historyHtml(clients)}` : "";
+      $("start-history").classList.toggle("hidden", clients.length === 0);
     }
   }
 

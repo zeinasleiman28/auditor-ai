@@ -705,12 +705,13 @@ console.log(JSON.stringify({{
     assert 'data-doc="doc-statements">Statements<' in out["waiting"]  # no table yet: one entry
 
 
-def test_the_top_bar_has_the_four_sections_and_each_opens_its_part() -> None:
+def test_the_top_bar_has_the_five_sections_and_each_opens_its_part() -> None:
     html = read("index.html")
     nav = re.search(r'<nav class="nav"[^>]*>(.*?)</nav>', html, re.S)
     assert nav is not None
     labels = re.findall(r'<button[^>]*id="(nav-[a-z]+)"[^>]*>([^<]+)<', nav.group(1))
     assert [(i, label.strip()) for i, label in labels] == [
+        ("nav-overview", "Overview"),
         ("nav-queue", "Data"),
         ("nav-issues", "Issues"),
         ("nav-ask", "Queries"),
@@ -722,6 +723,7 @@ def test_the_top_bar_has_the_four_sections_and_each_opens_its_part() -> None:
         'if (t.id === "nav-issues") return showIssues();',
         'if (t.id === "nav-release") return showRelease();',
         'if (t.id === "nav-ask") return showAsk();',
+        'if (t.id === "nav-overview") return showOverview();',
         "if (t.dataset.doc) return openDocument(t.dataset.doc);",
     ):
         assert wired in js, wired  # no button without a job
@@ -844,3 +846,93 @@ def test_the_question_screen_is_wired_and_says_what_the_ai_cannot_do() -> None:
     view = js_function("openView")
     for part in ("queue-view", "panel", "release-view", "ask-view"):
         assert f'$("{part}")' in view, part
+
+
+def test_signed_periods_are_listed_and_one_is_drawn_like_the_open_statements(
+    tmp_path: Path,
+) -> None:
+    """The list of the firm's signed periods, the overview of the open engagement and a signed
+    period read back: all printed as sent, and the signed period by the same function that
+    draws the open statements."""
+    months = re.search(r"\n  const MONTHS = \[[^\]]*\];\n", read("app.js"))
+    assert months is not None
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{months.group(0)}
+{js_function("longDate")}
+{js_function("statementsHtml")}
+{js_function("historyHtml")}
+{js_function("overviewHtml")}
+{js_function("archiveHtml")}
+const clients = [{{ client_id: "cedar", entity: "Cedar <Trading> SAL", periods: [
+  {{ period_end: "2025-12-31", period_start: "2025-01-01", signed_by: "Zeina",
+     signed_on: "2026-03-15", readable: true }},
+  {{ period_end: "2024-12-31", period_start: "", signed_by: "", signed_on: "",
+     readable: false }}] }},
+  {{ client_id: "no-name", entity: "", periods: [] }}];
+const engagement = {{ entity: "Cedar SAL", client_id: "cedar", period_start: "2026-01-01",
+  period_end: "2026-12-31", file_name: "tb.csv", reviewer: "Zeina", signed: false,
+  counts: {{ needs_review: 3, proposed: 1, approved: 7 }} }};
+const signed = {{ entity: "Cedar SAL", period_end: "2025-12-31", signed_by: "Zeina",
+  signed_on: "2026-03-15", note: "", ready: true, signed: true, currency: "USD", blocked_by: [],
+  prior_period_end: null, comparison_note: "",
+  statements: [{{ title: "Statement of financial position",
+    rows: [{{ title: "Cash", amount: "93000.00", prior: null, total: false,
+      accounts: [{{ code: "512", name: "", amount: "" }}] }}], figures: [] }}] }};
+console.log(JSON.stringify({{
+  list: historyHtml(clients), none: historyHtml([]),
+  overview: overviewHtml(engagement, clients),
+  done: overviewHtml(Object.assign({{}}, engagement, {{ signed: true }}), []),
+  signed: archiveHtml(signed),
+  other: archiveHtml(Object.assign({{}}, signed, {{ note: "Another <layout>.", statements: [] }})),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    listed = out["list"]
+    assert "<h3>Cedar &lt;Trading> SAL " in listed
+    assert "Period ending 31 December 2025" in listed
+    assert "Signed by Zeina on 15 March 2026" in listed
+    assert 'data-client="cedar" data-period="2025-12-31">Open</button>' in listed
+    assert listed.count(">Open</button>") == 1  # a period that cannot be read has no button
+    assert "Its saved files cannot be read. They were not changed." in listed
+    assert "<h3>no-name " in listed  # a client with no readable name is listed by its code
+    assert "No period has been signed off on this computer yet." in out["none"]
+    overview = out["overview"]
+    assert "<th>Client</th><td>Cedar SAL (cedar)</td>" in overview
+    assert "<th>Period</th><td>1 January 2026 to 31 December 2026</td>" in overview
+    assert "<th>Accounts to check</th><td>4</td>" in overview
+    assert "<th>Accounts with no suggestion yet</th><td>0</td>" in overview
+    assert "<th>State</th><td>Not signed yet</td>" in overview
+    assert "<th>State</th><td>Signed off</td>" in out["done"]
+    signed = out["signed"]
+    assert "Cedar SAL · period ending 31 December 2025" in signed
+    assert "Read-only: a signed period is never changed." in signed
+    assert 'id="archive-close"' in signed
+    assert '<span class="chip st-approved">Signed</span>' in signed
+    assert '<span class="a">93000.00</span>' in signed
+    assert '<span class="code">512</span>' in signed
+    assert signed.count("<button") == 1  # Close, and nothing that changes anything
+    assert '<div class="note warn">Another &lt;layout>.</div>' in out["other"]
+    assert "fs-row" not in out["other"]
+    assert js_function("archiveHtml").count("statementsHtml(") == 1  # one renderer for both
+
+
+def test_the_overview_and_the_signed_periods_are_wired() -> None:
+    html = read("index.html")
+    for part in ("overview-view", "overview-body", "archive", "archive-card", "start-history"):
+        assert f'id="{part}"' in html, part
+    js = read("app.js")
+    for wired in (
+        'if (t.id === "archive-close") return $("archive").classList.add("hidden");',
+        "if (t.dataset.client && t.dataset.period) return openArchive(",
+        'api("GET", "/api/history")',
+    ):
+        assert wired in js, wired
+    assert "encodeURIComponent(client)" in js_function("openArchive")
+    assert '$("start-history")' in js_function("refreshStatus")  # listed on the start screen too
+    css = read("app.css")
+    layers = {
+        name: int(re.search(rf"^\.{name}\{{[^}}]*z-index:(\d+)", css, re.M).group(1))  # type: ignore[union-attr]
+        for name in ("start", "archive", "toast", "offline")
+    }
+    assert layers["start"] <= layers["archive"] < layers["toast"] <= layers["offline"]

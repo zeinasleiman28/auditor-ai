@@ -149,6 +149,8 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/upload/continue-without-last-period", None),
     ("GET", "/api/run-summary", None),
     ("POST", "/api/suggestions/retry", None),
+    ("GET", "/api/history", None),
+    ("GET", "/api/history/sample_sal/2025-12-31", None),
     ("POST", "/api/ask", {"question": "Compare with last year"}),
     ("GET", "/api/ask/record", None),
 ]
@@ -169,7 +171,13 @@ def test_the_route_list_covers_every_api_route(state: AppState) -> None:
         if getattr(route, "path", "").startswith("/api")
     }
     listed = {
-        (m, p.replace("/411", "/{code}").replace("/pl.revenue", "/{line_id}")) for m, p, _ in ROUTES
+        (
+            m,
+            p.replace("/411", "/{code}")
+            .replace("/pl.revenue", "/{line_id}")
+            .replace("/sample_sal/2025-12-31", "/{client_id}/{period_end}"),
+        )
+        for m, p, _ in ROUTES
     }
     assert served == listed
 
@@ -189,6 +197,8 @@ def test_every_api_route_needs_the_token(
     if method == "GET":
         downloads = ("/api/workbook", "/api/run-summary")
         served = 409 if path in downloads else 200  # nothing signed to download yet
+        if path.startswith("/api/history/"):
+            served = 404  # nor a signed period to open
         assert right.status_code == served
 
 
