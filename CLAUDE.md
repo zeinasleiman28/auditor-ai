@@ -289,7 +289,11 @@ Apply these rules to every change under src/auditor_ai/web/ and static/.
    - Colour is used for meaning only (unsure, rule broken, done), never decoration.
 
 6. The trial balance is uploaded in the browser, never passed in a terminal.
-   - Start screen: drop or choose the file, enter entity, period and currency, click Start.
+   - The program opens on Home (the firm's clients and signed periods). "New engagement" asks
+     once for the client, the period, the currency and the preparer. The trial balance is then
+     imported inside the open engagement, in Data: drop or choose the file, confirm the
+     worksheet and columns, click "Check the file". The file's form never asks for the client,
+     the period or the preparer again.
    - The upload endpoint reuses the existing ingest checks unchanged (10 MB cap, csv/xlsx
      only, zip-bomb check, formulas never evaluated) and keeps the loopback-only bind, the
      per-run token and the CSP. Why: an endpoint that accepts a file is new attack surface.
