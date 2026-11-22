@@ -39,7 +39,12 @@ def test_a_starter_question_shows_the_figures_and_says_the_ai_is_off(
     # A typed question, sent with Enter.
     page.fill("#ask-input", "Which balances look unusual?")
     page.press("#ask-input", "Enter")
-    page.wait_for_selector(".ask-card >> nth=1")
+    # While the question is being answered the newest card is the "Looking up the figures"
+    # one: wait for the answer itself (a card with who answered), not for a second card.
+    page.wait_for_function(
+        "() => { const cards = document.querySelectorAll('.ask-card');"
+        " return cards.length === 2 && cards[0].querySelector('.ask-meta') !== null; }"
+    )
     newest = page.inner_text(".ask-card >> nth=0")
     assert "Which balances look unusual?" in newest
     assert "Balances a deterministic test picked out" in newest

@@ -12,6 +12,7 @@ Every server writes under a temporary private folder (``AUDITOR_AI_PRIVATE_DATA_
 under the repository's ``data/private/``; the folder is removed at teardown.
 """
 
+import gc
 import io
 import os
 import secrets
@@ -21,6 +22,7 @@ import tempfile
 import threading
 import time
 import urllib.request
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -86,6 +88,13 @@ class ServerThread:
             self.server.should_exit = True
         if self.thread is not None:
             self.thread.join(timeout=15)
+        # The browser's connections are still open when the server is told to stop, and on
+        # Windows their transports are then closed by the garbage collector with a
+        # ResourceWarning. Collect them here: left for later, the warning lands in whichever
+        # test happens to run next and fails it (22 Nov 2026, failure-matrix row 110).
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc.collect()
 
 
 def free_port() -> int:
