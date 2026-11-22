@@ -107,26 +107,29 @@ review, recovery, checks and sign-off workflow with manual account mapping.
 1. In the project folder, open `scripts`, right-click **Start Auditor AI.cmd**, choose
    **Send to → Desktop (create shortcut)**. Rename the shortcut if you like.
 2. Double-click the shortcut. A black window opens and says `Keep this window open while you
-   work`; the browser opens on **Review a trial balance**. If `uv` (step 1) or `.env`
+   work`; the browser opens on **Home**, where **New engagement** starts a client's period. If `uv` (step 1) or `.env`
    (step 5) is missing, the window says which one and which step fixes it, and waits for a
    key before it closes. If the page says **Before you start**, it names what is missing
    (Ollama not running: step 2; the model not downloaded: step 3; the private folder not
    writable: step 8); fix it and press **Check again**. If the window says the program is
    already open on this computer, use the browser tab that is already open.
-3. Drop the export on the page (or click *choose a file*), fill in the client's name and
-   code, the period, the currency and your name, and press **Start**. A client reviewed
-   before can be picked from the list instead of typed. The page says
+3. Press **New engagement**: the client's name and code (or a client signed off before,
+   picked from the list, whose code cannot be changed), the period, the currency and your
+   name under **Prepared by**. Press **Create engagement**. The engagement opens in **Data**:
+   drop the export there (or click *choose a file*), press **Check the file**, check the
+   worksheet and the columns, press **Import trial balance**. The page says
    `Classifying accounts, N of M` while the model works (minutes, see step 5), then the
    review opens.
-4. Every decision is saved as you make it (`data\private\review-in-progress.json`). If the
-   window or the computer closes, double-click the shortcut again: the page shows the
-   unfinished review with **Continue** (your decisions are back) and **Discard it and start
-   a new one** (asks first).
-5. **Statements and sign-off** shows the draft statements and the checks; read them, then
+4. Every decision is saved as you make it (`data\private\review-in-progress.json`; the
+   engagement itself is `data\private\open-engagement.json`). If the window or the computer
+   closes, double-click the shortcut again: Home shows the **Open engagement** with
+   **Continue** (your decisions are back) and **Discard** (asks first).
+5. **Financial statements** shows the draft statements and the checks; read them, then
    sign. After the sign-off press **Download Excel** to save the signed statements where you
    keep the client's files. **Download run summary** saves a small text file of counts and
    times (no account, amount or client name): that is the file to send to Zeina.
-   **New trial balance** starts the next file; close the tab and the black window when done.
+   **Go to Home** lists the signed period and starts the next engagement; close the tab and
+   the black window when done.
 
 If the page says the AI could not suggest a line for some accounts, press **Try again**
 (after starting Ollama, step 2) or choose their lines yourself under **No suggestion yet**.
@@ -163,7 +166,7 @@ signed statements and the sign-off records go under `data\private\` exactly as i
    "Check the file before importing" screen lists the worksheets and the columns to confirm.
 
 10. **Review in the browser**, under your own name. The desktop shortcut (section above) does
-    this with no command: it opens the start screen and you upload the file there. The
+    this with no command: it opens Home, and the file is imported inside an engagement. The
     command below is the same review started from PowerShell with the file as an argument:
     ```powershell
     uv run auditor-ai serve data\private\<client-id>.xlsx --client <client-id> --reviewer "<Your full name>" --entity "<Client name>" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --agent --export data\private\<client-id>-signed.xlsx

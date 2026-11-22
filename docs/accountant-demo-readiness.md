@@ -24,10 +24,17 @@ Do not add `--agent` for the manual demonstration. For an isolated synthetic reh
 set `$env:AUDITOR_AI_PRIVATE_DATA_DIR="$PWD\out\accountant-demo-state"` before that command.
 Use the same folder on restart to recover the review. Do not run two copies concurrently.
 
-Upload `data\synthetic\tb_small_usd.csv` (19 fabricated accounts). Enter Sample Trading SAL,
-client `accountant-demo`, dates 2025-01-01 to 2025-12-31, currency USD, and your reviewer name.
-Choose No suggestion yet. For each account choose Change line, select a line, write the
-accounting reason, and save. Saving a correction records an approved accountant decision.
+The program opens on **Home** (ADR 0013). The steps, in order:
+
+1. **New engagement**: choose **New client**, enter Sample Trading SAL, the code
+   `accountant-demo`, the period 2025-01-01 to 2025-12-31, the currency USD and your name
+   under **Prepared by**. Press **Create engagement**. These details are entered once.
+2. The engagement opens in **Data**. Choose `data\synthetic\tb_small_usd.csv` (19 fabricated
+   accounts) and press **Check the file**; on the next screen check the worksheet and the
+   columns, then press **Import trial balance**.
+3. Choose **No suggestion yet**. For each account choose **Change line**, select a line,
+   write the accounting reason, and save. Saving a correction records an approved accountant
+   decision.
 
 | Codes | Statement line to choose |
 |---|---|
@@ -52,9 +59,14 @@ The exact reference identifiers are in `data/synthetic/tb_small_usd.truth.yaml`.
 uses the framework's labels. To demonstrate a correction, change 622 from administrative
 expense to Other expenses with a reason; this changes presentation, not profit.
 
-Close the program midway. Relaunch with the same private-data folder and choose Continue.
-Finish mappings, open Statements and sign-off, expand lines to inspect contributing accounts,
-read every required check, enter the same reviewer name, confirm, and sign off. Download Excel.
+Close the program midway. Relaunch with the same private-data folder: Home shows the **Open
+engagement**; choose **Continue**. Finish the mappings, open **Financial statements**, expand
+lines to inspect contributing accounts, read every required check, enter the same name as
+under Prepared by, confirm, and sign off. Download Excel. **Go to Home** then lists the client
+with its signed period, and **Start next period** opens the next engagement for it.
+
+A wrong file can be replaced before the sign-off: **Replace the trial balance** in Data asks
+once and says that every decision made on the current file is lost.
 
 Independent sample reconciliation: debits = credits = 228,500. Assets are
 60,000 - 12,000 + 15,000 + 18,000 + 14,000 + 40,000 = 135,000. Liabilities are
@@ -90,8 +102,9 @@ Excel contains numeric amounts, mapping decisions, ingest notes, and sign-off me
 ## Documentation discrepancies and remaining limits
 
 README's command-line example still requires a file and says one process serves one TB;
-the implemented start screen supports browser upload, unfinished-review recovery, and a new
-TB after sign-off. Its status claim of completed roadmap steps does not establish production
+since 22 November the program opens on Home, an engagement is created once, and the trial
+balance is imported inside it (ADR 0013), with recovery of an open engagement and the next
+engagement after sign-off. Its status claim of completed roadmap steps does not establish production
 readiness. The newer increment logs and deployment guide describe more of the actual UI.
 The increment-8 log is a plan: prefix mapping, firm memory and similarity lookup are not
 integrated in the current `_propose` pipeline, which uses saved mappings, supplied mappings,
@@ -100,9 +113,9 @@ then optional AI. Do not present those planned features as working.
 Remaining priorities: firm review of the DRAFT framework and real-file layout acceptance;
 restore local-model connectivity for AI-assisted demonstrations; validate the firm's actual
 single-currency exports privately at the firm. Mixed currencies, FX conversion and inflation
-restatement are outside this workflow. PDF export is not implemented. Only one review can
-be open per server. Signed releases are saved, but a general historical-release browser is
-not part of the demonstrated UI; download the signed workbook before starting a new TB.
+restatement are outside this workflow. PDF export is not implemented. Only one engagement
+can be open at a time. Signed periods are listed on Home and open read-only; they show
+account codes per line, not account names, so download the signed workbook as well.
 
 ## Why the project took time
 

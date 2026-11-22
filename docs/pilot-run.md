@@ -7,28 +7,35 @@ what never may.
 ## Before the first file
 
 1. Double-click the desktop shortcut. A black window opens ("Keep this window open while you
-   work") and the browser shows **Review a trial balance**.
+   work") and the browser shows **Home**.
 2. If the page shows **Before you start** instead, it names what is missing and the step of
    the setup guide that fixes it. Fix it, press **Check again**.
-3. If it shows **You have an unfinished review**, someone closed the window in the middle of
-   one: continue it, or discard it, before anything else.
+3. If Home shows an **Open engagement**, someone closed the window in the middle of one:
+   continue it, or discard it, before anything else.
 
 ## Each trial balance
 
-1. Choose the client from **A client signed off before**, or type a new name and code. Drop
-   the export, fill in the period and the currency, type your name, press **Start**.
-2. Wait for "Classifying accounts, N of M". A file takes about 12 seconds per account on a
+1. On Home press **New engagement** (or **Start next period** on a client signed off
+   before: its name, its code and the next period are filled in). For a new client type the
+   name and a short code; enter the period, the currency and your name under **Prepared by**.
+   Press **Create engagement**. This is entered once per client and period.
+2. The engagement opens in **Data**. Choose the export, press **Check the file**, check the
+   worksheet and the columns on the next screen, press **Import trial balance**. Wait for
+   "Classifying accounts, N of M". A file takes about 12 seconds per account on a
    machine without a graphics card. The window may be closed meanwhile only after the review
    has opened: from then on every decision is saved.
 3. Review: the accounts to check one by one first, then each statement line with **Approve
    group**. If the page says the AI could not suggest a line for some accounts, press **Try
    again** once; if it still cannot, choose their lines by hand.
-4. Open **Statements and sign-off**. Read the draft statements. Compare at least one total
+4. Open **Financial statements**. Read the draft statements. Compare at least one total
    with the firm's own working paper. When every check is OK, sign off.
 5. Press **Download Excel** and save the file where the firm keeps the client's files.
 6. Press **Download run summary** and keep the text file for the table below.
-7. Press **New trial balance** for the next client. Close the black window only at the end of
-   the day.
+7. Press **Go to Home** for the next client. Close the black window only at the end of the
+   day.
+
+A wrong file can be changed before the sign-off: **Replace the trial balance** in Data. It
+asks first, because every decision made on the current file is lost.
 
 ## What may leave the firm
 

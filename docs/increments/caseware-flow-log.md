@@ -9,9 +9,9 @@ The run was unattended: every choice that was Zeina's is listed under "Decisions
 |---|---|---|
 | 0 | Make today's work safe | DONE |
 | 1 | The firm's home is the first screen | DONE (`27a47c4`) |
-| 2 | An engagement is created once, then opened | DONE |
-| 3 | The trial balance is imported inside the engagement | in progress |
-| 4 | The engagement file the firm owns | planned |
+| 2 | An engagement is created once, then opened | DONE (`07a91dd`, `b0030ab`) |
+| 3 | The trial balance is imported inside the engagement | DONE (`83d6921` and the docs commit after it) |
+| 4 | The engagement file the firm owns | in progress |
 | 5 | Proof and honest roadmap | planned |
 
 ## Step 0
@@ -49,6 +49,22 @@ The run was unattended: every choice that was Zeina's is listed under "Decisions
 - ADR 0013, threat model "The open engagement", failure-matrix rows 99 to 102.
 - `uv run poe check`: `1940 passed, 28 deselected`. Browser suite: `28 passed`.
 
+## Step 3
+
+- `POST /api/upload` reads an `ImportForm` (the file's name and how to read it) and takes the
+  client, the period, the currency and the preparer from the open engagement. Sent with the
+  file, those are unknown fields and the request is refused; with no engagement open the
+  import and the preview are refused in plain words.
+- `POST /api/trial-balance/replace` ("Replace the trial balance" in Data, before the sign-off).
+- Overview, Issues, Queries and Financial statements say to import the trial balance first.
+- `docs/demo.md`, `docs/accountant-demo-readiness.md`, `docs/pilot-run.md` and the browser
+  steps of `docs/firm-deployment.md` follow the new steps; `test_docs_commands.py` is green.
+- `tests/browser/test_engagement_flow.py` walks the whole path, to "Same as last period".
+- `uv run poe check`: `1958 passed, 29 deselected`. Browser suite: `29 passed`.
+- A full unit run once took more than ten minutes of wall time while pytest itself reported
+  about 150 s. Two more runs with a hang detector found no stalled test; the time went to two
+  `uv run` commands waiting on each other. No test was changed for it.
+
 ## Decisions taken
 
 1. **One primary button on Home.** "New engagement" is the primary button. When an engagement
@@ -72,8 +88,17 @@ The run was unattended: every choice that was Zeina's is listed under "Decisions
    before this run. See "Better ways".
 8. **A file of the open engagement that cannot be read is moved aside**, like a saved review
    that cannot be read (ADR 0010, decision 4), and Home says so.
-9. **"Start next period" and the list of periods are not offered while an engagement is
-   open... only "Start next period" is hidden**; reading signed periods stays possible.
+9. **"Start next period" is not offered while an engagement is open** (it could not be
+   created); reading the signed periods stays possible.
+10. **The preview of a file ("Check the file") also needs an open engagement**, like the
+    import: with none open there is nowhere to import the file.
+11. **An upload that carries the engagement's details is refused** rather than ignored, so a
+    page or a script that still sends them fails loudly.
+12. **"Replace the trial balance" loads the page again** on the import panel; the audit trail
+    of the replaced file goes with its decisions, which is what the question says.
+13. **The demo script uses the two synthetic years** (`tb_prior_year_2024.csv`, then
+    `tb_current_year_2025.csv`) so "Start next period" has something to show; the command-line
+    part moved to port 8766 so it does not take the launcher's port.
 
 ## Browser runs
 

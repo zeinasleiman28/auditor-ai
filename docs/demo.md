@@ -2,74 +2,86 @@
 
 Every command below exists (checked with `--help` and by
 `tests/unit/test_docs_commands.py`); every number names the repository file it comes from.
-Commands are PowerShell, run in the project folder.
+Commands are PowerShell, run in the project folder. The demonstration itself needs no
+terminal: parts (a) to (c) are clicks in the browser, as the firm works
+(`docs/adr/0013-an-engagement-is-opened-first.md`). The same path runs as a browser test,
+`tests/browser/test_engagement_flow.py`.
 
 **Before the talk (10 minutes earlier).** Ollama running, `.env` with
 `AUDITOR_AI_LLM_BACKEND=local` and `AUDITOR_AI_LOCAL_LLM_MODEL=qwen2.5:7b-instruct`
-(`docs/firm-deployment.md`, step 5). Start terminal 1 now, because the 7B model needs about
-two minutes per batch of 10 accounts on a CPU (`docs/eval-results.md`, reading note 6). The
-first line creates the output folder: `--export` and `--metrics-out` do not create one, and
-without it the workbook is only a warning and part (d) has no metrics file
-(`docs/failure-matrix.md` row 47). The next two lines are the run settings of the eval rows
-(`docs/firm-deployment.md`, step 5): with the defaults (40 accounts per request, 300 s) the
-19 accounts go out as one request, it times out, and the queue opens with nothing proposed
-(row 48):
+(`docs/firm-deployment.md`, step 5). Double-click `scripts\Start Auditor AI Demo.cmd`: it is
+the firm's launcher with one difference, everything it saves goes to `out\demo`, apart from
+client files. Delete `out\demo` first for a firm with nothing signed. The 7B model needs about
+two minutes per batch of 10 accounts on a CPU (`docs/eval-results.md`, reading note 6), so do
+step 3 of part (a) before the talk starts and leave the review open.
 
-```powershell
-New-Item -ItemType Directory -Force out | Out-Null
-$env:AUDITOR_AI_LLM_BATCH_SIZE = "10"
-$env:AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS = "900"
-uv run auditor-ai serve data\synthetic\tb_small_usd.csv --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client demo --reviewer "Zeina" --agent --export out\signed.xlsx --metrics-out out\metrics.json
-```
+## (a) Home, a new engagement, the import, 2.5 min
 
-It prints `Review queue: http://127.0.0.1:8765/#token=...` and opens the page, about four
-minutes after the command (213 s and 234 s in the rehearsal of 12 Nov, two requests each;
-`docs/increments/finish-log.md`). Keep the token line; part (c) needs it. Open terminal 2 for
-the attacks.
+1. The browser opens on **Home**: the firm's clients with their latest signed period and who
+   signed it. With nothing signed it shows one sentence and one button. Say: this is how
+   Caseware opens, on the firm's files, not on an upload form.
+2. **New engagement**: choose **New client**, type the client's name (Sample Trading SAL) and
+   a short code (`sample`), the period (2024-01-01 to 2024-12-31), the currency (USD) and
+   your name under **Prepared by**. Press **Create engagement**. Say: this is typed once; the
+   code is what finds this client's choices next year, so it is checked here
+   (`docs/failure-matrix.md` rows 99 and 100).
+3. The engagement opens in **Data**, with the client and the period in the top bar. Choose
+   `data\synthetic\tb_prior_year_2024.csv` and press **Check the file**. The next screen,
+   **Check the file before importing**, shows the worksheet, the row of the column titles and
+   the first rows as they are in the file
+   (`docs/adr/0012-the-worksheet-and-the-columns-are-confirmed-before-import.md`). Press
+   **Import trial balance**. The page says `Classifying accounts, N of M` while the model
+   works.
+4. While it works, or before importing: open **Overview**, **Issues**, **Queries** or
+   **Financial statements**. Each says in one sentence to import the trial balance first.
 
-**One sign-off per client.** The line before the queue must read `No saved mappings for
-client 'demo'.` A sign-off as `demo` saves mappings, so the next `serve --client demo`
-prints `Saved mappings from 2025-12-31 ...: 19 reused`, the model does not run and part (d)
-has no metrics file. Do not sign off as `demo` before the talk; to rehearse the sign-off use
-another `--client` id.
+Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or xlsx,
+zip bomb, formulas never evaluated), under a generated name in a temporary folder that is
+deleted at once (`docs/adr/0009-upload-in-the-browser-and-group-approval.md`); the client and
+the period come from the open engagement, never from the request
+(`tests/unit/test_web_upload.py::test_the_import_never_takes_the_engagements_details_from_the_request`).
 
-## (a) The synthetic TB in the review queue, 2 min
+## (b) The review, a check failing on purpose, the sign-off, 2.5 min
 
-Say: 19 fabricated accounts (`data/synthetic/tb_small_usd.csv`, truth in its `.truth.yaml`),
-every proposal from the local model, every one flagged "first sight" so a human sees it
-(`docs/failure-matrix.md` row 4; `evals/README.md`, "Review rate").
+1. **R** on one account (reject), then **Financial statements**: the check **Every account
+   is decided** shows **Not yet** with *411 was rejected and has no line* and one line per
+   account still to check (in the API, `mappings_final` FAILS with
+   `<code>: status rejected`); the sign-off button is off. Say: six checks recompute the
+   statements along a second path, all `Decimal` (`src/auditor_ai/statements/gates.py`); the
+   AI has no field to put a number in (`docs/adr/0001-llm-never-computes-numbers.md`).
+2. Back in **Data**, tab **Rejected**: **A** on that account. Tab **To check**: the accounts
+   are grouped by statement line, the ones to decide one by one on top, one **Approve
+   group** button per line. Click an account: the panel shows the amount, the certainty as a
+   word (Sure, Fairly sure, Unsure: never the score) and the AI's explanation. Say: the
+   model never saw that amount, only `{code, name, balance_side, currency}`
+   (`src/auditor_ai/mapping/agent.py`,
+   `tests/unit/test_agent.py::test_names_travel_only_inside_the_user_json_payload`).
+3. **E** (Change line) on a sales account: the picker greys a forbidden line with the reason
+   (*Not allowed for a class 7 (revenue) account*). Pick a line, type a note, save. Say: a
+   correction without a note is refused (`docs/failure-matrix.md` row 34).
+4. Approve the remaining groups. **Financial statements** again: every check **OK**, the
+   draft statements are on screen. Type your name, tick the box, **Sign off and save**.
+   **Download Excel** saves the signed workbook.
+5. If a wrong file was imported: **Replace the trial balance** in Data asks once, says that
+   every decision made on the current file is lost, and goes back to the import panel with
+   the engagement kept. It is not offered after the sign-off.
 
-1. The landing tab is **To check**; the tab counts add up to 19.
-2. ↓ moves the focus; the panel shows the amount with its currency code, the certainty as
-   a word (Sure, Fairly sure, Unsure: never the score) and the AI's explanation. Say: the model never saw that amount, only `{code, name, balance_side,
-   currency}` (`src/auditor_ai/mapping/agent.py`, `tests/unit/test_agent.py::test_names_travel_only_inside_the_user_json_payload`).
-3. **A** on a correct suggestion: it moves to **Approved**, the count changes by one.
-4. **E** (Change line) on account 701 (sales): the picker greys a forbidden line with the
-   reason (*Not allowed for a class 7 (revenue) account*; the raw rule `class 7 account cannot
-   map to ...` stays in the API). Pick **Revenue**, type a note, save: the account is
-   **Approved**, the panel says *Decided by Zeina* and shows the note, History shows *Changed
-   from Cash and cash equivalents to Revenue* (when the model already proposed `pl.revenue`,
-   as in the rehearsal of 12 Nov, both are that line: point at the note and at *Decided by*). Say: a correction without a note is
-   refused (`docs/failure-matrix.md` row 34); choosing the greyed line anyway is allowed but
-   recorded as `override:` on the saved mapping (row 45).
+Close the black window in the middle if you want to show it: after the next double-click,
+Home shows the **Open engagement** with **Continue** and **Discard**, and every decision is
+back (`docs/adr/0010-one-trial-balance-at-a-time-several-per-run.md`).
 
-## (b) Release gates, one failing on purpose, 2 min
+## (c) Home again, the next period, 1.5 min
 
-1. **R** on one account (reject). Nav → **Statements and sign-off**: the check **Every
-   account is decided** shows **Not yet** with *411 was rejected and has no line* and one line
-   per account still to check (in the API, `mappings_final` FAILS with
-   `<code>: status rejected`); the sign-off button is disabled. (`mapping_coverage` fails too, with `unmapped account`, only when the
-   model abstained on an account or a batch failed: no proposal at all.)
-2. Say: six gates recompute the statements along a second path, all `Decimal`
-   (`src/auditor_ai/statements/gates.py`; `docs/failure-matrix.md` row 1 for `tb_balanced`,
-   row 23 for the store refusing a second release). The LLM has no field to put a number in
-   (`docs/adr/0001-llm-never-computes-numbers.md`).
-3. Go back. Tab **Rejected**: **A** on the rejected account. Tab **To check**: click the
-   first row, Shift+click the last, **A** approves the selection (say: in a real review each
-   one is read first). Return: every check **OK**. Do not sign off yet; part (c) needs the
-   server unlocked.
+1. **Go to Home** (or **Home** in the top bar). The client is listed with its signed period
+   and your name. **Open** shows its signed periods; each opens read-only.
+2. **Start next period** on that client: the dialog opens with the client chosen, its code
+   locked, and the period from 2025-01-01 to 2025-12-31. **Create engagement**.
+3. Import `data\synthetic\tb_current_year_2025.csv`. Say: the accounts signed last year are
+   not sent to the AI again; they come back with last year's line, and the panel says **Same
+   as last period**. Only new accounts are suggested by the AI
+   (`docs/adr/0005-saved-mappings-are-files.md`).
 
-## (c) The attacks, live, 3 min (terminal 2)
+## (d) The attacks, live, 3 min (terminal 2)
 
 Non-local model URL, refused before any request (exit 3):
 
@@ -114,10 +126,12 @@ proposal lands in NEEDS_REVIEW with the first-sight flag whatever the model wrot
 If there is time, add `--client adversarial --agent` to the same command as `run` and show
 the proposals flagged.
 
-Foreign-origin request to the running server (403), with the token from terminal 1:
+Foreign-origin request to the running server (403), with the token from terminal 1 (the
+`serve` line below part (e) prints it; it listens on port 8766 so that it does not take the
+launcher's port):
 
 ```powershell
-curl.exe -i -X POST http://127.0.0.1:8765/api/accounts/512/decision -H "Origin: https://evil.example" -H "X-Review-Token: <token>"
+curl.exe -i -X POST http://127.0.0.1:8766/api/accounts/512/decision -H "Origin: https://evil.example" -H "X-Review-Token: <token>"
 ```
 
 Expect `HTTP/1.1 403 Forbidden` and `{"detail":"forbidden origin"}`; without the header
@@ -129,17 +143,35 @@ purpose: the guard answers before a body matters, and PowerShell garbles a quote
 body. Bonus, a second `serve` on the same port: repeat the terminal-1 `serve` line in
 terminal 2 without `--agent` (with it the model runs for minutes before the port is checked)
 and expect
-`error: port 8765 is in use on 127.0.0.1; is another serve running? Pass --port with a free
+`error: port 8766 is in use on 127.0.0.1; is another serve running? Pass --port with a free
 port`, exit 3, and no URL (row 44).
 
-## (d) The summary line and the metrics JSON, 1.5 min
+## (e) The summary line and the metrics JSON, 1.5 min
 
-Back in the browser: sign off (wrong name refused; right name plus the checkbox saves the
-three files under `data\private\` and locks the page). The server keeps running after a
-sign-off, and the summary line and `out\metrics.json` are written when it stops: press
-**Ctrl+C** in terminal 1. It ends with one summary line on stderr (the counts vary by run; the
-rehearsal of 12 Nov gave 19 proposed, 0 abstained), followed by a `run_summary` JSON record
-when `.env` has `AUDITOR_AI_LOG_LEVEL=INFO`:
+The same engine from the command line, for what a browser cannot show. Start it in terminal 1
+before the talk, on its own port. The first line creates the output folder: `--export` and
+`--metrics-out` do not create one, and without it the workbook is only a warning and there is
+no metrics file (`docs/failure-matrix.md` row 47). The next two lines are the run settings of
+the eval rows: with the defaults (40 accounts per request, 300 s) the 19 accounts go out as
+one request, it times out, and the queue opens with nothing proposed (row 48):
+
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+$env:AUDITOR_AI_LLM_BATCH_SIZE = "10"
+$env:AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS = "900"
+uv run auditor-ai serve data\synthetic\tb_small_usd.csv --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client demo --reviewer "Zeina" --agent --port 8766 --no-browser --export out\signed.xlsx --metrics-out out\metrics.json
+```
+
+It prints `Review queue: http://127.0.0.1:8766/#token=...` about four minutes after the
+command (213 s and 234 s in the rehearsal of 12 Nov, two requests each;
+`docs/increments/finish-log.md`). Keep the token line; part (d) needs it. A review started
+this way has no Home: the file came with the command. The line before the queue must read
+`No saved mappings for client 'demo'.`; a sign-off as `demo` saves mappings, so the next
+`serve --client demo` reuses them, the model does not run and there is no metrics file.
+
+Press **Ctrl+C** in terminal 1. It ends with one summary line on stderr (the counts vary by
+run; the rehearsal of 12 Nov gave 19 proposed, 0 abstained), followed by a `run_summary` JSON
+record when `.env` has `AUDITOR_AI_LOG_LEVEL=INFO`:
 
 ```
 agent: 19 accounts, 19 proposed, 0 abstained, 0 unproposed, p50 ...s, p95 ...s, tokens .../..., tool failures 0, cost 0.0000, trace <32 hex>
@@ -154,7 +186,7 @@ Expect `trace_id`, then `batches` with `latency_s`, `tokens_in`, `tokens_out`, `
 outside `ALLOWED_KEYS` (`src/auditor_ai/observability/log.py`; `docs/observability.md`;
 `docs/adr/0008-observability-without-a-platform.md`; `docs/failure-matrix.md` row 39).
 
-## (e) The eval table and the review load, 2 min
+## (f) The eval table and the review load, 1.5 min
 
 Show `docs/eval-results.md`. Read the local row: qwen2.5:7b-instruct, accuracy 89.9%
 (98/109), rare lines 100% (3/3), 0 undetected errors, abstention 1.8% (2/109), review load
@@ -173,7 +205,7 @@ written; the 11 Nov rerun gives dev 91.8% (78/85) and held-out 83.3% (20/24), an
 is a small bucket (reading note 9); there is no rules-only baseline yet (`docs/roadmap.md`,
 follow-ups). The eval runs in CI without a model (`.github/workflows/ci.yml`, job `evals`).
 
-## (f) What I would do differently, 1.5 min
+## (g) What I would do differently, 1 min
 
 From the four audits (`AUDIT.md`, `AUDIT-haiku.md`, `docs/increments/inc5-audit.md`,
 `AUDIT-week.md` section 4):
@@ -188,20 +220,7 @@ From the four audits (`AUDIT.md`, `AUDIT-haiku.md`, `docs/increments/inc5-audit.
   check, not a result.
 - The taxonomy is still `DRAFT` (`taxonomies/ifrs_full.yaml`): an accountant's review of the
   line items is the next thing the firm needs, not another feature.
-
-## (g) Optional: the same review with no terminal, 1 min
-
-Double-click `scripts\Start Auditor AI.cmd` (or its desktop shortcut; `docs/firm-deployment.md`,
-"Start without a terminal"). The browser opens on **Review a trial balance**: drop
-`data\synthetic\tb_small_usd.csv` on the page, type the client's name and a client code,
-the period, the currency, your name, press **Start**. The page says `Classifying accounts, N of 19` while the
-model works, then the review opens grouped by statement line: the accounts to decide one by
-one on top, one **Approve group** button per line. Decide a few accounts, close the black
-window, double-click again: the page offers **Continue** and the decisions are back (every
-decision is saved as it is made). **Statements and sign-off** shows the draft statements
-before the signature; after it, **Download Excel** saves the signed workbook from the
-browser, **Download run summary** saves counts, times and versions (no client data), and **New trial balance**
-starts the next file without a restart. Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or
-xlsx, zip bomb, formulas never evaluated), under a generated name in a temporary folder that
-is deleted at once; the only words on screen are accounting words, and a test fails if a
-developer word comes back (`tests/unit/test_web_ui_words.py`; `docs/adr/0009-upload-in-the-browser-and-group-approval.md`).
+- The first screen was an upload form for three weeks; the accountants asked for the firm's
+  files first. The flow of parts (a) to (c) came from watching how they open Caseware
+  (`docs/adr/0013-an-engagement-is-opened-first.md`); what Caseware Cloud has and this does
+  not is listed in `docs/roadmap.md`.
