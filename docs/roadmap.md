@@ -447,9 +447,45 @@ Numbered build increments on top of the nine steps, each with its own log under
 | 8 | **Deterministic-first mapping**: chart-prefix rules from a data table, firm-wide memory of approved lines, prompt examples chosen by similarity, agreement between sources recorded (automatic acceptance on agreement stays off), a committed per-account error file for synthetic evals. `docs/increments/increment-8-log.md` | Next |
 | 9 | Budget guard (a per-run token and cost ceiling; AUDIT must-fix 5) and the paid cloud comparison row | Planned |
 | 10 | Several clients at once: more than one review open per server, with isolation between them (ADR 0010 keeps one review at a time, several per run) | Planned |
+| Engagement flow | **The program opens the way Caseware does**: Home lists the firm's clients and signed periods; an engagement is created once (client, period, currency, prepared by) and the trial balance is imported inside it; "Start next period"; "Replace the trial balance"; one signed period saved as one engagement file and opened on another computer after six checks. The accounting engine is unchanged. [ADR 0013](adr/0013-an-engagement-is-opened-first.md), [ADR 0014](adr/0014-the-engagement-file.md), failure-matrix rows 99 to 109, threat model "The open engagement" and "The engagement file", `docs/increments/caseware-flow-log.md` | Done (22 Nov 2026) |
 
 Still open from the former increment 5b ("save work as you go", delivered in increment 7):
 raw-cell provenance (`TrialBalanceRow.source`).
+
+## What Caseware Cloud has that this does not yet
+
+The engagement flow gives the firm the shape it knows from Caseware: Home, a client, an
+engagement, the trial balance inside it, a file per client and year. It does not give what
+follows. None of these has a button in the program today.
+
+- **Sign-in with preparer and reviewer roles.** "Prepared by" is a typed name; nobody signs
+  in, and one person can prepare and sign.
+- **Several engagements open at once.** One engagement is open at a time (ADR 0010); the
+  next one waits for it to be signed, left on Home or discarded.
+- **Adjusting journal entries.** The trial balance is read as it was exported; an
+  adjustment means a new export and "Replace the trial balance".
+- **Working-paper documents.** There are no lead sheets, memos or attached evidence; the
+  engagement holds the trial balance, the mappings, the statements and the sign-off.
+- **A review agent over the whole engagement.** The AI suggests a statement line per
+  account and words answers about figures that were looked up; nothing reads the engagement
+  as a whole and raises points.
+- **Risk and disclosure agents.** No risk assessment, no disclosure checklist, no notes to
+  the statements.
+
+## Follow-ups from the engagement flow (22 Nov 2026)
+
+1. **The engagement file carries no signature.** Its digests detect damage and a careless
+   edit, not a period rebuilt by hand (ADR 0014, "What the checks do not prove"). A signature
+   made with a key the firm keeps, and encryption of the file, would close that.
+2. **A period kept in the earlier flat layout cannot be saved as one file.** A one-off,
+   explicit conversion to the folder layout is not built.
+3. **"Before you start" still comes before Home.** When the AI program is not answering, the
+   signed periods cannot be read or saved as files until it is. Home could be shown first,
+   with the message beside "New engagement".
+4. **"Prepared by" is typed, and the sign-off repeats it.** It becomes a choice of the
+   signed-in person once there is a sign-in.
+5. **Home has no search.** A firm with many clients scrolls; a filter by name or code is one
+   input and no new route.
 
 ## Follow-ups from the final audit (11 Nov 2026)
 

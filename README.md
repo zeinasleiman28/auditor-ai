@@ -95,6 +95,15 @@ mappings, the statements and the sign-off record exactly as the terminal
 session. Stop the server with Ctrl+C; one process serves one trial balance for
 one reviewer.
 
+Without a file (`uv run auditor-ai serve`, which is what the desktop launchers under
+`scripts/` run) the browser opens on **Home** instead: the firm's clients and signed
+periods. **New engagement** creates a client's period once, the trial balance is imported
+inside the open engagement, and after the sign-off **Start next period** opens the following
+year ([ADR 0013](docs/adr/0013-an-engagement-is-opened-first.md)). A signed period can be
+saved as one file and opened on another computer
+([ADR 0014](docs/adr/0014-the-engagement-file.md)). The steps are in
+[docs/demo.md](docs/demo.md).
+
 ## Run with a local model
 
 The agent's production path is a model on this machine or the firm's LAN

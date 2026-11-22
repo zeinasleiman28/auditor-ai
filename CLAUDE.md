@@ -113,6 +113,27 @@ Run `uv run poe check` before declaring any change done.
 - `src/auditor_ai/web/history.py`: the firm's signed periods and one of them read back from
   the release store (`GET /api/history`, `GET /api/history/{client}/{period_end}`), read-only,
   with or without an open review; drawn by the same statement renderer as the open review.
+  Also Home's listing (`GET /api/home`: clients newest activity first, the folder of the
+  firm's files) and the two sides of the engagement file (below).
+- The engagement flow (ADR 0013): the page opens on **Home**, an engagement is created once
+  (`POST /api/engagement/open`), and the trial balance is imported inside it.
+  `src/auditor_ai/web/engagements.py` holds the open engagement (`open-engagement.json` in the
+  private folder), its rules (a known client keeps its code; a new code is lowercased and
+  refused when it belongs to another client; the period starts before it ends and is not
+  already signed), `next_period` for "Start next period", and the remembered "Prepared by"
+  (`prepared-by.txt`). `Workspace.engagement` is the one open in this run; one left open by
+  an earlier run waits on Home (`Workspace.waiting`). `POST /api/upload` reads an
+  `ImportForm` (the file's options only) and takes the client, the period, the currency and
+  the preparer from the open engagement, never from the request.
+  `POST /api/trial-balance/replace` throws the review away and keeps the engagement;
+  `POST /api/engagement/close` is "Home". `serve FILE` is unchanged and has no Home.
+- The engagement file (ADR 0014): `src/auditor_ai/review/package.py` packs one signed period
+  as `<client code>-<period end>.auditorai` (the three files of the release folder and a
+  manifest) and checks one that comes in (`unpack`, then `verify`, six checks in order;
+  nothing is written under the private folder before the last one). `ReleaseStore.files` and
+  `ReleaseStore.adopt` are the store's two additions; the store stays append-only.
+  `GET /api/history/{client}/{period_end}/file` is "Save a copy",
+  `POST /api/engagement-file` is "Open an engagement file".
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
   `preview.py` describes every worksheet for the import screen (`POST /api/upload/preview`);
   the accountant confirms the worksheet and the columns before `POST /api/upload` (ADR 0012).
