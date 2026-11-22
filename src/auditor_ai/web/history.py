@@ -8,6 +8,7 @@ screen lists the same periods.
 """
 
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -15,7 +16,7 @@ from auditor_ai.mapping.saved import SavedMappingsError, from_yaml
 from auditor_ai.review import ReleaseStore, ReleaseStoreError, package
 from auditor_ai.review.store import Release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, load_framework
-from auditor_ai.web.engagements import next_period
+from auditor_ai.web.engagements import long_date, next_period
 from auditor_ai.web.statements import (
     StatementView,
     archived_views,
@@ -30,6 +31,32 @@ NOT_SAVED_AS_FILE = (
     "This period cannot be saved as one file: its saved files cannot be read, or they were "
     "saved by an earlier version of the program. They were not changed."
 )
+NOT_AN_ENGAGEMENT_FILE = (
+    "This is not an engagement file saved by this program, so it was not opened. Choose a "
+    "file whose name ends in .auditorai."
+)
+NOT_WHAT_IT_HOLDS = (
+    "This file does not hold what an engagement file holds, so it was not opened. Nothing "
+    "was changed."
+)
+CHANGED_OR_DAMAGED = (
+    "This engagement file was changed or damaged after it was saved, so it was not opened. "
+    "Nothing was changed. Save a new copy on the other computer."
+)
+ALREADY_HERE = "This period is already on this computer. Nothing was changed."
+OPEN_REFUSALS = {
+    "not_a_zip": NOT_AN_ENGAGEMENT_FILE,
+    "too_large": NOT_WHAT_IT_HOLDS,
+    "too_many_entries": NOT_WHAT_IT_HOLDS,
+    "expands_too_much": NOT_WHAT_IT_HOLDS,
+    "bad_name": NOT_WHAT_IT_HOLDS,
+    "wrong_entries": NOT_WHAT_IT_HOLDS,
+    "bad_manifest": NOT_WHAT_IT_HOLDS,
+    "damaged": CHANGED_OR_DAMAGED,
+    "digest_mismatch": CHANGED_OR_DAMAGED,
+    "not_as_signed": CHANGED_OR_DAMAGED,
+}
+"""What the page says for each check of ``review/package.py`` that an opened file fails."""
 OTHER_LAYOUT = (
     "These signed statements were prepared with another version of the statement layout. "
     "They are kept unchanged on this computer, but cannot be shown line by line here."
@@ -79,6 +106,28 @@ class HomeOut(BaseModel):
     """The client signed off most recently first."""
     folder: str = ""
     """Where the firm's signed periods are kept on this computer, as the page shows it."""
+
+
+class OpenedOut(BaseModel):
+    """What happened to an engagement file the accountant opened."""
+
+    outcome: Literal["opened", "already"]
+    client_id: str
+    entity: str
+    period_end: str
+    message: str
+
+
+class DifferentPeriodHereError(Exception):
+    """The period of an opened file is already on this computer with other content."""
+
+
+def different_here(client_id: str, period_end: date) -> str:
+    return (
+        f"The period ending {long_date(period_end)} of client {client_id} is already on this "
+        "computer, and it is not the same as the one in this file. Nothing was changed: a "
+        "signed period is never replaced."
+    )
 
 
 class ArchivedRowOut(BaseModel):
@@ -304,3 +353,36 @@ def engagement_file(
     ):
         raise SavedMappingsError("the mappings are not the ones the sign-off names")
     return package.file_name(client_id, end), package.pack(files, client_id, end)
+
+
+def open_engagement_file(store: ReleaseStore, data: bytes) -> OpenedOut:
+    """Keep the signed period an engagement file holds, once every check has passed
+    (``package.unpack``, then ``package.verify``); nothing is written under the private
+    folder before that. A period already here is never overwritten: the same content
+    answers "already", other content raises ``DifferentPeriodHereError``. Raises
+    ``package.PackageError`` for a file that fails a check."""
+    manifest, files = package.unpack(data)
+    release = package.verify(manifest, files)
+    client_id, end = manifest.client_id, manifest.period_end
+    told = {
+        "client_id": client_id,
+        "entity": release.statements.entity,
+        "period_end": end.isoformat(),
+    }
+    if end in store.periods(client_id):
+        try:
+            same = store.files(client_id, end) == files
+        except ReleaseStoreError:  # kept in the earlier layout, or not readable: not the same
+            same = False
+        if not same:
+            raise DifferentPeriodHereError(client_id, end)
+        return OpenedOut(outcome="already", message=ALREADY_HERE, **told)
+    store.adopt(client_id, end, files)
+    return OpenedOut(
+        outcome="opened",
+        message=(
+            f"Opened {release.statements.entity}, period ending {long_date(end)}. It is "
+            "listed below like any signed period, and opens read-only."
+        ),
+        **told,
+    )

@@ -691,6 +691,27 @@
     await download(path, `${client}-${period}.auditorai`, "engagement file");
   }
 
+  async function openEngagementFile(file) {
+    // A signed period saved on another computer. The file goes to the server as it is; the
+    // server checks every part of it before anything is kept, and says what happened.
+    let response;
+    try {
+      response = await fetch("/api/engagement-file", {
+        method: "POST",
+        headers: { "X-Review-Token": token, "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+    } catch (err) {
+      throw serverGone();
+    }
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new Error((data && data.message) || "The file could not be opened. Nothing was changed.");
+    S.home = await api("GET", "/api/home");
+    S.openClient = data.client_id; // its client is opened, so the period is in view
+    renderHome();
+    toast(data.message, true);
+  }
+
   async function copyFolder() {
     try {
       await navigator.clipboard.writeText($("home-folder").textContent);
@@ -991,6 +1012,7 @@
     if (t.dataset.client && t.dataset.period) return openArchive(t.dataset.client, t.dataset.period);
     if (t.dataset.saveClient && t.dataset.savePeriod) return saveCopy(t.dataset.saveClient, t.dataset.savePeriod);
     if (t.id === "copy-folder") return copyFolder();
+    if (t.id === "open-file") return $("open-file-input").click();
     if (t.id === "ask-record-button") return showRecord();
     if (t.dataset.ask) return askQuestion(t.dataset.ask);
     if (t.dataset.doc) return openDocument(t.dataset.doc);
@@ -1516,6 +1538,11 @@
   $("start-form").addEventListener("submit", guarded(startUpload));
   $("confirm-card").addEventListener("change", (ev) => changeImport(ev.target));
   $("engagement-form").addEventListener("submit", guarded(createEngagement));
+  $("open-file-input").addEventListener("change", guarded(async (ev) => {
+    const file = ev.target.files && ev.target.files[0];
+    ev.target.value = ""; // the same file can be chosen again
+    if (file) await openEngagementFile(file);
+  }));
   $("f-known").addEventListener("change", (ev) => {
     const chosen = ev.target.selectedOptions[0];
     lockCode(Boolean(chosen && chosen.value));

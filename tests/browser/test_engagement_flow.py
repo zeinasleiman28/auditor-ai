@@ -8,9 +8,13 @@ one question and keeps the engagement.
 The model is the fake local server of ``test_upload_to_sign_off``; the data is the synthetic
 sample. Run with ``uv run pytest -m browser tests/browser -q``."""
 
+import os
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+from auditor_ai.config import get_settings
 
 playwright_api = pytest.importorskip("playwright.sync_api")
 from test_interrupt_and_resume import (  # noqa: E402
@@ -166,3 +170,73 @@ def test_home_engagement_import_review_sign_off_then_the_next_period(
     start_the_next_period(page)
     import_the_sample(page)
     rows_are_marked_same_as_last_period(page)
+
+
+def sign_the_sample(page: Any, url: str) -> None:
+    new_engagement(page, url, client=CLIENT, entity=ENTITY)
+    import_the_sample(page)
+    review_everything(page)
+    read_the_statements_and_sign(page)
+    home_shows_the_signed_period(page)
+
+
+def test_a_signed_period_is_saved_as_one_file_and_opened_on_another_computer(
+    page: Any,
+    program: Program,  # noqa: F811 (the imported fixture)
+    tmp_path: Path,
+) -> None:
+    """The engagement file (ADR 0014): Save a copy on one computer, Open an engagement file
+    on another (a second, empty private folder), where the period is listed and opens
+    read-only. Opening it twice changes nothing; a file that is not one is refused in words."""
+    page.set_default_timeout(30_000)
+    sign_the_sample(page, program.start())
+    # Home says where the firm's files are kept, and the path can be copied.
+    folder = page.inner_text("#home-folder")
+    assert Path(folder).name == "releases"
+    assert Path(folder).is_dir()
+    page.click("#copy-folder")
+    wait_toast(page, "Folder path copied.")
+    assert page.evaluate("navigator.clipboard.readText()") == folder
+    page.click(f'#home button[data-home-client="{CLIENT}"]')
+    assert page.inner_text(f'#home button[data-save-client="{CLIENT}"]') == "Save a copy"
+    with page.expect_download() as saving:
+        page.click(f'#home button[data-save-client="{CLIENT}"]')
+    assert saving.value.suggested_filename == f"{CLIENT}-2025-12-31.auditorai"
+    saved = tmp_path / saving.value.suggested_filename
+    saving.value.save_as(str(saved))
+    assert saved.read_bytes().startswith(b"PK")
+    wait_toast(page, "Engagement file downloaded.")
+    shot(page, "29-home-files-and-save-a-copy")
+
+    # Another computer: the program over a new, empty private folder.
+    program.stop()
+    os.environ["AUDITOR_AI_PRIVATE_DATA_DIR"] = str(tmp_path / "second-computer")
+    get_settings.cache_clear()
+    page.goto(program.start())
+    page.wait_for_selector("#home:not(.hidden)")
+    assert "No period has been signed off on this computer yet." in page.inner_text("#home-clients")
+    assert page.inner_text("#open-file") == "Open an engagement file"
+    assert page.locator("#home .btn-accent").count() == 1  # still one primary: New engagement
+    page.set_input_files("#open-file-input", str(saved))
+    page.wait_for_selector("#home table")
+    wait_toast(page, "Opened Sample Trading SAL, period ending 31 December 2025.")
+    row = " ".join(page.inner_text("#home tbody tr").split())
+    assert row.startswith(f"{ENTITY} {CLIENT} 31 December 2025 Zeina")
+    shot(page, "30-engagement-file-opened-on-another-computer")
+    # Its client is opened under the row, and the period opens read-only like any other.
+    page.click(f'#home button[data-client="{CLIENT}"][data-period="2025-12-31"]')
+    page.wait_for_selector("#archive:not(.hidden)")
+    archive = page.inner_text("#archive")
+    assert "Read-only: a signed period is never changed." in archive
+    assert "Statement of financial position" in archive
+    assert "135000.00" in archive  # the signed total assets, as stored
+    page.click("#archive-close")
+    # The same file again: already here, nothing changed. A file that is not one: refused.
+    page.set_input_files("#open-file-input", str(saved))
+    wait_toast(page, "This period is already on this computer. Nothing was changed.")
+    assert page.locator("#home tbody tr").count() == 2  # the client and its one period
+    other = tmp_path / "not-one.auditorai"
+    other.write_bytes(b"a trial balance, or anything else")
+    page.set_input_files("#open-file-input", str(other))
+    wait_toast(page, "This is not an engagement file saved by this program")
+    assert page.locator("#home tbody tr").count() == 2

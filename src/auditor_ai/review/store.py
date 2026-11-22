@@ -16,6 +16,7 @@ atomically and never overwritten. Errors name the file, never its content.
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -66,6 +67,21 @@ def _write_atomic(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Write ``data`` to a new file, byte for byte; the caller has checked nothing is
+    overwritten. As ``_write_atomic``, for a file whose bytes must not change."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
@@ -237,6 +253,37 @@ class ReleaseStore:
             return {name: (folder / name).read_bytes() for name in names}
         except OSError as exc:
             raise ReleaseStoreError(f"{folder}: not a release folder with its three files") from exc
+
+    def adopt(self, client_id: str, period_end: date, files: Mapping[str, bytes]) -> Path:
+        """Keep a signed period whose files were checked elsewhere (an engagement file,
+        ``review/package.py``): the three files are written, byte for byte, into a staging
+        folder beside the others and published with one same-volume directory rename, as
+        ``publish`` does. Append-only: a period already here raises ``ReleaseStoreError``
+        and nothing is written. Only the three names of a release folder are ever written."""
+        folder = self.client_dir(client_id)
+        period = period_end.isoformat()
+        names = ("mappings.yaml", f"{period}.statements.json", f"{period}.signoff.yaml")
+        if set(files) != set(names):
+            raise ReleaseStoreError("not the three files of a release folder")
+        target = folder / period
+        duplicate = "This period already exists; signed releases are never overwritten."
+        if target.exists() or any((folder / name).exists() for name in names[1:]):
+            raise ReleaseStoreError(duplicate)
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".pending-") as stage_name:
+                stage = Path(stage_name)
+                for name in names:
+                    _write_bytes_atomic(stage / name, files[name])
+                # A concurrent winner has a non-empty directory, which rename cannot replace.
+                stage.rename(target)
+        except OSError as exc:
+            if target.is_dir():
+                raise ReleaseStoreError(duplicate) from exc
+            raise ReleaseWriteError(
+                "Could not save the release. Check disk access and retry."
+            ) from exc
+        return target
 
     def latest_before(self, client_id: str, period_end: date) -> Release | None:
         """The most recent signed period that ended before ``period_end``: the prior year."""

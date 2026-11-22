@@ -155,6 +155,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/engagement/open", None),
     ("POST", "/api/engagement/close", None),
     ("POST", "/api/trial-balance/replace", {"confirm": False}),
+    ("POST", "/api/engagement-file", None),
     ("GET", "/api/history/sample_sal/2025-12-31", None),
     ("GET", "/api/history/sample_sal/2025-12-31/file", None),
     ("POST", "/api/ask", {"question": "Compare with last year"}),

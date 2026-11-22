@@ -1220,7 +1220,9 @@ def test_home_is_the_first_screen_with_one_primary_button_and_no_upload_form() -
     assert "<h1>Home</h1>" in home
     assert home.count("btn-accent") == 1  # one primary button on the screen
     assert re.search(r'btn-accent" id="new-engagement"[^>]*>New engagement<', home)
-    assert "<input" not in home  # the file is not chosen on Home
+    # The trial balance is not chosen on Home; the one file input is for an engagement file.
+    assert "f-file" not in home
+    assert re.findall(r'<input[^>]*id="([^"]+)"', home) == ["open-file-input"]
     assert "<form" not in home
     for part in ("start-notice", "home-open", "home-clients"):
         assert f'id="{part}"' in home, part
@@ -1537,3 +1539,26 @@ def test_home_shows_where_the_firms_files_are_kept_with_a_copy_button() -> None:
     assert 'navigator.clipboard.writeText($("home-folder").textContent)' in copy
     assert "Select the folder path and press Ctrl+C." in copy  # when the browser refuses
     assert 'if (t.id === "copy-folder") return copyFolder();' in read("app.js")
+
+
+def test_open_an_engagement_file_is_on_home_and_sends_the_file_as_it_is() -> None:
+    html = read("index.html")
+    files = html[html.index('id="home-files"') : html.index('id="start"')]
+    assert re.search(
+        r'<button class="btn" id="open-file" type="button">Open an engagement file<', files
+    )
+    assert re.search(
+        r'<input[^>]*id="open-file-input"[^>]*type="file"[^>]*accept="\.auditorai"', files
+    )
+    assert "btn-accent" not in files  # New engagement stays the one primary button
+    js = read("app.js")
+    assert 'if (t.id === "open-file") return $("open-file-input").click();' in js
+    opening = js_function("openEngagementFile")
+    assert 'fetch("/api/engagement-file", {' in opening
+    assert '"Content-Type": "application/octet-stream"' in opening
+    assert "body: file," in opening
+    assert "?" not in opening.split("fetch(")[1].split(",")[0]  # nothing travels in the address
+    assert "file.name" not in opening  # the client and the period come from the file's content
+    assert 'S.home = await api("GET", "/api/home");' in opening  # then listed like any period
+    assert "toast(data.message, true);" in opening
+    assert "throw new Error((data && data.message)" in opening  # a refusal is said in words

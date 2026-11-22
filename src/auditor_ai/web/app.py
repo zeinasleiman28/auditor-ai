@@ -40,8 +40,10 @@ from auditor_ai.review import (
     ReviewError,
     SignOffResult,
     finalize_sign_off,
+    package,
     retry_export,
 )
+from auditor_ai.review.package import PackageError
 from auditor_ai.review.store import ReleaseStore, ReleaseStoreError, ReleaseWriteError
 from auditor_ai.web.asking import (
     BUSY,
@@ -58,13 +60,19 @@ from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.history import (
     NOT_FOUND,
     NOT_SAVED_AS_FILE,
+    NOT_WHAT_IT_HOLDS,
+    OPEN_REFUSALS,
     UNREADABLE,
     ArchivedOut,
     ClientPeriodsOut,
+    DifferentPeriodHereError,
     HomeOut,
+    OpenedOut,
     archived,
+    different_here,
     engagement_file,
     home_clients,
+    open_engagement_file,
     signed_periods,
 )
 from auditor_ai.web.queue import (
@@ -414,6 +422,13 @@ CONFIRM_DISCARD_MESSAGE = (
 ENGAGEMENT_NOT_SAVED_MESSAGE = (
     "The engagement could not be saved on this computer, so it was not created. Check that "
     "the disk is not full, then try again."
+)
+OPEN_FROM_HOME_MESSAGE = (
+    "An engagement file is opened from Home. Go to Home first, then choose Open an engagement file."
+)
+FILE_NOT_KEPT_MESSAGE = (
+    "The engagement file is good, but it could not be saved on this computer. Nothing was "
+    "changed. Check that the disk is not full, then open the file again."
 )
 CANNOT_LEAVE_MESSAGE = (
     "This engagement cannot be left for Home right now. If a file is being prepared, wait "
@@ -1196,6 +1211,41 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             media_type="application/octet-stream",
             headers={"Content-Disposition": f'attachment; filename="{name}"'},
         )
+
+    @api.post("/engagement-file")
+    async def open_file(request: Request) -> OpenedOut:
+        """ "Open an engagement file" on Home (ADR 0014): a signed period saved on another
+        computer, sent as the raw body. It is untrusted input: the size is capped while it
+        is read, then every part is checked (``review/package.py``) before anything is
+        written under the private folder, and a period already here is never overwritten.
+        Nothing in the request names a path, a client or a period: they come from the file,
+        and only after its checks."""
+        if request.headers.get("content-type", "").split(";")[0].strip() != UPLOAD_MEDIA_TYPE:
+            raise RefusalError(
+                415,
+                "unsupported media type",
+                "The file could not be received. Choose it again.",
+            )
+        store, at_home = workspace.releases, workspace.phase in (Phase.EMPTY, Phase.FAILED)
+        open_here = workspace.engagement is not None
+        if store is None or workspace.pipeline is None or not at_home or open_here:
+            raise RefusalError(409, "not on Home", OPEN_FROM_HOME_MESSAGE)
+        data = await _read_capped(request, package.MAX_FILE_BYTES)
+        if data is None:
+            raise RefusalError(413, "file too large", NOT_WHAT_IT_HOLDS)
+        try:
+            return await run_in_threadpool(open_engagement_file, store, data)
+        except PackageError as exc:
+            log_failure("engagement_file_refused", exc)
+            raise RefusalError(422, f"refused: {exc.kind}", OPEN_REFUSALS[exc.kind]) from exc
+        except DifferentPeriodHereError as exc:
+            log_failure("engagement_file_refused", exc)
+            raise RefusalError(
+                409, "another version of this period is here", different_here(*exc.args)
+            ) from exc
+        except ReleaseStoreError as exc:  # could not be written, or another request won
+            log_failure("engagement_file_not_kept", exc)
+            raise RefusalError(503, "the period was not kept", FILE_NOT_KEPT_MESSAGE) from exc
 
     @api.get("/history/{client_id}/{period_end}")
     def history_period(client_id: str, period_end: str) -> ArchivedOut:

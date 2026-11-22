@@ -517,3 +517,4 @@ body.on-release .toolbar{visibility:hidden;overflow:hidden;padding:0;border:0}
 .home-folder{display:flex;align-items:center;gap:10px}
 .home-folder .path{padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface-2);font-family:var(--mono);font-size:12.5px;overflow-wrap:anywhere;user-select:all}
 .home-files .actions{margin-top:14px}
+.file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
