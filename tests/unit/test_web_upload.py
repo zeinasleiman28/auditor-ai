@@ -274,7 +274,7 @@ def test_the_temporary_file_is_gone_after_success_and_after_failure(
 
 
 @pytest.mark.parametrize(
-    "name", ["tb.xlsm", "tb.pdf", "tb", "tb.csv.exe", "tb.CSV.", "tb.xlsx/..", "tb.xls"]
+    "name", ["tb.xlsm", "tb.pdf", "tb", "tb.csv.exe", "tb.CSV.", "tb.xlsx/..", "tb.xls.txt"]
 )
 def test_a_wrong_extension_is_refused_before_anything_is_written(
     client: TestClient, pipeline: FakePipeline, name: str
@@ -282,7 +282,7 @@ def test_a_wrong_extension_is_refused_before_anything_is_written(
     reply = upload(client, SMALL.read_bytes(), file_name=name)
     assert reply.status_code == 422
     assert reply.json()["detail"] == "unsupported file type"
-    assert ".csv or .xlsx" in reply.json()["message"]
+    assert reply.json()["message"] == "Choose a .csv, .xlsx or .xls file."
     assert pipeline.paths == []
     assert client.get("/api/status").json()["phase"] == "empty"
 

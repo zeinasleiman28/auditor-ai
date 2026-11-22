@@ -18,6 +18,14 @@ DOCS = ("README.md", "docs/firm-deployment.md", "docs/demo.md")
 PROGRAMS = ("auditor-ai", "auditor-ai-eval")
 
 
+def test_manual_launcher_uses_existing_environment_without_a_model() -> None:
+    text = (ROOT / "scripts/Start Auditor AI Manual.cmd").read_text(encoding="utf-8")
+    assert '".venv\\Scripts\\python.exe" -m auditor_ai.cli serve' in text
+    assert "set AUDITOR_AI_LLM_BACKEND=none" in text
+    assert "set AUDITOR_AI_CLOUD_LLM_ENABLED=false" in text
+    assert "--agent" not in text
+
+
 def commands_in(text: str) -> list[str]:
     """Command lines inside fenced code blocks, continuation lines joined, prompts stripped."""
     found = []
@@ -113,14 +121,11 @@ def test_the_launcher_starts_serve_without_a_file_on_the_local_backend() -> None
     no per-file option, and every `set AUDITOR_AI_*` line a real setting with the local
     backend selected."""
     text = LAUNCHER.read_text(encoding="utf-8")
-    commands = [
-        line.strip().removeprefix("uv run ")
-        for line in text.splitlines()
-        if line.strip().startswith("uv run auditor-ai")
-    ]
-    assert len(commands) == 1, "the launcher runs exactly one auditor-ai command"
+    commands = [line for line in text.splitlines() if "-m auditor_ai.local_start" in line]
+    assert commands == ['".venv\\Scripts\\python.exe" -m auditor_ai.local_start']
+    # test_local_start checks that this readiness entry calls exactly serve --agent.
     parser = build_parser()
-    args = parser.parse_args(shlex.split(commands[0], posix=False)[1:])
+    args = parser.parse_args(["serve", "--agent"])
     assert args.command == "serve"
     assert args.file is None  # the start screen: the file is uploaded in the browser
     assert args.agent is True
@@ -131,17 +136,20 @@ def test_the_launcher_starts_serve_without_a_file_on_the_local_backend() -> None
         assert name.lower() in Settings.model_fields, f"unknown setting {name}"
     settings = Settings(_env_file=None, **{k.lower(): v for k, v in assignments.items()})
     assert settings.llm_backend == "local"
+    assert settings.cloud_llm_enabled is False
+    assert settings.agent_batch_size == 10
+    assert settings.local_llm_timeout_seconds == 900
     assert "goto" not in text.lower()  # labels need CRLF; the script must not depend on them
 
 
-def test_the_launcher_checks_for_uv_and_dot_env_and_names_the_deployment_step() -> None:
-    """Q8 at STOP 2: before starting, the launcher checks that `uv` is on the PATH and that
+def test_the_launcher_checks_the_environment_and_names_the_deployment_step() -> None:
+    """Before starting, the launcher checks the installed project environment and that
     `.env` is in the project folder; a missing one prints what is missing and which step of
     docs/firm-deployment.md fixes it, and waits for a key before the window closes."""
     text = LAUNCHER.read_text(encoding="utf-8")
     deployment = (ROOT / "docs/firm-deployment.md").read_text(encoding="utf-8")
     checks = {
-        "where uv >nul 2>nul": 1,  # step 1 installs uv
+        'if not exist ".venv\\Scripts\\python.exe"': 4,
         'if not exist ".env"': 5,  # step 5 creates .env
     }
     for check, step in checks.items():
@@ -151,8 +159,8 @@ def test_the_launcher_checks_for_uv_and_dot_env_and_names_the_deployment_step() 
         assert f"step {step} of docs\\firm-deployment.md" in block, (check, block)
         assert "pause" in block  # the window stays open until a key is pressed
         assert re.search(rf"^{step}\. \*\*", deployment, re.M), f"deployment step {step} exists"
-    assert text.index("where uv") < text.index("uv run auditor-ai")
-    assert text.index('if not exist ".env"') < text.index("uv run auditor-ai")
+    assert text.index('if not exist ".venv') < text.index("-m auditor_ai.local_start")
+    assert text.index('if not exist ".env"') < text.index("-m auditor_ai.local_start")
 
 
 def test_the_launcher_window_stays_open_when_the_program_did_not_start() -> None:
@@ -162,7 +170,7 @@ def test_the_launcher_window_stays_open_when_the_program_did_not_start() -> None
     ends with code 1, like a review closed without signing, so the window waits on anything
     but 0 and says what to do without assuming which of the two it was (self-check, step 8)."""
     text = LAUNCHER.read_text(encoding="utf-8")
-    after = text[text.index("uv run auditor-ai") :]
+    after = text[text.index("-m auditor_ai.local_start") :]
     assert "if errorlevel 1 (" in after
     block = after[after.index("if errorlevel 1 (") :]
     assert "pause" in block

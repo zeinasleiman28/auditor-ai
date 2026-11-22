@@ -12,15 +12,22 @@ Client files are untrusted input:
 * Hidden rows and hidden columns that contain data are reported, so the
   loader can show them to the reviewer.
 * A workbook with more than one sheet holding data must name the sheet.
+* Old .xls workbooks (Excel 97-2003) are read with xlrd, from memory, after
+  checking the file really is one (many "xls" exports are web pages or text).
+  xlrd never runs macros and never evaluates formulas. It cannot say which
+  cells hold a formula, so the loader records one note for the whole file.
 """
 
 import csv
 import io
 import zipfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import openpyxl.xml
+import xlrd
+import xlrd.sheet
 from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -34,6 +41,9 @@ CSV_ENCODINGS = {"utf-8": "utf-8-sig", "cp1256": "cp1256"}
 """Accepted encodings (Excel's UTF-8 byte-order mark is tolerated). Never guessed."""
 
 EXCEL_SUFFIXES = (".xlsx", ".xlsm")
+XLS_SUFFIX = ".xls"
+OLE_MAGIC = bytes.fromhex("d0cf11e0a1b11ae1")
+"""The first eight bytes of every real Excel 97-2003 workbook (an OLE2 compound file)."""
 
 
 class ReadError(ValueError):
@@ -60,6 +70,8 @@ class RawSheet:
 
     rows: tuple[RawRow, ...]
     hidden_columns: tuple[int, ...] = ()
+    formulas_reported: bool = True
+    """False for .xls: the reader cannot tell a formula's result from a typed value."""
 
 
 def check_file(path: Path) -> str:
@@ -70,12 +82,10 @@ def check_file(path: Path) -> str:
     if size > MAX_FILE_BYTES:
         raise ReadError(f"file is {size} bytes; the limit is {MAX_FILE_BYTES} bytes (10 MB)")
     suffix = path.suffix.lower()
-    if suffix == ".xls":
+    if suffix not in (".csv", XLS_SUFFIX, *EXCEL_SUFFIXES):
         raise ReadError(
-            "old .xls files are not supported; open the file in Excel and save as .xlsx"
+            f"unsupported file type {suffix or '(none)'}: use .csv, .xlsx, .xlsm or .xls"
         )
-    if suffix not in (".csv", *EXCEL_SUFFIXES):
-        raise ReadError(f"unsupported file type {suffix or '(none)'}: use .csv, .xlsx or .xlsm")
     return suffix
 
 
@@ -142,12 +152,17 @@ def _has_data(ws: Worksheet) -> bool:
     return any(v is not None for row in ws.iter_rows(values_only=True) for v in row)
 
 
-def _pick_sheet(names: list[str], worksheets: dict[str, Worksheet], sheet: str | None) -> str:
+def _pick_sheet[S](
+    names: list[str],
+    worksheets: Mapping[str, S],
+    sheet: str | None,
+    has_data: Callable[[S], bool],
+) -> str:
     if sheet is not None:
         if sheet not in worksheets:
             raise ReadError(f"sheet {sheet!r} not found; sheets: {', '.join(names)}")
         return sheet
-    with_data = [name for name in names if name in worksheets and _has_data(worksheets[name])]
+    with_data = [name for name in names if name in worksheets and has_data(worksheets[name])]
     if not with_data:
         raise ReadError("workbook contains no data")
     if len(with_data) > 1:
@@ -214,8 +229,89 @@ def read_excel(path: Path, sheet: str | None = None) -> RawSheet:
         raise ReadError(f"could not read workbook ({type(exc).__name__})") from exc
     try:
         worksheets = _worksheets(values_wb)
-        name = _pick_sheet(values_wb.sheetnames, worksheets, sheet)
+        name = _pick_sheet(values_wb.sheetnames, worksheets, sheet, _has_data)
         return _sheet_rows(worksheets[name], _worksheets(formulas_wb)[name])
     finally:
         values_wb.close()
         formulas_wb.close()
+
+
+# --- Old Excel (.xls) -----------------------------------------------------------
+
+_XLS_EMPTY = (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK)
+_SAVE_AS = "open it in Excel and save as .xlsx"
+
+
+def _check_xls_bytes(data: bytes) -> None:
+    """Refuse a file that is only named .xls; say what it really is when that is clear."""
+    if data.startswith(OLE_MAGIC):
+        return
+    if data.startswith(b"PK"):
+        raise ReadError("the file is named .xls but is an .xlsx workbook; rename it to .xlsx")
+    if data[:512].lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<"):
+        raise ReadError(
+            f"the file is named .xls but is a web page or XML export, not a workbook; {_SAVE_AS}"
+        )
+    raise ReadError(f"the file is named .xls but is not an Excel 97-2003 workbook; {_SAVE_AS}")
+
+
+def _xls_value(cell: xlrd.sheet.Cell, datemode: int) -> object:
+    """One cell as openpyxl would give it for the same workbook saved as .xlsx."""
+    kind, value = cell.ctype, cell.value
+    if kind in _XLS_EMPTY or value == "":
+        return None
+    if kind == xlrd.XL_CELL_NUMBER:
+        # .xls stores every number as a float; .xlsx gives 4011 for the same cell.
+        return int(value) if float(value).is_integer() else value
+    if kind == xlrd.XL_CELL_DATE:
+        return xlrd.xldate_as_datetime(float(value), 1 if datemode else 0)
+    if kind == xlrd.XL_CELL_BOOLEAN:
+        return bool(value)
+    if kind == xlrd.XL_CELL_ERROR:
+        return xlrd.error_text_from_code.get(int(value), "#ERROR")
+    return value
+
+
+def _xls_has_data(ws: xlrd.sheet.Sheet) -> bool:
+    return any(c.ctype not in _XLS_EMPTY and c.value != "" for row in ws.get_rows() for c in row)
+
+
+def _xls_rows(ws: xlrd.sheet.Sheet, datemode: int) -> RawSheet:
+    if ws.nrows > MAX_ROWS:
+        raise ReadError(f"sheet has {ws.nrows} rows; the limit is {MAX_ROWS}")
+    if ws.ncols > MAX_COLUMNS:
+        raise ReadError(f"sheet has {ws.ncols} columns; the limit is {MAX_COLUMNS}")
+    rows = []
+    used_columns: set[int] = set()
+    for index in range(ws.nrows):
+        cells = tuple(_xls_value(cell, datemode) for cell in ws.row(index))
+        used_columns.update(col for col, value in enumerate(cells) if value is not None)
+        info = ws.rowinfo_map.get(index)
+        hidden = bool(info is not None and info.hidden)
+        rows.append(RawRow(number=index + 1, cells=cells, hidden=hidden))
+    hidden_columns = sorted(
+        col for col, info in ws.colinfo_map.items() if info.hidden and col in used_columns
+    )
+    return RawSheet(rows=tuple(rows), hidden_columns=tuple(hidden_columns), formulas_reported=False)
+
+
+def read_xls(path: Path, sheet: str | None = None) -> RawSheet:
+    """Read one sheet of an Excel 97-2003 workbook. Cached values only; nothing is run."""
+    data = path.read_bytes()  # at most MAX_FILE_BYTES; .xls is not compressed, so no bomb guard
+    _check_xls_bytes(data)
+    try:
+        # formatting_info=True is what makes xlrd keep hidden rows and columns.
+        # logfile: xlrd prints warnings that can quote cell text; they are discarded.
+        book = xlrd.open_workbook(file_contents=data, formatting_info=True, logfile=io.StringIO())
+        worksheets = {ws.name: ws for ws in book.sheets()}
+        name = _pick_sheet(book.sheet_names(), worksheets, sheet, _xls_has_data)
+        return _xls_rows(worksheets[name], book.datemode)
+    except ReadError:
+        raise
+    except Exception as exc:
+        # Untrusted file, third-party parser: any failure means "not readable".
+        if "encrypt" in str(exc).lower():
+            raise ReadError(
+                "the workbook is password-protected; remove the password in Excel and save as .xlsx"
+            ) from exc
+        raise ReadError(f"could not read workbook ({type(exc).__name__})") from exc

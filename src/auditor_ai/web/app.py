@@ -42,6 +42,7 @@ from auditor_ai.review import (
     finalize_sign_off,
     retry_export,
 )
+from auditor_ai.review.store import ReleaseWriteError
 from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.queue import (
     QueueRow,
@@ -554,7 +555,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         form = _form_from(request.query_params)
         extension = form.extension
         if extension is None:
-            raise RefusalError(422, "unsupported file type", "Choose a .csv or .xlsx file.")
+            raise RefusalError(422, "unsupported file type", "Choose a .csv, .xlsx or .xls file.")
         if request.headers.get("content-type", "").split(";")[0].strip() != UPLOAD_MEDIA_TYPE:
             raise RefusalError(
                 415,
@@ -903,6 +904,12 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             )
         except ReviewError as exc:  # pragma: no cover (readiness was checked above)
             raise RefusalError(409, str(exc), review_message(exc)) from exc
+        except ReleaseWriteError as exc:
+            raise RefusalError(
+                503,
+                "release write failed",
+                "The sign-off could not be saved. Check disk space and folder access, then retry.",
+            ) from exc
         except SavedMappingsError as exc:
             # The stores refuse to overwrite a period's file (an earlier sign-off). Their
             # message names the path, which holds the client id, so a constant one goes out;

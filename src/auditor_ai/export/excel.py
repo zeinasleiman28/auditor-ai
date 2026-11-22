@@ -128,6 +128,23 @@ def _statements(book: Workbook, fs: FinancialStatements, taxonomy: Taxonomy) -> 
                     ),
                     {2: places},
                 )
+        link = taxonomy.profit_to_equity
+        if link is not None and any(line.line_id == link.equity for line in built.lines):
+            _append(
+                sheet,
+                (titles[link.profit], "sofp.profit_for_period", fs.profit, ""),
+                {2: places},
+            )
+            _append(
+                sheet,
+                (
+                    "Equity including profit for the period",
+                    "sofp.equity_including_profit",
+                    fs.equity_including_profit,
+                    "",
+                ),
+                {2: places},
+            )
         sheet.column_dimensions["A"].width = 48
         sheet.column_dimensions["B"].width = 44
         sheet.column_dimensions["C"].width = 18

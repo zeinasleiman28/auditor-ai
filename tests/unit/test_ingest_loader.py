@@ -666,3 +666,29 @@ def test_multi_sheet_workbook_error_is_reported(tmp_path: Path) -> None:
     wb.save(path)
     assert "sheets with data" in errors_of(path)[0]
     assert "no header row found" in errors_of(path, sheet="Other")[0]
+
+
+SYNTHETIC = Path(__file__).parents[2] / "data" / "synthetic"
+
+
+def test_an_old_xls_gives_the_same_trial_balance_as_the_same_workbook_saved_as_xlsx() -> None:
+    """The .xls is the .xlsx saved again by Excel as "Excel 97-2003". Same accounts, same
+    amounts, same notes (the floating-point rounding note among them), plus one note saying
+    formulas cannot be seen in an .xls.
+
+    The only notes missing are "code read from a number (101.0 -> '101')": the .xlsx was
+    patched to store 101.0, and Excel saves it as 101, which is a whole number in both formats
+    and becomes the code '101' without a note, as for any .xlsx with a numeric code."""
+    new = load(SYNTHETIC / "tb_xlsx_numeric_codes.xlsx")
+    old = load(SYNTHETIC / "tb_xls_numeric_codes.xls")
+    assert old.trial_balance == new.trial_balance
+    extra = [n.message for n in old.notes if n not in new.notes]
+    assert extra == [
+        (
+            "old .xls file: formula results cannot be told apart from typed values, so they "
+            "are used without a note per cell"
+        )
+    ]
+    missing = [n.message for n in new.notes if n not in old.notes]
+    assert len(missing) == 6
+    assert all(m.startswith("account code read from a number (") for m in missing)

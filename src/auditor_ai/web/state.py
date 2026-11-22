@@ -60,7 +60,7 @@ from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.wording import SETUP_MESSAGES, plain_ingest_problem
 
-EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx"}
+EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx", "xls": ".xls"}
 """What an uploaded file may be called, by its last extension; the temporary file takes
 the value. ``.xlsm`` stays a command-line option: a macro workbook is not what a firm uploads."""
 
@@ -198,7 +198,7 @@ class UploadForm(BaseModel):
 
     @property
     def extension(self) -> str | None:
-        """``.csv`` or ``.xlsx`` from the name's last extension, or None when it is neither."""
+        """``.csv``, ``.xlsx`` or ``.xls`` from the name's last extension, or None for any other."""
         _, _, tail = self.file_name.lower().rpartition(".")
         return EXTENSIONS.get(tail)
 

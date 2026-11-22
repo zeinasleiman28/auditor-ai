@@ -53,4 +53,9 @@ hyphen (U+00AD) in `tb_adversarial_names.csv`.
 created/modified properties and the zip entry dates, so a rebuild is
 byte-identical to the committed file; a test checks this.
 
+`tb_xls_numeric_codes.xls` is that workbook opened in Excel and saved as
+"Excel 97-2003 Workbook (*.xls)". No Python library writes .xls without a new
+dependency, so it is not rebuilt by script. A test checks it gives the same
+trial balance as the .xlsx.
+
 No generator exists yet. Bulk generation for evaluation is roadmap step 7.

@@ -2,8 +2,11 @@
 
 Layout, next to the saved mappings::
 
-    <private_data_dir>/releases/<client_id>/<period_end>.statements.json
-    <private_data_dir>/releases/<client_id>/<period_end>.signoff.yaml
+    <private_data_dir>/releases/<client_id>/<period_end>/mappings.yaml
+    <private_data_dir>/releases/<client_id>/<period_end>/<period_end>.statements.json
+    <private_data_dir>/releases/<client_id>/<period_end>/<period_end>.signoff.yaml
+
+Earlier releases used flat statements and sign-off files and a separate mapping store.
 
 The statements file is the prior year the ``yoy_changes`` gate compares
 against next period; the sign-off file is the audit trail. Both are written
@@ -21,7 +24,13 @@ import yaml
 from pydantic import ValidationError
 
 from auditor_ai.config import Settings, get_settings
-from auditor_ai.mapping.saved import _CLIENT_ID, SavedMappingsError, _client_id_adapter
+from auditor_ai.mapping.saved import (
+    _CLIENT_ID,
+    ClientMappings,
+    SavedMappingsError,
+    _client_id_adapter,
+    to_yaml,
+)
 from auditor_ai.review.models import SignOff, statements_digest
 from auditor_ai.statements import FinancialStatements
 from auditor_ai.taxonomy import UniqueKeySafeLoader
@@ -33,6 +42,10 @@ _CLIENT_FOLDER = re.compile(_CLIENT_ID)
 
 class ReleaseStoreError(SavedMappingsError):
     """A release file is missing, malformed, inconsistent, or would be overwritten."""
+
+
+class ReleaseWriteError(ReleaseStoreError):
+    """The release could not be published and can be retried."""
 
 
 class _QuotedDumper(yaml.SafeDumper):
@@ -53,6 +66,8 @@ def _write_atomic(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, path)
     except OSError:
         Path(tmp).unlink(missing_ok=True)
@@ -86,6 +101,8 @@ class ReleaseStore:
     def paths(self, client_id: str, period_end: date) -> tuple[Path, Path]:
         folder = self.client_dir(client_id)
         stem = period_end.isoformat()
+        if (folder / stem).is_dir():
+            folder = folder / stem
         return folder / f"{stem}.statements.json", folder / f"{stem}.signoff.yaml"
 
     def clients(self) -> list[str]:
@@ -102,25 +119,69 @@ class ReleaseStore:
             return []
         found = []
         for path in sorted(folder.iterdir()):
+            if path.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", path.name):
+                found.append(date.fromisoformat(path.name))
+                continue
             match = _STATEMENTS.match(path.name)
             if match:
                 found.append(date.fromisoformat(match.group(1)))
-        return found
+        return sorted(set(found))
 
     def save(self, fs: FinancialStatements, signoff: SignOff) -> tuple[Path, Path]:
         """Write both files. The sign-off must vouch for exactly these statements."""
-        if signoff.statements_sha256 != statements_digest(fs):
-            raise ReleaseStoreError(
-                "the sign-off's statements digest does not match the statements"
-            )
-        if signoff.period_end != fs.period_end:
-            raise ReleaseStoreError("the sign-off's period end does not match the statements")
         statements_path, signoff_path = self.paths(signoff.client_id, signoff.period_end)
         if statements_path.exists() or signoff_path.exists():
             raise ReleaseStoreError(
                 f"{statements_path.parent / signoff.period_end.isoformat()}.* already exists; "
                 "releases are never overwritten"
             )
+        self._write_pair(fs, signoff, statements_path, signoff_path)
+        return statements_path, signoff_path
+
+    def publish(
+        self, fs: FinancialStatements, signoff: SignOff, mappings: ClientMappings
+    ) -> tuple[Path, Path, Path]:
+        """Publish all three files with one same-volume directory rename."""
+        if (mappings.client_id, mappings.period_end, mappings.version) != (
+            signoff.client_id,
+            signoff.period_end,
+            signoff.mapping_version,
+        ):
+            raise ReleaseStoreError("the mappings do not match the sign-off")
+        folder = self.client_dir(signoff.client_id)
+        period = signoff.period_end.isoformat()
+        target = folder / period
+        duplicate = "This period already exists; signed releases are never overwritten."
+        if target.exists() or (folder / f"{period}.signoff.yaml").exists():
+            raise ReleaseStoreError(duplicate)
+        statements_name = f"{period}.statements.json"
+        signoff_name = f"{period}.signoff.yaml"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=folder, prefix=".pending-") as stage_name:
+                stage = Path(stage_name)
+                _write_atomic(stage / "mappings.yaml", to_yaml(mappings))
+                self._write_pair(fs, signoff, stage / statements_name, stage / signoff_name)
+                # A concurrent winner has a non-empty directory, which rename cannot replace.
+                stage.rename(target)
+        except OSError as exc:
+            if target.is_dir():
+                raise ReleaseStoreError(duplicate) from exc
+            raise ReleaseWriteError(
+                "Could not save the release. Check disk access and retry."
+            ) from exc
+        return target / "mappings.yaml", target / statements_name, target / signoff_name
+
+    @staticmethod
+    def _write_pair(
+        fs: FinancialStatements, signoff: SignOff, statements_path: Path, signoff_path: Path
+    ) -> None:
+        if signoff.statements_sha256 != statements_digest(fs):
+            raise ReleaseStoreError(
+                "the sign-off's statements digest does not match the statements"
+            )
+        if signoff.period_end != fs.period_end:
+            raise ReleaseStoreError("the sign-off's period end does not match the statements")
         _write_atomic(statements_path, fs.model_dump_json(indent=1) + "\n")
         header = (
             f"# Sign-off of client {signoff.client_id!r} for the period ending "
@@ -134,7 +195,6 @@ class ReleaseStore:
             default_flow_style=False,
         )
         _write_atomic(signoff_path, header + body)
-        return statements_path, signoff_path
 
     def load(self, client_id: str, period_end: date) -> Release:
         statements_path, signoff_path = self.paths(client_id, period_end)

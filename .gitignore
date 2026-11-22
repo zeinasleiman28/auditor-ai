@@ -12,6 +12,7 @@ data/private/*
 *.csv
 !data/synthetic/**/*.csv
 !data/synthetic/**/*.xlsx
+!data/synthetic/**/*.xls
 
 # --- Python ---
 __pycache__/
@@ -49,3 +50,6 @@ Thumbs.db
 # --- Local audit notes and Claude outputs (never committed) ---
 AUDIT*.md
 Claude outputs/
+
+# --- graphify code map (local, rebuild with `graphify update .`) ---
+graphify-out/

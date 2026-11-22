@@ -5,6 +5,8 @@ import json
 import re
 import shutil
 import socket
+import subprocess
+import sys
 import urllib.error
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -256,6 +258,56 @@ def review(answers: list[str], *argv: str) -> tuple[int, str, str]:
 
 
 REVIEW_ARGS = ("review", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal")
+
+
+@pytest.mark.parametrize("interrupt_after", ["mappings.yaml", ".statements.json", ".signoff.yaml"])
+def test_interrupted_signoff_can_restart_and_publish_once(
+    private_dir: Path, truth_file: Path, interrupt_after: str
+) -> None:
+    """Kill the writer after a real file write. No finally block can clean up for it."""
+    child = """
+import os, sys
+from auditor_ai import cli
+from auditor_ai.config import Settings
+from auditor_ai.review import store
+Settings.model_config["env_file"] = None
+boundary = sys.argv.pop(1)
+write = store._write_atomic
+def interrupted(path, text):
+    write(path, text)
+    if path.name.endswith(boundary):
+        os._exit(76)
+store._write_atomic = interrupted
+sys.exit(cli.main())
+"""
+    args = (*REVIEW_ARGS, "--reviewer", "Zeina", "--mappings", str(truth_file))
+    stopped = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", child, interrupt_after, *args],
+        input="y\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert stopped.returncode == 76, stopped.stderr
+    store = MappingStore.from_settings()
+    releases = ReleaseStore.from_settings()
+    assert releases.periods("sample_sal") == []
+    assert store.load_latest("sample_sal") is None
+    code, out, _ = run("run", *REVIEW_ARGS[1:])
+    assert code == EXIT_BLOCKED
+    assert "No saved mappings" in out
+    code, _, err = review(["y"], *args)
+    assert code == EXIT_READY, err
+    period = date(2025, 12, 31)
+    assert releases.periods("sample_sal") == store.periods("sample_sal") == [period]
+    release = releases.load("sample_sal", period)
+    assert release.signoff.mapping_version == store.load("sample_sal", period).version
+    assert release.statements.profit == 44000
+    code, _, err = review(["y"], *args)
+    assert code == EXIT_USAGE
+    assert "never overwritten" in err
+    assert release == releases.load("sample_sal", period)
 
 
 def test_review_signs_off_saves_and_exports(
@@ -881,6 +933,19 @@ SERVE_ARGS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def default_port_is_never_probed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests that keep the default port pass while the real app holds 8765 on this
+    computer. The busy-port tests use a port of their own, so they still run the real check."""
+    real = cli_module._check_port_is_free
+
+    def check(host: str, port: int) -> None:
+        if port != 8765:
+            real(host, port)
+
+    monkeypatch.setattr(cli_module, "_check_port_is_free", check)
+
+
 @pytest.fixture
 def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     opened: list[str] = []
@@ -1438,9 +1503,14 @@ def save_last_period(lines: dict[str, str]) -> None:
     ]
     approval = Approval.model_validate({"by": "Zeina", "at": "2025-03-01T10:00:00+02:00"})
     taxonomy = load_framework("ifrs_full")
-    MappingStore.from_settings().save(
-        save_final_mappings(decisions, tb, "sample_sal", taxonomy, approval)
-    )
+    # A complete release from the older, flat-file layout remains reusable.
+    mappings = save_final_mappings(decisions, tb, "sample_sal", taxonomy, approval)
+    MappingStore.from_settings().save(mappings)
+    session = cli_module.ReviewSession(tb, decisions, taxonomy, "Zeina", "sample_sal")
+    released = session.release()
+    assert released.statements is not None
+    signoff = session.sign_off(released, mappings, approval.at)
+    ReleaseStore.from_settings().save(released.statements, signoff)
 
 
 def test_an_upload_for_a_known_client_knows_last_periods_lines(
@@ -1463,6 +1533,19 @@ def test_an_upload_for_a_known_client_knows_last_periods_lines(
     assert len(uploaded.session.decisions) == 19  # every account reused from last period
     resumed = workspace.pipeline.resume(snapshot(uploaded), token="a-new-key")  # noqa: S106
     assert resumed.last_lines == dict(truth)
+
+
+def test_an_orphan_from_an_older_failed_signoff_is_never_reused(private_dir: Path) -> None:
+    truth = load_truth(FIXTURES / f"tb_small_usd{TRUTH_SUFFIX}").mappings
+    save_last_period(dict(truth))
+    period = date(2024, 12, 31)
+    releases = ReleaseStore.from_settings()
+    statements, signoff = releases.paths("sample_sal", period)
+    signoff.unlink()
+    statements.unlink()
+    code, out, _ = run("run", *REVIEW_ARGS[1:])
+    assert code == EXIT_BLOCKED
+    assert "No saved mappings" in out
 
 
 def test_a_first_year_client_has_no_last_period(

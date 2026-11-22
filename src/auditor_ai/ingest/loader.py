@@ -54,6 +54,7 @@ from auditor_ai.ingest.amounts import ENGLISH, AmountError, NumberFormat, parse_
 from auditor_ai.ingest.headers import HeaderError, HeaderMap, find_header, normalize_header
 from auditor_ai.ingest.reader import (
     CSV_DELIMITERS,
+    XLS_SUFFIX,
     RawRow,
     RawSheet,
     ReadError,
@@ -61,6 +62,7 @@ from auditor_ai.ingest.reader import (
     decode_csv,
     read_csv,
     read_excel,
+    read_xls,
 )
 
 MAX_REPORTED_ERRORS = 50
@@ -195,12 +197,22 @@ def _read_csv_with_header(path: Path, encoding: str) -> tuple[RawSheet, HeaderMa
 
 def _read(path: Path, options: IngestOptions) -> tuple[RawSheet, HeaderMap, list[IngestNote]]:
     notes: list[IngestNote] = []
-    if check_file(path) == ".csv":
+    suffix = check_file(path)
+    if suffix == ".csv":
         sheet, header, delimiter = _read_csv_with_header(path, options.encoding)
         notes.append(IngestNote(row=None, message=f"CSV delimiter: {DELIMITER_NAMES[delimiter]}"))
     else:
-        sheet = read_excel(path, options.sheet)
+        read = read_xls if suffix == XLS_SUFFIX else read_excel
+        sheet = read(path, options.sheet)
         header = find_header([r.cells for r in sheet.rows])
+        if not sheet.formulas_reported:
+            notes.append(
+                IngestNote(
+                    row=None,
+                    message="old .xls file: formula results cannot be told apart from typed "
+                    "values, so they are used without a note per cell",
+                )
+            )
         notes += [
             IngestNote(
                 row=None, message=f"column {get_column_letter(c + 1)} is hidden in the workbook"

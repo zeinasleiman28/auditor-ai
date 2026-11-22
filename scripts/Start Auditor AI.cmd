@@ -4,10 +4,9 @@ rem It checks that the two things the install needs are there, starts the review
 rem from the project folder with the model on this machine, and the browser opens on the
 rem start screen, where the file is uploaded.
 cd /d "%~dp0.."
-where uv >nul 2>nul
-if errorlevel 1 (
-  echo The program "uv" is not installed, or Windows cannot find it.
-  echo Do step 1 of docs\firm-deployment.md, then double-click this file again.
+if not exist ".venv\Scripts\python.exe" (
+  echo The project environment is missing.
+  echo Do step 4 of docs\firm-deployment.md, then double-click this file again.
   pause
   exit /b 1
 )
@@ -18,8 +17,12 @@ if not exist ".env" (
   exit /b 1
 )
 set AUDITOR_AI_LLM_BACKEND=local
+set AUDITOR_AI_CLOUD_LLM_ENABLED=false
+set AUDITOR_AI_LLM_BATCH_SIZE=10
+set AUDITOR_AI_LOCAL_LLM_TIMEOUT_SECONDS=900
 echo Keep this window open while you work. Close it once you have signed off.
-uv run auditor-ai serve --agent
+echo AI review uses 10 accounts per request and allows 900 seconds on this computer.
+".venv\Scripts\python.exe" -m auditor_ai.local_start
 if errorlevel 1 (
   echo.
   echo The program has stopped. If you did not close it yourself, show the lines above

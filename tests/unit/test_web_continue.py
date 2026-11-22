@@ -203,6 +203,35 @@ def finish(client: TestClient) -> dict[str, Any]:
     return {"release": release, "trail": trail(client), "paths": signed.json()}
 
 
+def test_failed_publish_resumes_and_retries_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, first = opened(tmp_path)
+    start(first)
+    approve_everything(first)
+    body = {"reviewer": "Zeina", "confirm": True}
+    decisions = trail(first)
+
+    def disk_failure(source: Path, target: Path) -> None:
+        raise OSError("synthetic disk write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", disk_failure)
+        failed = first.post("/api/sign-off", json=body)
+    assert failed.status_code == 503
+    assert "retry" in failed.json()["message"]
+    workspace, restarted = opened(tmp_path)
+    assert restarted.post("/api/saved-review/continue").status_code == 200
+    assert trail(restarted) == decisions
+    assert workspace.state is not None
+    state = workspace.state
+    assert state.store.load_latest(state.session.client_id) is None
+    assert restarted.post("/api/sign-off", json=body).status_code == 200
+    assert restarted.post("/api/sign-off", json=body).status_code == 409
+    assert state.releases.periods(state.session.client_id) == [state.session.tb.period_end]
+    assert restarted.get("/api/workbook").status_code == 200
+
+
 def test_resume_then_sign_off_matches_the_uninterrupted_run(
     tmp_path: Path, prior: PriorYear
 ) -> None:

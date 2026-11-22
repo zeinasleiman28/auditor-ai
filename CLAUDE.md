@@ -153,7 +153,8 @@ Run `uv run poe check` before declaring any change done.
 
 - The LLM never sees amounts either: the payload per account is exactly
   `{code, name, balance_side, currency}`.
-- Approved dependencies so far: `fastapi`, `uvicorn` (runtime), `httpx`, `playwright` (dev).
+- Approved dependencies so far: `fastapi`, `uvicorn`, `xlrd` (runtime), `httpx`, `playwright`,
+  `types-xlrd` (dev).
   Anything else still needs Zeina's decision.
 - Nothing under `data/private/`, `evals/results/` or `.env` is ever committed,
   read into a prompt, or logged.

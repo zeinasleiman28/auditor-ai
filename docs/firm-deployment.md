@@ -94,6 +94,16 @@ Once steps 1 to 6 are done, nobody needs PowerShell again. `scripts\Start Audito
 starts the review program with the model on this machine and opens the browser on the start
 screen, where the trial balance is chosen and uploaded.
 
+The launcher uses the installed `.venv` directly. If the standard local Ollama service is
+stopped, it starts the already-installed program hidden and bound to `127.0.0.1:11434`, then
+checks that the configured model is installed. It never installs software or pulls models.
+Custom LAN endpoints must already be running. The launcher explicitly uses 10 accounts per
+request and a 900-second timeout, overriding older `.env` batch/timeout values for that run.
+These choices are printed in its window. No external provider is used.
+
+If AI review is unavailable, `scripts\Start Auditor AI Manual.cmd` opens the same upload,
+review, recovery, checks and sign-off workflow with manual account mapping.
+
 1. In the project folder, open `scripts`, right-click **Start Auditor AI.cmd**, choose
    **Send to → Desktop (create shortcut)**. Rename the shortcut if you like.
 2. Double-click the shortcut. A black window opens and says `Keep this window open while you
@@ -167,8 +177,11 @@ signed statements and the sign-off records go under `data\private\` exactly as i
 
 11. **After the sign-off**, the terminal prints `agent: N accounts, ... trace <id>` on its
     last line and three files exist under `data\private\`:
-    `mappings\<client-id>\<version>.yaml`, `releases\<client-id>\<period>.statements.json`,
-    `releases\<client-id>\<period>.signoff.yaml`, plus the exported workbook. Check:
+    `releases\<client-id>\<period>\` contains `mappings.yaml`, `<period>.statements.json`
+    and `<period>.signoff.yaml`. Earlier signed periods can still be read from the old
+    layout. If sign-off fails, continue the saved review and retry. A hard stop can leave
+    a private `.pending-*` folder which the application ignores. The exported workbook is
+    written separately. Check:
     ```powershell
     git status --short
     ```

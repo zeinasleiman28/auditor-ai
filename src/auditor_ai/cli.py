@@ -332,6 +332,19 @@ class RunContext:
     store: MappingStore
     releases: ReleaseStore
 
+    def signed_mappings(self, client: str) -> ClientMappings | None:
+        for period in reversed(self.store.periods(client)):
+            mappings = self.store.load(client, period)
+            _, signoff_path = self.releases.paths(client, period)
+            if not signoff_path.is_file():
+                # Older versions could leave a valid mappings file after a failed sign-off.
+                continue
+            release = self.releases.load(client, period)
+            if release.signoff.mapping_version != mappings.version:
+                raise SavedMappingsError("saved mappings do not match the signed version")
+            return mappings
+        return None
+
 
 def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[MappingDecision]:
     try:
@@ -459,7 +472,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, 
     and the accountant chose to go on without them), and says so.
     """
     decisions: list[MappingDecision] = []
-    saved = ctx.store.load_latest(args.client) if use_saved else None
+    saved = ctx.signed_mappings(args.client) if use_saved else None
     if not use_saved:
         print(
             f"Saved mappings for client {args.client!r} could not be read and were not used.",
@@ -923,7 +936,7 @@ class CliPipeline:
         state.agent_ran = saved.agent_ran
         without = any(event.action == WITHOUT_LAST_PERIOD for event in saved.events)
         if not without:  # the choice to go on without last period's file holds on resume
-            state.last_lines = _last_lines(self.ctx.store.load_latest(saved.client_id))
+            state.last_lines = _last_lines(self.ctx.signed_mappings(saved.client_id))
         return state
 
 

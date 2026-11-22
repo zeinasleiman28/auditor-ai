@@ -608,7 +608,7 @@ def test_a_store_that_refuses_the_save_is_409_without_the_path(
     ``SavedMappingsError`` naming the path, which holds the client id. The route must turn it
     into a 409 with a constant message, so nothing reaches uvicorn's error log or the page."""
     state = make_state(make_session(sample_tb, sample_truth, ifrs), ifrs, tmp_path)
-    existing = state.store.path_for("sample_sal", sample_tb.period_end)
+    _, existing = state.releases.paths("sample_sal", sample_tb.period_end)
     existing.parent.mkdir(parents=True)
     existing.write_text("client_id: sample_sal", encoding="utf-8")
     client = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
@@ -620,7 +620,7 @@ def test_a_store_that_refuses_the_save_is_409_without_the_path(
     assert str(tmp_path) not in reply.text
     assert state.signed is None
     assert client.get("/api/engagement").json()["signed"] is False
-    assert not (tmp_path / "private" / "releases").exists()  # refused before any release write
+    assert list(existing.parent.iterdir()) == [existing]
 
 
 def _walk(node: Any, path: str = "") -> list[tuple[str, Any]]:

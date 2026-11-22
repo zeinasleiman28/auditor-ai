@@ -167,7 +167,8 @@ def test_statements_that_are_not_text_do_not_break_the_start_screen(tmp_path: Pa
     start(client)
     sign_off(client)
     assert client.post("/api/new").status_code == 200
-    releases = tmp_path / "private" / "releases" / "sample_sal"
+    releases = tmp_path / "private" / "releases" / "sample_sal" / "2025-12-31"
+    assert (releases / "2025-12-31.statements.json").is_file()  # the file really is damaged
     (releases / "2025-12-31.statements.json").write_bytes(b"\xff\xfe\xfa not text")
     status = client.get("/api/status")
     assert status.status_code == 200

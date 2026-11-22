@@ -311,9 +311,9 @@ def test_08_sign_off_refuses_a_wrong_name_then_locks_the_session(
 def test_09_three_files_under_the_private_folder(seeded_server: Served, private_dir: Path) -> None:
     period = seeded_server.state.session.tb.period_end.isoformat() if seeded_server.state else ""
     files = [
-        private_dir / "mappings" / CLIENT / f"{period}.yaml",
-        private_dir / "releases" / CLIENT / f"{period}.statements.json",
-        private_dir / "releases" / CLIENT / f"{period}.signoff.yaml",
+        private_dir / "releases" / CLIENT / period / "mappings.yaml",
+        private_dir / "releases" / CLIENT / period / f"{period}.statements.json",
+        private_dir / "releases" / CLIENT / period / f"{period}.signoff.yaml",
     ]
     for path in files:
         assert path.is_file(), path

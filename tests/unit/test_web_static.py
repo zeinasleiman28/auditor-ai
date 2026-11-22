@@ -157,7 +157,7 @@ def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker()
         "f-parents",
     ):
         assert f'id="{field}"' in start, field
-    assert re.search(r'<input[^>]*id="f-file"[^>]*accept="\.csv,\.xlsx"', start)
+    assert re.search(r'<input[^>]*id="f-file"[^>]*accept="\.csv,\.xlsx,\.xls"', start)
     assert start.count("btn-accent") == 1  # one primary button on the screen
     assert 'id="start-button"' in start
     assert "<details" in start  # the rarely needed options are folded away

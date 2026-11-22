@@ -88,16 +88,28 @@
 <div class="toast hidden" id="toast" role="alert"></div>
 
 <div class="start hidden" id="start">
-  <div class="card">
+  <div class="setup-layout">
+    <aside class="setup-sidebar" aria-label="Review steps">
+      <div class="setup-brand"><span class="mark" aria-hidden="true">A</span><span id="start-brand">Review</span></div>
+      <ol class="setup-steps">
+        <li aria-current="step"><span>1</span> Import trial balance</li>
+        <li><span>2</span> Review account mappings</li>
+        <li><span>3</span> Sign off and download</li>
+      </ol>
+    </aside>
+    <main class="setup-content">
     <h1>Review a trial balance</h1>
-    <p class="lead">Choose the trial balance export, fill in the client and the period, then press Start.</p>
+    <p class="lead">Choose the trial balance export and enter the engagement details.</p>
     <p class="notice hidden" id="start-notice" role="alert"></p>
     <form id="start-form" autocomplete="off">
       <label class="drop" id="drop">
-        <input id="f-file" type="file" accept=".csv,.xlsx">
-        <span class="drop-text"><b>Drop the file here</b> or <span class="link">choose a file</span></span>
-        <span class="drop-name" id="drop-name">No file chosen yet. Excel (.xlsx) or CSV.</span>
+        <input id="f-file" type="file" accept=".csv,.xlsx,.xls">
+        <span class="upload-icon" aria-hidden="true">&#8593;</span>
+        <span class="drop-text"><span class="link">Choose a file</span> or drag it here</span>
+        <span class="drop-name" id="drop-name" aria-live="polite">Excel (.xlsx or .xls) or CSV</span>
       </label>
+      <section class="setup-details" aria-labelledby="setup-details-title">
+      <h2 id="setup-details-title">Engagement details</h2>
       <label class="known hidden" id="known-row">A client signed off before<select id="f-known"></select></label>
       <div class="fields">
         <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
@@ -116,8 +128,10 @@
           <label class="check"><input id="f-parents" type="checkbox" checked> Skip summary accounts that repeat their sub-accounts</label>
         </div>
       </details>
-      <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Start</button></div>
+      </section>
+      <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Start review <span aria-hidden="true">&#8594;</span></button></div>
     </form>
+    </main>
   </div>
 </div>
 

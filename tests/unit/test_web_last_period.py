@@ -63,7 +63,9 @@ def test_a_client_whose_last_statements_cannot_be_read_is_listed_by_its_code(
     sign_off(client)
     assert client.post("/api/new").status_code == 200
     releases = tmp_path / "private" / "releases"
-    (releases / "sample_sal" / "2025-12-31.statements.json").write_text("{", encoding="utf-8")
+    statements = releases / "sample_sal" / "2025-12-31" / "2025-12-31.statements.json"
+    assert statements.is_file()  # the file really is damaged
+    statements.write_text("{", encoding="utf-8")
     (releases / "not a client id").mkdir()  # a stray folder is not a client
     (releases / "empty_client").mkdir()  # nothing signed there
     assert client.get("/api/status").json()["clients"] == [

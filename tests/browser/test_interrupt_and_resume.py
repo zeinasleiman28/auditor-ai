@@ -12,17 +12,19 @@ import os
 import shutil
 import tempfile
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
+from openpyxl import load_workbook
 
 from auditor_ai import cli
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.mapping import local_client as local_client_module
 
 playwright_api = pytest.importorskip("playwright.sync_api")
-from test_upload_to_sign_off import ENV, UNSURE, FakeLocalModel, wait_toast  # noqa: E402
+from test_upload_to_sign_off import ENV, TRUTH, UNSURE, FakeLocalModel, wait_toast  # noqa: E402
 
 from conftest import FIXTURE, REPO, ServerThread, free_port, wait_until_up  # noqa: E402
 
@@ -47,11 +49,13 @@ class Program:
     def __init__(self) -> None:
         self.thread: ServerThread | None = None
 
-    def start(self) -> str:
+    def start(self, *, agent: bool = True) -> str:
         port = free_port()
         thread = ServerThread()
         out, err = io.StringIO(), io.StringIO()
-        argv = ["serve", "--agent", "--no-browser", "--port", str(port)]
+        argv = ["serve", "--no-browser", "--port", str(port)]
+        if agent:
+            argv.append("--agent")
         thread.start(lambda: cli.main(argv, out=out, err=err, runner=thread.runner))
         wait_until_up(port)
         self.thread = thread
@@ -144,6 +148,13 @@ def decide_half_then_lose_the_program(page: Any, program: Program) -> dict[str, 
     shot(page, "03-review-queue")
     total = counts(page)["all"]
     assert total == 19
+    page.click('#rows .row[data-code="622"]')
+    page.keyboard.press("e")
+    page.wait_for_selector("#pick-q")
+    page.fill("#edit-note", "Rent classified as other operating expense for this demonstration")
+    page.click('#panel .popt[data-line="pl.other_expense_by_function"]')
+    page.click('button[data-act="save-edit"]')
+    wait_toast(page, "622 changed")
     approve_groups(page, at_most=6)
     before = counts(page)
     assert 6 <= before["approved"] < total
@@ -173,6 +184,11 @@ def continue_after_a_restart(page: Any, program: Program, before: dict[str, int]
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_selector("#rows .row")
     assert counts(page) == before  # every decision is back
+    page.click('#tabs .tab[data-tab="approved"]')
+    page.click('#rows .row[data-code="622"]')
+    page.wait_for_selector('#panel .p-title .code:text-is("622")')
+    assert "Rent classified as other operating expense" in page.inner_text("#panel")
+    page.click('#tabs .tab[data-tab="check"]')
     assert page.inner_text("#eng-entity") == ENTITY
     shot(page, "07-review-continued")
 
@@ -230,6 +246,21 @@ def download_both_files(page: Any, tmp_path: Path) -> None:
     workbook = tmp_path / excel.value.suggested_filename
     excel.value.save_as(str(workbook))
     assert workbook.read_bytes().startswith(b"PK")
+    book = load_workbook(workbook, data_only=True)
+    values = {
+        row[1]: Decimal(str(row[2]))
+        for sheet in book.worksheets[1:3]
+        for row in sheet.iter_rows(min_row=2, values_only=True)
+        if row[1] and isinstance(row[2], (int, float))
+    }
+    assert values["sofp.assets"] == Decimal("135000")
+    assert values["sofp.liabilities"] == Decimal("31000")
+    assert values["sofp.equity_including_profit"] == Decimal("104000")
+    assert values["pl.profit_loss"] == Decimal("44000")
+    assert values["pl.other_expense_by_function"] == Decimal("8000")
+    mapping = next(row for row in book["Mappings"].values if row[0] == "622")
+    assert mapping[2:4] == ("pl.other_expense_by_function", "approved")
+    book.close()
     wait_toast(page, "Excel file downloaded")
     with page.expect_download() as summary:
         page.click("#so-summary")
@@ -238,7 +269,7 @@ def download_both_files(page: Any, tmp_path: Path) -> None:
     summary.value.save_as(str(report))
     text = report.read_text(encoding="utf-8")
     assert "Accounts: 19" in text
-    assert "Suggestions changed by the accountant: 0" in text
+    assert "Suggestions changed by the accountant: 1" in text
     for private in (ENTITY, "Sample", CLIENT, "tb_small_usd", "Zeina", "135000", "2025"):
         assert private not in text, private
     wait_toast(page, "Run summary downloaded")
@@ -297,5 +328,58 @@ def test_an_unfinished_review_can_be_discarded_after_one_question(
     page.wait_for_selector("#start:not(.hidden)")
     assert page.is_hidden("#unfinished")
     page.reload()
-    page.wait_for_selector("#start:not(.hidden)")  # still nothing to continue after a reload
+    page.wait_for_selector("#start:not(.hidden)")
     assert page.is_hidden("#unfinished")
+
+
+def test_manual_review_without_a_model(page: Any, program: Program, tmp_path: Path) -> None:
+    """The usable fallback when the local model is unavailable; no model is called."""
+    page.goto(program.start(agent=False))
+    page.wait_for_selector("#start:not(.hidden)")
+    broken = tmp_path / "broken.csv"
+    broken.write_text("code,name,debit,credit\n512,Bank,wrong,0\n", encoding="utf-8")
+    page.set_input_files("#f-file", str(broken))
+    page.fill("#f-entity", ENTITY)
+    page.fill("#f-client", CLIENT)
+    page.fill("#f-start", "2025-01-01")
+    page.fill("#f-end", "2025-12-31")
+    page.fill("#f-currency", "USD")
+    page.fill("#f-reviewer", "Zeina")
+    page.click("#start-button")
+    page.wait_for_selector("#try-again")
+    assert "2" in page.inner_text(".problems")
+    page.click("#try-again")
+    page.set_input_files("#f-file", str(FIXTURE))
+    page.click("#start-button")
+    page.wait_for_selector("#tabs .tab.active")
+    page.click('#tabs .tab[data-tab="none"]')
+    for index, (code, line) in enumerate(TRUTH.items()):
+        page.click(f'#rows .row[data-code="{code}"]')
+        page.keyboard.press("e")
+        page.wait_for_selector("#pick-q")
+        page.fill("#edit-note", "Checked against the synthetic reference mapping")
+        page.click(f'#panel .popt[data-line="{line}"]')
+        page.click('button[data-act="save-edit"]')
+        wait_toast(page, f"{code} changed")
+        if index == 7:
+            program.stop()
+            page.goto(program.start(agent=False))
+            page.wait_for_selector("#saved-continue")
+            page.click("#saved-continue")
+            page.wait_for_selector("#tabs .tab.active")
+            assert counts(page)["approved"] == 8
+            page.click('#tabs .tab[data-tab="none"]')
+    read_the_statements_and_sign(page)
+    with page.expect_download() as download:
+        page.click("#so-download")
+    target = tmp_path / "manual.xlsx"
+    download.value.save_as(str(target))
+    book = load_workbook(target, data_only=True)
+    mappings = {row[0]: row[2] for row in list(book["Mappings"].values)[1:]}
+    assert mappings == TRUTH
+    values = {row[1]: row[2] for row in book.worksheets[1].values if row[1]}
+    assert Decimal(str(values["sofp.assets"])) == Decimal("135000")
+    assert Decimal(str(values["sofp.liabilities"])) + Decimal(
+        str(values["sofp.equity_including_profit"])
+    ) == Decimal("135000")
+    book.close()

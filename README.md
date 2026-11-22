@@ -26,6 +26,8 @@ alone is enough: every command below then works with no `.env` present (the agen
 off until `AUDITOR_AI_LLM_BACKEND` is set). Verified from a fresh clone on 9 Nov 2026
 (`docs/increments/finish-log.md`).
 
+Optional dev tool: [graphify](https://github.com/Graphify-Labs/graphify) builds a local code map for coding agents (`uv tool install graphifyy`, then `graphify update .`); nothing in the project needs it. If you re-run `graphify install --project --platform codex`, delete the `.codex/hooks.json` it writes: its hook does nothing and fails where graphify is not installed.
+
 ## Checks
 
 | Command | What it does |

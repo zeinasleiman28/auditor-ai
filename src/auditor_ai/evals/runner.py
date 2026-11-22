@@ -35,6 +35,7 @@ from typing import Any, TextIO
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import TrialBalance, TrialBalanceRow
 from auditor_ai.evals.clients import LOCAL_PRICE_KEY, OracleClient, Timed, cost_usd
+from auditor_ai.evals.errors import ErrorRow, error_rows, is_synthetic, write_errors
 from auditor_ai.evals.metrics import FixtureScore, Totals, rare_lines, score_fixture, totals
 from auditor_ai.ingest import load_trial_balance
 from auditor_ai.mapping import (
@@ -79,6 +80,8 @@ PRIOR_YEAR_FROM = "tb_prior_year_2024"
 PRIOR_YEAR_TO = "tb_current_year_2025"
 PRIOR_YEAR_CLIENT = "two_years_sal"
 """The two-year fixture pair behind ``--client prior-year``."""
+ERRORS_DIR = Path("evals/errors")
+"""Where the per-account error file of a synthetic run goes: committed, one per client name."""
 
 
 class EvalUsageError(ValueError):
@@ -203,7 +206,15 @@ class Harness:
     """The client's name, recorded on every batch record."""
 
 
-def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Harness) -> FixtureRun:
+def run_fixture(
+    truth: FixtureTruth,
+    client: LLMClient,
+    model: str,
+    harness: Harness,
+    errors: list[ErrorRow] | None = None,
+) -> FixtureRun:
+    """One fixture through the agent. ``errors``, when given, receives the accounts it got
+    wrong: kept out of the returned record, which goes into a report that holds no name."""
     tb = _ingest(truth, harness.directory)
     proposer = AgentProposer(
         client,
@@ -225,6 +236,9 @@ def run_fixture(truth: FixtureTruth, client: LLMClient, model: str, harness: Har
         abstained={a.code for a in result.abstained},
         split=truth.split,
     )
+    if errors is not None:
+        names = {row.account_code: row.account_name for row in tb.rows}
+        errors += error_rows(truth.mappings, truth.acceptable, names, triaged)
     released = try_release(tb, mapping_decisions(truth, tb), harness.taxonomy)
     return FixtureRun(
         score=score,
@@ -335,7 +349,7 @@ def _report(
     )
 
 
-def run_evals(  # noqa: PLR0913 (the five original inputs plus the local client, keyword-only)
+def run_evals(  # noqa: PLR0913 (the five original inputs plus two keyword-only extras)
     client_for: ClientFor,
     client_name: str,
     model: str,
@@ -343,9 +357,11 @@ def run_evals(  # noqa: PLR0913 (the five original inputs plus the local client,
     directory: Path | None = None,
     *,
     local: LocalClient | None = None,
+    errors: list[ErrorRow] | None = None,
 ) -> EvalReport:
     """Every evaluable fixture through ``client_for``; ``local`` names the local client when
-    that is what ``client_for`` returns, so the report records its wire shape and zero cost."""
+    that is what ``client_for`` returns, so the report records its wire shape and zero cost.
+    ``errors``, when given, receives the accounts the run got wrong (see ``evals/errors.py``)."""
     s = settings or get_settings()
     corpus = _load_corpus(s, directory)
     chosen = evaluable(corpus.truths)
@@ -361,7 +377,7 @@ def run_evals(  # noqa: PLR0913 (the five original inputs plus the local client,
         backend=client_name,
     )
     system = system_prompt(corpus.taxonomy, corpus.rules, harness.prompt)
-    runs = [run_fixture(t, client_for(t), model, harness) for t in chosen]
+    runs = [run_fixture(t, client_for(t), model, harness, errors) for t in chosen]
     api = None if local is None else local.api
     return _report(client_name, model, corpus, runs, _Provenance(system, api))
 
@@ -621,7 +637,9 @@ def _choose(args: argparse.Namespace, settings: Settings) -> _Chosen:
     return _Chosen(same_client(adapter), adapter.model)
 
 
-def _run(args: argparse.Namespace, settings: Settings, out: TextIO) -> EvalReport | int:
+def _run(
+    args: argparse.Namespace, settings: Settings, out: TextIO, errors: list[ErrorRow]
+) -> EvalReport | int:
     if args.smoke and args.client != "local":
         raise EvalUsageError("--smoke needs --client local")
     if args.client == "prior-year":
@@ -629,7 +647,34 @@ def _run(args: argparse.Namespace, settings: Settings, out: TextIO) -> EvalRepor
     chosen = _choose(args, settings)
     if args.smoke and chosen.local is not None:
         return run_smoke(chosen.local, settings, out)
-    return run_evals(chosen.client_for, args.client, chosen.model, settings, local=chosen.local)
+    return run_evals(
+        chosen.client_for,
+        args.client,
+        chosen.model,
+        settings,
+        local=chosen.local,
+        errors=errors,
+    )
+
+
+def _write_error_file(
+    client: str, report: EvalReport, settings: Settings, rows: list[ErrorRow], out: TextIO
+) -> None:
+    """The committed list of wrong accounts, for a dataset that says it is synthetic only."""
+    if not is_synthetic(settings.synthetic_dir):
+        print("No error file: this dataset is not marked synthetic.", file=out)
+        return
+    target = ERRORS_DIR / f"{client}.json"
+    write_errors(
+        target,
+        client=client,
+        model=report.model,
+        prompt_version=report.prompt_version,
+        dataset_sha256=report.dataset_sha256,
+        rows=rows,
+    )
+    noun = "account" if len(rows) == 1 else "accounts"
+    print(f"Error file written to {target} ({len(rows)} {noun})", file=out)
 
 
 def main(
@@ -637,8 +682,9 @@ def main(
 ) -> int:
     args = build_parser().parse_args(argv)
     settings = get_settings()
+    errors: list[ErrorRow] = []
     try:
-        outcome = _run(args, settings, out)
+        outcome = _run(args, settings, out, errors)
     except (EvalUsageError, LLMError, PromptError) as exc:
         print(f"error: {exc}", file=err)
         return EXIT_USAGE
@@ -655,6 +701,8 @@ def main(
         json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
     print(f"Report written to {target}", file=out)
+    if args.client != "prior-year":  # that row scores saved mappings, not a model
+        _write_error_file(args.client, report, settings, errors, out)
     return EXIT_UNDETECTED if report.totals.undetected_errors else EXIT_OK
 
 

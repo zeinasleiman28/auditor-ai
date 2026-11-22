@@ -767,7 +767,7 @@
   }));
 
   // ---------- start screen, progress and failure (increment 6) ----------
-  const NO_FILE_YET = "No file chosen yet. Excel (.xlsx) or CSV.";
+  const NO_FILE_YET = "Excel (.xlsx or .xls) or CSV";
 
   function uploadRequest(file, fields) {
     // The file travels as the raw body; the fields and the file's name as query parameters.
@@ -867,7 +867,10 @@
   async function refreshStatus() {
     clearTimeout(statusTimer);
     const status = await api("GET", "/api/status");
-    if (status.app_name) { $("brand").textContent = status.app_name; }
+    if (status.app_name) {
+      $("brand").textContent = status.app_name;
+      $("start-brand").textContent = status.app_name;
+    }
     S.saved = status.saved || null;
     S.notice = status.notice || "";
     S.clients = status.clients || [];
