@@ -66,3 +66,12 @@ class FinancialStatements(BaseModel):
     def figures_by_id(self) -> dict[str, StatementFigure]:
         """Every computed figure, keyed by figure id."""
         return {fig.figure_id: fig for s in self.statements for fig in s.figures}
+
+    def comparable_with(self, other: "FinancialStatements | None") -> bool:
+        """Whether ``other``'s lines mean the same as these, so the two periods can stand
+        side by side: one currency, one framework, one version of its line list."""
+        return other is not None and (
+            other.currency,
+            other.framework,
+            other.taxonomy_version,
+        ) == (self.currency, self.framework, self.taxonomy_version)

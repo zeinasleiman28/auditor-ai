@@ -61,6 +61,7 @@ typecheck = { cmd = "mypy", help = "Type-check src/ with mypy --strict" }
 test = { cmd = "pytest --cov --cov-report=term-missing --cov-report=xml", help = "Run tests with coverage (fails under 95%)" }
 check = { sequence = ["lint", "format-check", "typecheck", "test"], help = "Run every check CI runs" }
 eval = { cmd = "auditor-ai-eval --client oracle", help = "Evaluate the harness on the synthetic set with the oracle (no model)" }
+eval-assistant = { cmd = "python -m auditor_ai.evals.assistant", help = "Run the ten assistant scenarios on their scripts (add --live for the configured model)" }
 
 # ---------------------------------------------------------------------------
 # Ruff

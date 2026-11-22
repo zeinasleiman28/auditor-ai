@@ -67,25 +67,15 @@ class StatementView:
     figures: tuple[FigureRow, ...]
 
 
-def comparable(fs: FinancialStatements, prior: FinancialStatements | None) -> bool:
-    """Whether last period's lines mean the same as this period's, so they can stand side by
-    side: one currency, one framework, one version of its line list."""
-    return prior is not None and (prior.currency, prior.framework, prior.taxonomy_version) == (
-        fs.currency,
-        fs.framework,
-        fs.taxonomy_version,
-    )
-
-
 def comparison_period(fs: FinancialStatements, prior: FinancialStatements | None) -> date | None:
     """The period end of the comparative column, or None when there is none."""
-    return prior.period_end if prior is not None and comparable(fs, prior) else None
+    return prior.period_end if prior is not None and fs.comparable_with(prior) else None
 
 
 def comparison_note(fs: FinancialStatements, prior: FinancialStatements | None) -> str:
     """Why a signed earlier period is not shown beside this one; empty when it is, or when the
     client has none."""
-    return NOT_COMPARABLE if prior is not None and not comparable(fs, prior) else ""
+    return NOT_COMPARABLE if prior is not None and not fs.comparable_with(prior) else ""
 
 
 def statement_views(
@@ -104,7 +94,7 @@ def statement_views(
     names = {row.account_code: row.account_name for row in tb.rows}
     presented = presented_by_account(tb, mappings, taxonomy)
     link = taxonomy.profit_to_equity
-    before = prior if comparable(fs, prior) else None
+    before = prior if fs.comparable_with(prior) else None
     old_lines = before.lines_by_id() if before is not None else {}
     old_figures = before.figures_by_id() if before is not None else {}
 

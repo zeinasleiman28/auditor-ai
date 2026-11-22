@@ -103,6 +103,13 @@ Run `uv run poe check` before declaring any change done.
   and evals only; off unless `AUDITOR_AI_CLOUD_LLM_ENABLED=true` and
   `AUDITOR_AI_LLM_BACKEND=anthropic`) (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
+- `src/auditor_ai/assistant/`: questions about one engagement's figures (ADR 0011).
+  `tools.py` the five read-only lookups (all arithmetic is here, in `Decimal`), `grounding.py`
+  the check that every figure in an answer was looked up, `coordinator.py` the three
+  specialists, the routing, the handoff and the action log, `engagement.py` the frozen
+  snapshot they read. Nothing in it writes; `ACCOUNTANT_ONLY` names what stays with the
+  accountant. `web/asking.py` is its page side (`POST /api/ask`, `GET /api/ask/record`).
+  `poe eval-assistant` runs the ten scenarios of `evals/assistant.py` (implemented).
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
 - `src/auditor_ai/web/`: the browser review queue over `ReviewSession` (ADR 0007): `queue.py`

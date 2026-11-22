@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # is off by default and the cloud adapter refuses to start without it.
     cloud_llm_enabled: bool = False
     """Allow the Anthropic adapter to run. Off: only fake clients in tests and evals."""
+    assistant_cloud_allowed: bool = False
+    """Allow the questions-about-the-figures assistant to use the cloud adapter. The assistant
+    reads amounts, which the mapping agent never does, so the cloud switch alone is not enough
+    for it. Off by default; for synthetic data only, like every cloud use."""
     llm_model: str = "claude-opus-5-5"
     llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
