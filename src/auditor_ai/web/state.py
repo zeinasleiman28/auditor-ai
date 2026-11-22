@@ -30,6 +30,7 @@ from typing import Annotated, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from auditor_ai.assistant import Coordinator
 from auditor_ai.config import get_settings
 from auditor_ai.domain import MappingDecision
 from auditor_ai.domain.text import Label
@@ -156,6 +157,11 @@ class AppState:
     unanswered: tuple[str, ...] = ()
     """Accounts the AI was asked about and gave no answer for; "Try again" asks about those
     of them that still have no decision (``missing_suggestions``)."""
+    assistant: Coordinator | None = None
+    """Answers questions about this review's figures; made on the first question."""
+    asking: threading.Lock = field(default_factory=threading.Lock)
+    """Held while a question is answered: one at a time, so the remembered questions and the
+    record of steps stay in order. Never held together with ``lock``."""
     proposals: tuple[MappingDecision, ...] = field(init=False)
     """The suggestions as they stood when the review opened: what the saved file replays from."""
     classify_seconds: int = field(init=False)

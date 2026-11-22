@@ -705,7 +705,7 @@ console.log(JSON.stringify({{
     assert 'data-doc="doc-statements">Statements<' in out["waiting"]  # no table yet: one entry
 
 
-def test_the_top_bar_has_the_three_sections_and_each_opens_its_part() -> None:
+def test_the_top_bar_has_the_four_sections_and_each_opens_its_part() -> None:
     html = read("index.html")
     nav = re.search(r'<nav class="nav"[^>]*>(.*?)</nav>', html, re.S)
     assert nav is not None
@@ -713,6 +713,7 @@ def test_the_top_bar_has_the_three_sections_and_each_opens_its_part() -> None:
     assert [(i, label.strip()) for i, label in labels] == [
         ("nav-queue", "Data"),
         ("nav-issues", "Issues"),
+        ("nav-ask", "Queries"),
         ("nav-release", "Financial statements"),
     ]
     js = read("app.js")
@@ -720,6 +721,7 @@ def test_the_top_bar_has_the_three_sections_and_each_opens_its_part() -> None:
         'if (t.id === "nav-queue") return showQueue();',
         'if (t.id === "nav-issues") return showIssues();',
         'if (t.id === "nav-release") return showRelease();',
+        'if (t.id === "nav-ask") return showAsk();',
         "if (t.dataset.doc) return openDocument(t.dataset.doc);",
     ):
         assert wired in js, wired  # no button without a job
@@ -729,3 +731,116 @@ def test_the_top_bar_has_the_three_sections_and_each_opens_its_part() -> None:
     for part in ("doc-statements", "doc-checks", "doc-moves", "doc-signoff"):
         assert f'id="{part}"' in release, part
     assert '$("nav-issues-badge")' in release  # the count is redrawn with every change
+
+
+def test_an_answer_is_printed_as_sent_and_says_whose_wording_it_is(tmp_path: Path) -> None:
+    """The page adds nothing to an answer: the wording, the tables and the steps are the
+    server's strings, escaped. Wording that is not the AI's is not presented as a suggestion."""
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("tableHtml")}
+{js_function("answerHtml")}
+{js_function("recordHtml")}
+const table = {{ title: "This period <and> the last", columns: ["Statement line", "Change"],
+  rows: [["Trade & other <b>", "6000.00 (60.00%)"]] }};
+const answered = {{ question: "Why did <receivables> increase?", status: "answered",
+  text: "Receivables rose by 6000.00.", answered_by: "Financial analysis",
+  worded_by: "Worded by the AI on this computer", took: "12 seconds", tables: [table],
+  steps: ["Compared this period with the last signed period"], problems: [] }};
+const withheld = Object.assign({{}}, answered, {{ status: "withheld", text: "Not shown.",
+  worded_by: "Figures only", problems: ["7500.00", "fraud"], steps: [] }});
+const record = [{{ at: "2026-11-22T12:00:00+00:00", agent: "financial_analysis",
+  tool: "compare_periods", engagement: "client/2025-12-31", input: "{{}}", output: "9 <rows>",
+  status: "ok", error: "" }}, {{ at: "t", agent: "coordinator", tool: "ai_request",
+  engagement: "client/2025-12-31", input: "request 1", output: "", status: "error",
+  error: "timeout" }}];
+console.log(JSON.stringify({{
+  answered: answerHtml(answered), withheld: answerHtml(withheld),
+  closed: recordHtml(null), empty: recordHtml([]), record: recordHtml(record),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    answered, withheld = out["answered"], out["withheld"]
+    assert "<h3>Why did &lt;receivables> increase?</h3>" in answered
+    assert '<p class="ask-text">Receivables rose by 6000.00.</p>' in answered
+    assert "A suggestion to check against the figures below. You decide." in answered
+    assert "Worded by the AI on this computer · 12 seconds" in answered
+    assert "<figcaption>This period &lt;and> the last</figcaption>" in answered
+    assert "<td>Trade &amp; other &lt;b></td><td>6000.00 (60.00%)</td>" in answered
+    assert "<li>Compared this period with the last signed period</li>" in answered
+    assert '<p class="ask-text plain">Not shown.</p>' in withheld
+    assert "A suggestion to check" not in withheld
+    assert "Left out because the figures do not support it: 7500.00, fraud" in withheld
+    assert "ask-steps" not in withheld  # no steps, no empty list
+    assert 'id="ask-record-button"' in out["closed"]
+    assert "No question has been asked in this review yet." in out["empty"]
+    assert "(client/2025-12-31)" in out["record"]
+    assert "<td>compare_periods</td><td>{}</td><td>9 &lt;rows></td><td>ok</td>" in out["record"]
+    assert "<td>error: timeout</td>" in out["record"]
+    for source in (js_function("answerHtml"), js_function("tableHtml")):
+        for arithmetic in ("parseFloat", "Number(", "toFixed", "Math.", "reduce("):
+            assert arithmetic not in source, arithmetic
+
+
+def test_the_question_box_asks_once_and_always_lets_go(tmp_path: Path) -> None:
+    """While one question is being answered a second is not sent, and a failed request frees
+    the box again (the message is shown by the caller)."""
+    script = f"""
+const S = {{ asking: null, answers: [], record: null }};
+const calls = [];
+let fail = false;
+const api = async (method, path, body) => {{
+  calls.push([method, path, body ? body.question : null]);
+  if (fail) throw new Error("lost");
+  return {{ question: body ? body.question : "" }};
+}};
+const drawn = [];
+const renderAsk = () => drawn.push(S.asking);
+const toasts = [];
+const toast = (m) => toasts.push(m);
+const input = {{ value: "typed" }};
+const $ = () => input;
+{js_function("askQuestion")}
+(async () => {{
+  await askQuestion("   ");
+  const first = askQuestion("  Why? ");
+  await askQuestion("A second one");
+  await first;
+  S.record = [];
+  await askQuestion("With the record open");
+  fail = true;
+  let lost = "";
+  try {{ await askQuestion("This one fails"); }} catch (err) {{ lost = err.message; }}
+  console.log(JSON.stringify({{ calls, drawn, toasts, lost, asking: S.asking,
+    answers: S.answers.map((a) => a.question), value: input.value }}));
+}})();
+"""
+    out = run_node(tmp_path, script)
+    assert out["toasts"] == ["Type a question first."]
+    assert out["calls"] == [
+        ["POST", "/api/ask", "Why?"],
+        ["POST", "/api/ask", "With the record open"],
+        ["GET", "/api/ask/record", None],
+        ["POST", "/api/ask", "This one fails"],
+    ]
+    assert out["answers"] == ["With the record open", "Why?"]  # newest first
+    assert (out["lost"], out["asking"]) == ("lost", None)
+    assert out["drawn"] == ["Why?", None, "With the record open", None, "This one fails", None]
+    assert out["value"] == ""
+
+
+def test_the_question_screen_is_wired_and_says_what_the_ai_cannot_do() -> None:
+    html = read("index.html")
+    for part in ("ask-view", "ask-form", "ask-input", "ask-button", "ask-starters", "ask-answers"):
+        assert f'id="{part}"' in html, part
+    assert 'maxlength="500"' in html
+    js = read("app.js")
+    assert "if (t.dataset.ask) return askQuestion(t.dataset.ask);" in js
+    assert 'if (t.id === "ask-record-button") return showRecord();' in js
+    assert '$("ask-form").addEventListener("submit"' in js
+    guide = js_function("showAsk")
+    assert "Every figure shown is looked up" in guide
+    assert "it cannot change anything" in guide
+    view = js_function("openView")
+    for part in ("queue-view", "panel", "release-view", "ask-view"):
+        assert f'$("{part}")' in view, part

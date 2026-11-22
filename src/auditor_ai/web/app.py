@@ -43,6 +43,16 @@ from auditor_ai.review import (
     retry_export,
 )
 from auditor_ai.review.store import ReleaseWriteError
+from auditor_ai.web.asking import (
+    BUSY,
+    ActionOut,
+    AskIn,
+    AskOut,
+    actions_out,
+    ask_out,
+    assistant_of,
+    engagement_of,
+)
 from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.queue import (
     QueueRow,
@@ -1016,6 +1026,28 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             media_type="text/plain; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="run-summary.txt"'},
         )
+
+    @api.post("/ask")
+    def ask(body: AskIn) -> AskOut:
+        """A question about the figures (read-only). The review is read under its lock; the
+        answer is worked out after the lock is released, so decisions are never held up by
+        a slow AI. One question at a time."""
+        state = current()
+        if not state.asking.acquire(blocking=False):
+            raise RefusalError(409, "a question is already being answered", BUSY)
+        try:
+            with state.lock:
+                engagement = engagement_of(state)
+                assistant = assistant_of(state)
+            return ask_out(body.question, assistant.ask(body.question, engagement))
+        finally:
+            state.asking.release()
+
+    @api.get("/ask/record")
+    def ask_record() -> tuple[ActionOut, ...]:
+        """Every step of every question asked in this review, with the program's own names:
+        who acted, what was looked up, with what input and result, when, and any error."""
+        return actions_out(current())
 
     @api.get("/events")
     def events() -> tuple[EventOut, ...]:

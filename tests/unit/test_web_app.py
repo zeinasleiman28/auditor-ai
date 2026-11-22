@@ -149,6 +149,8 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/api/upload/continue-without-last-period", None),
     ("GET", "/api/run-summary", None),
     ("POST", "/api/suggestions/retry", None),
+    ("POST", "/api/ask", {"question": "Compare with last year"}),
+    ("GET", "/api/ask/record", None),
 ]
 
 

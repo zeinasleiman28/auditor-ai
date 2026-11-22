@@ -418,3 +418,30 @@ body.on-release .toolbar{visibility:hidden;overflow:hidden;padding:0;border:0}
   .docmap{display:none}
   .doc{padding:20px 18px 40px}
 }
+
+/* ---------- questions about the figures ---------- */
+.ask{flex:1;overflow:auto;background:var(--surface)}
+.ask-main{max-width:980px;padding:30px 48px 60px}
+.ask-main>h2{margin:0 0 18px;font-size:24px;font-weight:600;letter-spacing:-.02em}
+#ask-form{display:flex;gap:10px}
+#ask-input{flex:1;min-width:0;height:40px;padding:0 12px;font-size:14px}
+#ask-form .btn{height:40px;padding:0 22px;font-size:14px}
+.ask-starters{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 26px}
+.ask-starters .btn{height:30px;color:var(--map-fg)}
+.ask-card{padding:22px 0;border-top:1px solid var(--rule)}
+.ask-card h3{margin:0 0 8px;font-size:16px;font-weight:600}
+.ask-meta{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.ask-text{margin:0 0 8px;font-size:14px;line-height:1.55;max-width:760px}
+.ask-text.plain{color:var(--fg-2)}
+.ask-card .note{margin-bottom:8px}
+.ask-table{margin:16px 0 0;overflow-x:auto}
+.ask-table figcaption{margin-bottom:6px;font-weight:600}
+.ask-table table{width:100%;border-collapse:collapse;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+.ask-table th,.ask-table td{padding:7px 10px 7px 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--border)}
+.ask-table th{font-weight:600;border-bottom-color:var(--border-strong)}
+.ask-table td:nth-child(n+2){white-space:nowrap}
+.ask-table td:last-child{white-space:normal}
+.ask-steps{margin-top:14px;color:var(--fg-2)}
+.ask-steps summary{cursor:pointer;font-weight:600}
+.ask-steps ol{margin:8px 0 0;padding-left:20px;line-height:1.6}
+.ask-record{margin-top:26px;padding-top:18px;border-top:1px solid var(--border)}

@@ -18,6 +18,7 @@
   <nav class="nav" aria-label="Sections of this engagement">
     <button class="active" id="nav-queue" type="button">Data <span class="badge" id="nav-badge">0</span></button>
     <button id="nav-issues" type="button">Issues <span class="badge hidden" id="nav-issues-badge">0</span></button>
+    <button id="nav-ask" type="button">Queries</button>
     <button id="nav-release" type="button">Financial statements <span class="dot" id="nav-dot"></span></button>
   </nav>
   <div class="right">
@@ -57,6 +58,18 @@
   </div>
   <aside class="panel detail" id="panel"></aside>
   <section class="release hidden" id="release-view"></section>
+  <section class="ask hidden" id="ask-view">
+    <div class="ask-main">
+      <h2>Ask about the figures</h2>
+      <form id="ask-form" autocomplete="off">
+        <input id="ask-input" type="text" maxlength="500" aria-label="Your question" placeholder="For example: Why did receivables increase compared with last year?">
+        <button class="btn btn-accent" id="ask-button" type="submit">Ask</button>
+      </form>
+      <div class="ask-starters" id="ask-starters"></div>
+      <div id="ask-answers"></div>
+      <div class="ask-record" id="ask-record"></div>
+    </div>
+  </section>
 </main>
 
 <footer class="statusbar">

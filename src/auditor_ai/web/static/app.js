@@ -28,6 +28,8 @@
   };
   const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
     "September", "October", "November", "December"];
+  const STARTERS = ["What changed most since the last signed period?",
+    "Which balances look unusual, and what should be checked?", "Which checks are not OK yet?"];
   const EXPLANATION_HEADINGS = { ai: "AI's explanation", last: "Last year", note: "Note" };
   const CONNECTION_LOST = "This window has lost its connection to the review. If the review was closed, " +
     "decisions not yet signed off are lost. Press Retry to reconnect.";
@@ -48,6 +50,7 @@
     ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
+    answers: [], asking: null, record: null,
   };
 
   // ---------- api ----------
@@ -534,7 +537,7 @@
   // ---------- statements and sign-off ----------
   function markNav(id) {
     // One section of the top bar is the current one.
-    for (const nav of ["nav-queue", "nav-issues", "nav-release"]) $(nav).classList.toggle("active", nav === id);
+    for (const nav of ["nav-queue", "nav-issues", "nav-ask", "nav-release"]) $(nav).classList.toggle("active", nav === id);
   }
 
   function openDocument(id) {
@@ -552,26 +555,95 @@
     openDocument("doc-checks");
   }
 
+  function openView(name) {
+    // One part of the engagement fills the page; the account tabs belong to Data only.
+    S.view = name;
+    document.body.classList.toggle("on-release", name !== "queue");
+    $("queue-view").classList.toggle("hidden", name !== "queue");
+    $("panel").classList.toggle("hidden", name !== "queue");
+    $("release-view").classList.toggle("hidden", name !== "release");
+    $("ask-view").classList.toggle("hidden", name !== "ask");
+  }
+
   async function showRelease() {
-    S.view = "release";
-    document.body.classList.add("on-release");
+    openView("release");
     markNav("nav-release");
-    $("queue-view").classList.add("hidden");
-    $("panel").classList.add("hidden");
-    $("release-view").classList.remove("hidden");
     renderSelbar();
     await loadRelease();
   }
 
   function showQueue() {
-    S.view = "queue";
-    document.body.classList.remove("on-release");
+    openView("queue");
     markNav("nav-queue");
-    $("release-view").classList.add("hidden");
-    $("queue-view").classList.remove("hidden");
-    $("panel").classList.remove("hidden");
     $("guide").textContent = "Check each account's statement line: approve what is right, change what is not.";
     render();
+  }
+
+  // ---------- questions about the figures ----------
+  function showAsk() {
+    openView("ask");
+    markNav("nav-ask");
+    renderSelbar();
+    $("guide").textContent = "Ask about this engagement's figures. Every figure shown is looked up from the trial balance and the statements; the AI only words the answer, and it cannot change anything.";
+    renderAsk();
+    $("ask-input").focus();
+  }
+
+  function tableHtml(t) {
+    // A lookup's figures, printed as sent: nothing is added up or rounded here.
+    const head = t.columns.map((c) => `<th>${esc(c)}</th>`).join("");
+    const body = t.rows.map((r) => `<tr>${r.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("");
+    return `<figure class="ask-table"><figcaption>${esc(t.title)}</figcaption><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></figure>`;
+  }
+
+  function answerHtml(a) {
+    // The wording is the AI's only when the server says every figure in it was looked up;
+    // otherwise the sentence says why there is none, and the figures stand alone.
+    const plain = a.status !== "answered";
+    const left = a.problems.length ? `<div class="note warn">Left out because the figures do not support it: ${esc(a.problems.join(", "))}</div>` : "";
+    const steps = a.steps.length ? `<details class="ask-steps"><summary>How this was worked out</summary><ol>${a.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>` : "";
+    const suggestion = plain ? "" : '<div class="note">A suggestion to check against the figures below. You decide.</div>';
+    return `<article class="ask-card"><h3>${esc(a.question)}</h3>
+      <div class="ask-meta"><span class="chip st-auto_passed">${esc(a.answered_by)}</span><span class="note">${esc(a.worded_by)} · ${esc(a.took)}</span></div>
+      <p class="ask-text${plain ? " plain" : ""}">${esc(a.text)}</p>${suggestion}${left}${a.tables.map(tableHtml).join("")}${steps}</article>`;
+  }
+
+  function recordHtml(record) {
+    // Every step with the program's own names, for whoever supports this program.
+    if (!record) return '<button class="btn" id="ask-record-button" type="button">Show the technical record</button>';
+    if (!record.length) return '<div class="note">No question has been asked in this review yet.</div>';
+    const cell = (text) => `<td>${esc(text)}</td>`;
+    const rows = record.map((r) => `<tr>${cell(r.at)}${cell(r.agent)}${cell(r.tool)}${cell(r.input)}${cell(r.output)}${cell(r.error ? `${r.status}: ${r.error}` : r.status)}</tr>`).join("");
+    return `<figure class="ask-table"><figcaption>Technical record of this review's questions (${esc(record[0].engagement)})</figcaption><table><thead><tr><th>Time</th><th>Who</th><th>What</th><th>Input</th><th>Result</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></figure>`;
+  }
+
+  function renderAsk() {
+    const waiting = S.asking ? `<article class="ask-card"><h3>${esc(S.asking)}</h3><p class="ask-text plain">Looking up the figures… On this computer the AI can take a few minutes to word an answer. Keep this window open.</p></article>` : "";
+    $("ask-answers").innerHTML = waiting + S.answers.map(answerHtml).join("");
+    $("ask-starters").innerHTML = STARTERS.map((q) => `<button class="btn" type="button" data-ask="${esc(q)}">${esc(q)}</button>`).join("");
+    $("ask-record").innerHTML = recordHtml(S.record);
+    $("ask-button").disabled = Boolean(S.asking);
+  }
+
+  async function askQuestion(text) {
+    const question = (text || "").trim();
+    if (!question) { toast("Type a question first."); return; }
+    if (S.asking) return;
+    S.asking = question;
+    renderAsk();
+    try {
+      S.answers.unshift(await api("POST", "/api/ask", { question }));
+      $("ask-input").value = "";
+      if (S.record) S.record = await api("GET", "/api/ask/record");
+    } finally {
+      S.asking = null;
+      renderAsk();
+    }
+  }
+
+  async function showRecord() {
+    S.record = await api("GET", "/api/ask/record");
+    renderAsk();
   }
 
   async function loadRelease() {
@@ -733,6 +805,9 @@
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-release") return showRelease();
     if (t.id === "nav-issues") return showIssues();
+    if (t.id === "nav-ask") return showAsk();
+    if (t.id === "ask-record-button") return showRecord();
+    if (t.dataset.ask) return askQuestion(t.dataset.ask);
     if (t.dataset.doc) return openDocument(t.dataset.doc);
     if (t.id === "sel-approve") return bulk("approve");
     if (t.id === "sel-reject") return bulk("reject");
@@ -766,6 +841,7 @@
   }));
 
   $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.anchor = null; render(); });
+  $("ask-form").addEventListener("submit", guarded(async (ev) => { ev.preventDefault(); await askQuestion($("ask-input").value); }));
 
   document.addEventListener("input", guarded(async (ev) => {
     if (ev.target.id === "pick-q") {
