@@ -59,7 +59,9 @@ from auditor_ai.web.history import (
     UNREADABLE,
     ArchivedOut,
     ClientPeriodsOut,
+    HomeOut,
     archived,
+    home_clients,
     signed_periods,
 )
 from auditor_ai.web.queue import (
@@ -1083,6 +1085,13 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         review."""
         store = release_store()
         return signed_periods(store) if store is not None else ()
+
+    @api.get("/home")
+    def home() -> HomeOut:
+        """The firm's home: every client with its latest signed period, the client signed
+        off most recently first (read-only)."""
+        store = release_store()
+        return HomeOut(clients=home_clients(store) if store is not None else ())
 
     @api.get("/history/{client_id}/{period_end}")
     def history_period(client_id: str, period_end: str) -> ArchivedOut:

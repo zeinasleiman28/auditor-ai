@@ -55,7 +55,7 @@ def test_the_known_client_label_says_which_date_it_shows() -> None:
 
 
 def test_the_unfinished_screen_says_what_to_do() -> None:
-    assert "Continue it, or discard it to start a new one." in js_function("unfinishedHtml")
+    assert "Continue it, or discard it to start another." in js_function("unfinishedHtml")
 
 
 def test_the_run_summary_note_says_what_the_file_is_and_who_it_is_for() -> None:

@@ -51,6 +51,7 @@
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
     answers: [], asking: null, record: null, importing: null,
+    home: { clients: [] }, openClient: null,
   };
 
   // ---------- api ----------
@@ -584,10 +585,48 @@
   function historyHtml(clients) {
     // The firm's signed periods, client by client, newest first; each opens read-only.
     if (!clients.length) return '<div class="note">No period has been signed off on this computer yet.</div>';
-    const period = (c, p) => p.readable
-      ? `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note">Signed by ${esc(p.signed_by)} on ${esc(longDate(p.signed_on))}</span><button class="btn" type="button" data-client="${esc(c.client_id)}" data-period="${esc(p.period_end)}">Open</button></li>`
+    return clients.map((c) => `<section class="hist-client"><h3>${esc(c.entity || c.client_id)} <span class="note">${esc(c.client_id)}</span></h3><ul class="hist-periods">${c.periods.map((p) => periodLineHtml(c.client_id, p)).join("")}</ul></section>`).join("");
+  }
+
+  function periodLineHtml(clientId, p) {
+    // One signed period: when it ended, who signed it, and the button that opens it read-only.
+    return p.readable
+      ? `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note">Signed by ${esc(p.signed_by)} on ${esc(longDate(p.signed_on))}</span><button class="btn" type="button" data-client="${esc(clientId)}" data-period="${esc(p.period_end)}">Open</button></li>`
       : `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note warn">Its saved files cannot be read. They were not changed.</span></li>`;
-    return clients.map((c) => `<section class="hist-client"><h3>${esc(c.entity || c.client_id)} <span class="note">${esc(c.client_id)}</span></h3><ul class="hist-periods">${c.periods.map((p) => period(c, p)).join("")}</ul></section>`).join("");
+  }
+
+  // ---------- home: the firm's clients, their signed periods, the open engagement ----------
+  function homeClientsHtml(clients, opened) {
+    // The client signed off most recently first. "Open" lists that client's signed periods
+    // under its row, newest first; each period opens read-only.
+    if (!clients.length) return '<p class="home-none">No period has been signed off on this computer yet. Start with New engagement.</p>';
+    const rows = clients.map((c) => {
+      const open = c.client_id === opened;
+      const periods = open ? `<tr class="home-periods"><td colspan="5"><ul class="hist-periods">${c.periods.map((p) => periodLineHtml(c.client_id, p)).join("")}</ul></td></tr>` : "";
+      const signedBy = c.signed_by ? esc(c.signed_by) : '<span class="faint">Its saved files cannot be read</span>';
+      return `<tr><td>${esc(c.entity || c.client_id)}</td><td class="code">${esc(c.client_id)}</td><td>${esc(longDate(c.latest_period_end))}</td><td>${signedBy}</td>` +
+        `<td class="acts"><button class="btn" type="button" data-home-client="${esc(c.client_id)}" aria-expanded="${open}">${open ? "Close" : "Open"}</button></td></tr>${periods}`;
+    }).join("");
+    return `<table class="home-table"><thead><tr><th>Client</th><th>Client code</th><th>Latest signed period</th><th>Signed by</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  function renderHome() {
+    // One primary button: New engagement, or Continue while an engagement is open (only one
+    // engagement is open at a time, so a new one waits for that one).
+    const waiting = Boolean(S.saved);
+    $("start-notice").textContent = S.notice || "";
+    $("start-notice").classList.toggle("hidden", !S.notice || waiting);
+    $("home-open").innerHTML = waiting ? unfinishedHtml(S.saved, S.notice, false) : "";
+    $("home-open").classList.toggle("hidden", !waiting);
+    $("new-engagement").disabled = waiting;
+    $("new-engagement").classList.toggle("btn-accent", !waiting);
+    $("new-engagement-note").classList.toggle("hidden", !waiting);
+    $("home-clients").innerHTML = homeClientsHtml(S.home.clients, S.openClient);
+  }
+
+  function showHome() {
+    renderHome();
+    showScreen("home");
   }
 
   function overviewHtml(e, clients) {
@@ -761,8 +800,8 @@
         ? "These statements are signed off. Download the Excel file to use them."
         : "Read the statements, then the checks below them. Every check must be OK, and each large change since last year acknowledged, before you sign off.";
     }
-    // A review opened from the start screen can be followed by another without a restart.
-    const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">New trial balance</button>' : "";
+    // An engagement opened from Home is left for Home once signed: no restart for the next one.
+    const another = S.engagement.saved_as_you_go ? '<button class="btn" id="so-new" type="button">Go to Home</button>' : "";
     const result = done
       ? `<div class="locked">Signed off. Your decisions and the statements are saved; nothing can be changed now.</div>${exportAgain}<div class="actions-left"><button class="btn btn-accent" id="so-download" type="button">Download Excel</button><button class="btn" id="so-summary" type="button">Download run summary</button>${another}</div><div class="note">The run summary is a small text file for whoever supports this program: counts, times, versions and the result of each check; no account, amount or client name.</div>`
       : "";
@@ -841,11 +880,14 @@
     if (t.id === "ai-retry") { await api("POST", "/api/suggestions/retry"); return refreshStatus(); }
     if (t.id === "try-again") return showStart();
     if (t.id === "cf-back") return showStart();
+    if (t.id === "new-engagement") return showStart();
+    if (t.id === "start-cancel") return showHome();
+    if (t.dataset.homeClient) { S.openClient = S.openClient === t.dataset.homeClient ? null : t.dataset.homeClient; return renderHome(); }
     if (t.id === "cf-import") return importNow();
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();
     if (t.id === "saved-discard") return showUnfinished(true);
-    if (t.id === "saved-keep") return showUnfinished(false);
+    if (t.id === "saved-keep") return showHome();
     if (t.id === "saved-discard-yes") return discardSaved();
     if (t.id === "offline-retry") return refreshStatus();
     if (t.id === "help-button") return toggleHelp($("help").classList.contains("hidden"));
@@ -991,8 +1033,10 @@
   }
 
   function showScreen(which) {
-    // "start", "working", "failed", "unfinished", "setup", "confirm", or null for the review itself.
+    // "home", "start", "working", "failed", "unfinished", "setup", "confirm", or null for the
+    // engagement itself. The two dialogs ("start", "unfinished") open over Home.
     for (const id of ["start", "working", "failed", "unfinished", "setup", "confirm"]) $(id).classList.toggle("hidden", id !== which);
+    $("home").classList.toggle("hidden", !["home", "start", "unfinished"].includes(which));
   }
 
   function setupHtml(problems) {
@@ -1004,30 +1048,32 @@
   }
 
   function unfinishedHtml(saved, notice, asking) {
-    // The review a closed window left behind: continue it (the one primary button) or discard
-    // it. Discarding asks once, here in the page: a browser dialog would show the address.
+    // The engagement a closed window left open, as Home shows it above the clients: continue
+    // it (the one primary button) or discard it. Discarding asks once, here in the page: a
+    // browser dialog would show the address.
     const which = `${esc(saved.entity)}, ${esc(saved.period_start)} to ${esc(saved.period_end)}`;
     if (asking) {
-      return `<h1>Discard this unfinished review?</h1><p class="lead">${which}. The decisions made in it will be lost.</p>` +
+      return `<h1>Discard this engagement?</h1><p class="lead">${which}. The decisions made in it will be lost.</p>` +
         '<div class="actions"><button class="btn" id="saved-keep" type="button">No, keep it</button>' +
         '<button class="btn btn-danger-outline" id="saved-discard-yes" type="button">Yes, discard it</button></div>';
     }
     const told = notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : "";
-    return `<h1>You have an unfinished review</h1><p class="lead">${which}. Every decision made so far is saved. Continue it, or discard it to start a new one.</p>${told}` +
-      '<div class="actions"><button class="btn" id="saved-discard" type="button">Discard it and start a new one</button>' +
-      '<button class="btn btn-accent" id="saved-continue" type="button">Continue this review</button></div>';
+    return `<h2>Open engagement</h2><p class="lead">${which}. Every decision made so far is saved. Continue it, or discard it to start another.</p>${told}` +
+      '<div class="actions"><button class="btn btn-accent" id="saved-continue" type="button">Continue</button>' +
+      '<button class="btn" id="saved-discard" type="button">Discard</button></div>';
   }
 
   function showUnfinished(asking) {
-    $("unfinished-card").innerHTML = unfinishedHtml(S.saved, S.notice, asking);
+    // The open engagement lives on Home; only the question before discarding is a dialog.
+    if (!asking) return showHome();
+    $("unfinished-card").innerHTML = unfinishedHtml(S.saved, S.notice, true);
     showScreen("unfinished");
   }
 
   function showStart() {
-    // The start screen, or the unfinished review when one is saved (nothing new starts over it).
-    if (S.saved) return showUnfinished(false);
-    $("start-notice").textContent = S.notice || "";
-    $("start-notice").classList.toggle("hidden", !S.notice);
+    // The New engagement dialog, over Home. While an engagement is open, Home alone: nothing
+    // new starts over it.
+    if (S.saved) return showHome();
     $("known-row").classList.toggle("hidden", S.clients.length === 0);
     $("f-known").innerHTML = knownOptionsHtml(S.clients);
     showScreen("start");
@@ -1058,7 +1104,7 @@
     const status = await api("GET", "/api/status");
     if (status.app_name) {
       $("brand").textContent = status.app_name;
-      $("start-brand").textContent = status.app_name;
+      $("home-brand").textContent = status.app_name;
     }
     S.saved = status.saved || null;
     S.notice = status.notice || "";
@@ -1077,11 +1123,9 @@
     } else if (status.phase === "failed") {
       showFailed(status);
     } else {
-      showStart();
-      // The start screen also lists what the firm has signed off, to open read-only.
-      const clients = S.clients.length ? await api("GET", "/api/history") : [];
-      $("start-history").innerHTML = clients.length ? `<h2>Signed periods</h2>${historyHtml(clients)}` : "";
-      $("start-history").classList.toggle("hidden", clients.length === 0);
+      // No engagement is open: the firm's home, with its clients and their signed periods.
+      S.home = await api("GET", "/api/home");
+      showHome();
     }
   }
 

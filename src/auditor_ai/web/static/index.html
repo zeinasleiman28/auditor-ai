@@ -108,20 +108,29 @@
 
 <div class="toast hidden" id="toast" role="alert"></div>
 
-<div class="start hidden" id="start">
-  <div class="setup-layout">
-    <aside class="setup-sidebar" aria-label="Review steps">
-      <div class="setup-brand"><span class="mark" aria-hidden="true">A</span><span id="start-brand">Review</span></div>
-      <ol class="setup-steps">
-        <li aria-current="step"><span>1</span> Import trial balance</li>
-        <li><span>2</span> Review account mappings</li>
-        <li><span>3</span> Sign off and download</li>
-      </ol>
-    </aside>
-    <main class="setup-content">
-    <h1>Review a trial balance</h1>
-    <p class="lead">Choose the trial balance export and enter the engagement details.</p>
+<div class="home hidden" id="home">
+  <header class="home-bar"><span class="mark" aria-hidden="true">A</span><span id="home-brand">Review</span></header>
+  <main class="home-main">
+    <div class="home-head">
+      <div>
+        <h1>Home</h1>
+        <p class="lead">Your firm's clients and the periods signed off on this computer. Open a client to read a signed period, or start a new engagement.</p>
+      </div>
+      <div class="home-new">
+        <button class="btn btn-accent" id="new-engagement" type="button">New engagement</button>
+        <span class="note hidden" id="new-engagement-note">Continue or discard the open engagement first.</span>
+      </div>
+    </div>
     <p class="notice hidden" id="start-notice" role="alert"></p>
+    <section class="home-open hidden" id="home-open" aria-label="Open engagement"></section>
+    <section class="home-clients" id="home-clients" aria-label="Clients"></section>
+  </main>
+</div>
+
+<div class="start dialog hidden" id="start">
+  <div class="card wide setup-content">
+    <h1>New engagement</h1>
+    <p class="lead">Choose the trial balance export and enter the engagement details.</p>
     <form id="start-form" autocomplete="off">
       <label class="drop" id="drop">
         <input id="f-file" type="file" accept=".csv,.xlsx,.xls">
@@ -149,10 +158,8 @@
         </div>
       </details>
       </section>
-      <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Start review <span aria-hidden="true">&#8594;</span></button></div>
+      <div class="actions"><button class="btn" id="start-cancel" type="button">Cancel</button><button class="btn btn-accent" id="start-button" type="submit">Start review <span aria-hidden="true">&#8594;</span></button></div>
     </form>
-    <section class="setup-history hidden" id="start-history"></section>
-    </main>
   </div>
 </div>
 
@@ -177,7 +184,7 @@
   <div class="card" id="failed-card"></div>
 </div>
 
-<div class="start hidden" id="unfinished">
+<div class="start dialog hidden" id="unfinished">
   <div class="card" id="unfinished-card"></div>
 </div>
 

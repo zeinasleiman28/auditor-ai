@@ -8,6 +8,7 @@ Run with ``uv run pytest -m browser tests/browser -q``."""
 import os
 import shutil
 import tempfile
+import threading
 import urllib.error
 from collections.abc import Iterator
 from pathlib import Path
@@ -28,7 +29,7 @@ from test_interrupt_and_resume import (  # noqa: E402
 )
 from test_upload_to_sign_off import ENV, FakeBody, FakeLocalModel, wait_toast  # noqa: E402
 
-from conftest import FIXTURE, confirm_import  # noqa: E402
+from conftest import FIXTURE, check_file, confirm_import, new_engagement  # noqa: E402
 
 pytestmark = pytest.mark.browser
 
@@ -36,14 +37,16 @@ UNBALANCED = FIXTURE.with_name("tb_unbalanced.csv")
 
 
 class StagedModel(FakeLocalModel):
-    """The fake local model with three switches: ``down`` (its program answers nothing),
+    """The fake local model with four switches: ``down`` (its program answers nothing),
     ``installed`` (it lists the configured model), ``answers`` (how many suggestion requests
-    it still answers before it stops; None for all of them)."""
+    it still answers before it stops; None for all of them), ``hold`` (a suggestion request
+    waits for this event, so a test can look at the screen while the AI is working)."""
 
     def __init__(self) -> None:
         self.down = False
         self.installed = True
         self.answers: int | None = None
+        self.hold: threading.Event | None = None
 
     def open(self, http: object, timeout: float) -> FakeBody:
         if self.down:
@@ -54,6 +57,8 @@ class StagedModel(FakeLocalModel):
             if self.answers <= 0:
                 raise urllib.error.URLError("connection refused")
             self.answers -= 1
+        if getattr(http, "data", None) is not None and self.hold is not None:
+            self.hold.wait(timeout=20)
         return super().open(http, timeout)
 
 
@@ -87,22 +92,10 @@ def tab_count(page: Any, tab: str) -> int:
 
 
 def press_start(page: Any, url: str, file: Path | None = FIXTURE) -> None:
-    """Fill the start screen, press Start and import the file as the next screen shows it,
-    without waiting for what comes after."""
-    page.goto(url)
-    page.wait_for_selector("#start:not(.hidden)")
-    if file is not None:
-        page.set_input_files("#f-file", str(file))
-    for field, value in (
-        ("#f-entity", "Sample Trading SAL"),
-        ("#f-client", CLIENT),
-        ("#f-start", "2025-01-01"),
-        ("#f-end", "2025-12-31"),
-        ("#f-currency", "USD"),
-        ("#f-reviewer", "Zeina"),
-    ):
-        page.fill(field, value)
-    page.click("#start-button")
+    """From Home: a new engagement, the file sent to be looked at and imported as the next
+    screen shows it, without waiting for what comes after."""
+    new_engagement(page, url, client=CLIENT)
+    check_file(page, file)
     if file is not None:
         confirm_import(page)
 
@@ -121,6 +114,7 @@ def test_before_you_start_says_what_is_missing_and_check_again_asks_again(
     assert page.locator("#setup .btn-accent").count() == 1
     assert page.inner_text("#check-again") == "Check again"
     assert page.is_hidden("#start")  # no upload form while this computer is not ready
+    assert page.is_hidden("#home")
     shot(page, "15-before-you-start-ai-not-answering")
     model.down, model.installed = False, False
     page.click("#check-again")
@@ -131,7 +125,7 @@ def test_before_you_start_says_what_is_missing_and_check_again_asks_again(
     shot(page, "16-before-you-start-ai-not-downloaded")
     model.installed = True
     page.click("#check-again")
-    page.wait_for_selector("#start:not(.hidden)")
+    page.wait_for_selector("#home:not(.hidden)")
     assert page.is_hidden("#setup")
 
 
@@ -154,8 +148,10 @@ def test_the_ai_stops_in_the_middle_and_try_again_brings_the_rest(
     assert tab_count(page, "check") == 10
     shot(page, "17-ai-stopped-answering")
     model.answers = None  # the AI program is back
+    model.hold = threading.Event()  # and takes its time: the progress screen is looked at
     page.click("#ai-retry")
     page.wait_for_selector("#working:not(.hidden)", state="attached")
+    model.hold.set()
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_function(
         "() => document.getElementById('ai-banner').classList.contains('hidden')"
@@ -241,8 +237,7 @@ def test_a_message_on_the_start_screen_can_be_seen_and_a_refused_file_says_why(
     )
     assert covered == "toast"  # on top of the start screen, not behind it
     shot(page, "23-start-screen-message-visible")
-    page.set_input_files("#f-file", str(UNBALANCED))
-    page.click("#start-button")
+    check_file(page, UNBALANCED)
     confirm_import(page)
     page.wait_for_selector("#failed:not(.hidden)")
     assert "The file could not be used" in page.inner_text("#failed-card")

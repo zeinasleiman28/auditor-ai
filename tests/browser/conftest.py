@@ -220,6 +220,38 @@ def seeded_server(private_dir: Path) -> Iterator[Served]:
     thread.stop()
 
 
+def new_engagement(  # noqa: PLR0913 (the details of one engagement, each named)
+    page: Any,
+    url: str,
+    *,
+    client: str,
+    entity: str = ENTITY,
+    start: str = "2025-01-01",
+    end: str = "2025-12-31",
+    currency: str = "USD",
+    reviewer: str = "Zeina",
+) -> None:
+    """Open the program on Home, press New engagement and enter the engagement details."""
+    page.goto(url)
+    page.wait_for_selector("#home:not(.hidden)")
+    if page.is_hidden("#start"):  # still open after "Back" from the file check
+        page.click("#new-engagement")
+    page.wait_for_selector("#start:not(.hidden)")
+    page.fill("#f-entity", entity)
+    page.fill("#f-client", client)
+    page.fill("#f-start", start)
+    page.fill("#f-end", end)
+    page.fill("#f-currency", currency)  # no default currency: the accountant types it
+    page.fill("#f-reviewer", reviewer)
+
+
+def check_file(page: Any, file: Path | None) -> None:
+    """Choose the trial balance file (None: leave the box empty) and send it to be looked at."""
+    if file is not None:
+        page.set_input_files("#f-file", str(file))
+    page.click("#start-button")
+
+
 def confirm_import(page: Any) -> None:
     """The screen after Start: the file's worksheet and columns as they were recognised.
     Import them as shown."""

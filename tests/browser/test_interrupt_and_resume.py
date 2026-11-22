@@ -30,8 +30,10 @@ from conftest import (  # noqa: E402
     FIXTURE,
     REPO,
     ServerThread,
+    check_file,
     confirm_import,
     free_port,
+    new_engagement,
     wait_until_up,
 )
 
@@ -110,20 +112,15 @@ def program() -> Iterator[Program]:
 
 
 def upload(page: Any, url: str, *, first: bool = True) -> None:
-    page.goto(url)
-    page.wait_for_selector("#start:not(.hidden)")
     if first:
-        shot(page, "01-start-screen")
+        page.goto(url)
+        page.wait_for_selector("#home:not(.hidden)")
+        shot(page, "01-home")
+    new_engagement(page, url, client=CLIENT, entity=ENTITY)
     page.set_input_files("#f-file", str(FIXTURE))
-    page.fill("#f-entity", ENTITY)
-    page.fill("#f-client", CLIENT)
-    page.fill("#f-start", "2025-01-01")
-    page.fill("#f-end", "2025-12-31")
-    page.fill("#f-currency", "USD")
-    page.fill("#f-reviewer", "Zeina")
     if first:
-        shot(page, "02-start-screen-filled")
-    page.click("#start-button")
+        shot(page, "02-new-engagement-filled")
+    check_file(page, None)
     confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_selector("#rows .row")
@@ -181,13 +178,17 @@ def decide_half_then_lose_the_program(page: Any, program: Program) -> dict[str, 
 def continue_after_a_restart(page: Any, program: Program, before: dict[str, int]) -> None:
     """The program is started again: a new key, the same private folder."""
     page.goto(program.start())
-    page.wait_for_selector("#unfinished:not(.hidden)")
-    card = page.inner_text("#unfinished-card")
-    assert "You have an unfinished review" in card
+    page.wait_for_selector("#home-open:not(.hidden)")
+    card = page.inner_text("#home-open")
+    assert "Open engagement" in card  # shown on Home, above the clients
     assert f"{ENTITY}, 2025-01-01 to 2025-12-31" in card
-    assert page.locator("#unfinished .btn-accent").count() == 1  # one primary: continue
+    assert "Every decision made so far is saved." in card
+    assert page.locator("#home .btn-accent").count() == 1  # one primary: continue
+    assert page.inner_text("#home .btn-accent") == "Continue"
+    assert page.is_disabled("#new-engagement")  # one engagement at a time
+    assert "Continue or discard the open engagement first." in page.inner_text("#home")
     assert page.is_hidden("#start")  # no upload form over an unfinished review
-    shot(page, "06-unfinished-review")
+    shot(page, "06-open-engagement-on-home")
     page.click("#saved-continue")
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_selector("#rows .row")
@@ -284,10 +285,20 @@ def download_both_files(page: Any, tmp_path: Path) -> None:
 
 
 def start_the_next_trial_balance(page: Any) -> None:
-    """With no restart: the start screen again, the signed client offered, nothing left over."""
+    """With no restart: Home again, the signed period listed, the signed client offered,
+    nothing left over."""
+    assert page.inner_text("#so-new") == "Go to Home"
     page.click("#so-new")
+    page.wait_for_selector("#home table")
+    assert page.is_hidden("#home-open")  # signed: nothing is left to continue
+    row = " ".join(page.inner_text("#home tbody tr").split())
+    assert row.startswith(f"{ENTITY} {CLIENT} 31 December 2025 Zeina")
+    page.click(f'#home button[data-home-client="{CLIENT}"]')
+    period = " ".join(page.inner_text("#home .home-periods").split())
+    assert period.startswith("Period ending 31 December 2025 Signed by Zeina on ")
+    shot(page, "13a-home-after-sign-off")
+    page.click("#new-engagement")
     page.wait_for_selector("#start:not(.hidden)")
-    assert page.is_hidden("#unfinished")  # signed: nothing is left to continue
     options = page.eval_on_selector_all("#f-known option", "els => els.map(e => e.textContent)")
     assert options == [
         "New client",
@@ -322,44 +333,39 @@ def test_an_unfinished_review_can_be_discarded_after_one_question(
     approve_groups(page, at_most=1)
     program.stop()
     page.goto(program.start())
-    page.wait_for_selector("#unfinished:not(.hidden)")
+    page.wait_for_selector("#home-open:not(.hidden)")
     page.click("#saved-discard")
+    page.wait_for_selector("#unfinished:not(.hidden)")
     question = page.inner_text("#unfinished-card")
-    assert "Discard this unfinished review?" in question
+    assert "Discard this engagement?" in question
     assert "The decisions made in it will be lost." in question
     assert page.locator("#unfinished .btn-accent").count() == 0  # no primary on a destructive ask
     shot(page, "14-discard-question")
     page.click("#saved-keep")  # "No, keep it": the offer is back, nothing was deleted
-    assert "You have an unfinished review" in page.inner_text("#unfinished-card")
+    page.wait_for_selector("#unfinished", state="hidden")
+    assert "Open engagement" in page.inner_text("#home-open")
     page.click("#saved-discard")
     page.click("#saved-discard-yes")
-    page.wait_for_selector("#start:not(.hidden)")
+    page.wait_for_selector("#new-engagement:not([disabled])")
     assert page.is_hidden("#unfinished")
+    assert page.is_hidden("#home-open")
     page.reload()
-    page.wait_for_selector("#start:not(.hidden)")
-    assert page.is_hidden("#unfinished")
+    page.wait_for_selector("#home:not(.hidden)")
+    page.wait_for_selector("#new-engagement:not([disabled])")
+    assert page.is_hidden("#home-open")
 
 
 def test_manual_review_without_a_model(page: Any, program: Program, tmp_path: Path) -> None:
     """The usable fallback when the local model is unavailable; no model is called."""
-    page.goto(program.start(agent=False))
-    page.wait_for_selector("#start:not(.hidden)")
     broken = tmp_path / "broken.csv"
     broken.write_text("code,name,debit,credit\n512,Bank,wrong,0\n", encoding="utf-8")
-    page.set_input_files("#f-file", str(broken))
-    page.fill("#f-entity", ENTITY)
-    page.fill("#f-client", CLIENT)
-    page.fill("#f-start", "2025-01-01")
-    page.fill("#f-end", "2025-12-31")
-    page.fill("#f-currency", "USD")
-    page.fill("#f-reviewer", "Zeina")
-    page.click("#start-button")
+    new_engagement(page, program.start(agent=False), client=CLIENT, entity=ENTITY)
+    check_file(page, broken)
     confirm_import(page)  # the titles are fine; the bad amount is found by the import
     page.wait_for_selector("#try-again")
     assert "2" in page.inner_text(".problems")
     page.click("#try-again")
-    page.set_input_files("#f-file", str(FIXTURE))
-    page.click("#start-button")
+    check_file(page, FIXTURE)
     confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
     page.click('#tabs .tab[data-tab="none"]')

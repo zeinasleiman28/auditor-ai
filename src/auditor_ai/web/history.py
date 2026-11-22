@@ -47,6 +47,26 @@ class ClientPeriodsOut(BaseModel):
     """Newest first."""
 
 
+class HomeClientOut(BaseModel):
+    """One client on the firm's home: its latest signed period, then every signed period."""
+
+    client_id: str
+    entity: str
+    """The name on the client's latest readable signed statements; empty when none reads."""
+    latest_period_end: str
+    signed_by: str
+    """Who signed the latest period; empty when its saved files cannot be read."""
+    periods: tuple[PeriodOut, ...]
+    """Newest first."""
+
+
+class HomeOut(BaseModel):
+    """What the firm's home lists."""
+
+    clients: tuple[HomeClientOut, ...]
+    """The client signed off most recently first."""
+
+
 class ArchivedRowOut(BaseModel):
     code: str
     name: str
@@ -94,17 +114,23 @@ class ArchivedOut(BaseModel):
     """Why the lines are not shown, when they are not."""
 
 
-def _period(store: ReleaseStore, client_id: str, period_end: date) -> tuple[PeriodOut, str]:
+def _load(store: ReleaseStore, client_id: str, period_end: date) -> Release | None:
+    """The signed period read back and checked, or None when its files cannot be read."""
     try:
-        release = store.load(client_id, period_end)
+        return store.load(client_id, period_end)
     except ReleaseStoreError:
+        return None
+
+
+def _period_out(period_end: date, release: Release | None) -> PeriodOut:
+    if release is None:
         return PeriodOut(
             period_end=period_end.isoformat(),
             period_start="",
             signed_by="",
             signed_on="",
             readable=False,
-        ), ""
+        )
     signoff = release.signoff
     return PeriodOut(
         period_end=period_end.isoformat(),
@@ -112,7 +138,12 @@ def _period(store: ReleaseStore, client_id: str, period_end: date) -> tuple[Peri
         signed_by=signoff.signed_by,
         signed_on=signoff.signed_at.date().isoformat(),
         readable=True,
-    ), release.statements.entity
+    )
+
+
+def _period(store: ReleaseStore, client_id: str, period_end: date) -> tuple[PeriodOut, str]:
+    release = _load(store, client_id, period_end)
+    return _period_out(period_end, release), release.statements.entity if release else ""
 
 
 def signed_periods(store: ReleaseStore) -> tuple[ClientPeriodsOut, ...]:
@@ -127,6 +158,28 @@ def signed_periods(store: ReleaseStore) -> tuple[ClientPeriodsOut, ...]:
             )
         )
     return tuple(clients)
+
+
+def home_clients(store: ReleaseStore) -> tuple[HomeClientOut, ...]:
+    """Every client with a signed period, newest activity first: the client whose latest
+    sign-off is the most recent leads. A client none of whose periods can be read comes last
+    and is listed by its code."""
+    found = []
+    for client_id in store.clients():
+        ends = list(reversed(store.periods(client_id)))
+        releases = [_load(store, client_id, end) for end in ends]
+        readable = [release for release in releases if release is not None]
+        last_signed = max((r.signoff.signed_at.timestamp() for r in readable), default=None)
+        periods = tuple(_period_out(end, r) for end, r in zip(ends, releases, strict=True))
+        client = HomeClientOut(
+            client_id=client_id,
+            entity=readable[0].statements.entity if readable else "",
+            latest_period_end=periods[0].period_end,
+            signed_by=periods[0].signed_by,
+            periods=periods,
+        )
+        found.append((last_signed is None, -(last_signed or 0.0), client_id, client))
+    return tuple(client for *_, client in sorted(found, key=lambda row: row[:3]))
 
 
 def _statements(views: tuple[StatementView, ...]) -> tuple[ArchivedStatementOut, ...]:

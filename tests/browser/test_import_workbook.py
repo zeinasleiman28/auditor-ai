@@ -28,6 +28,7 @@ from test_upload_to_sign_off import (  # noqa: E402
     sign_off_and_download,
 )
 
+from conftest import check_file, new_engagement  # noqa: E402
 from workbooks import NOTES, multi_sheet, save, small_usd_rows, tb_rows, workbook  # noqa: E402
 
 pytestmark = pytest.mark.browser
@@ -36,16 +37,8 @@ TODO = "#confirm-card .cf-todo"
 
 
 def fill_start(page: Any, url: str, file: Path, client: str) -> None:
-    page.goto(url)
-    page.wait_for_selector("#start:not(.hidden)")
-    page.set_input_files("#f-file", str(file))
-    page.fill("#f-entity", "Sample Trading SAL")
-    page.fill("#f-client", client)
-    page.fill("#f-start", "2025-01-01")
-    page.fill("#f-end", "2025-12-31")
-    page.fill("#f-currency", "USD")
-    page.fill("#f-reviewer", "Zeina")
-    page.click("#start-button")
+    new_engagement(page, url, client=client)
+    check_file(page, file)
     page.wait_for_selector("#confirm:not(.hidden)")
 
 

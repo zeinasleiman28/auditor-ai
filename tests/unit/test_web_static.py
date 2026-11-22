@@ -209,7 +209,8 @@ console.log(JSON.stringify({{
 def test_the_unfinished_review_card_offers_continue_or_discard_and_asks_once(
     tmp_path: Path,
 ) -> None:
-    """Increment 7, step 3: one primary button (continue); discard asks once, in the page."""
+    """Increment 7, step 3: one primary button (continue); discard asks once, in the page.
+    Since the Caseware flow the offer is the open engagement on Home, above the clients."""
     script = f"""
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
 {js_function("unfinishedHtml")}
@@ -222,16 +223,16 @@ console.log(JSON.stringify({{
 """
     cards = run_node(tmp_path, script)
     offer = cards["offer"]
-    assert "You have an unfinished review" in offer
+    assert "<h2>Open engagement</h2>" in offer
+    assert "Every decision made so far is saved." in offer
     assert "A &lt;b> SAL, 2025-01-01 to 2025-12-31" in offer  # the name is data, escaped
     assert offer.count("btn-accent") == 1
-    assert re.search(r'btn-accent" id="saved-continue"[^>]*>Continue this review<', offer)
-    assert 'id="saved-discard"' in offer
-    assert "Discard it and start a new one" in offer
+    assert re.search(r'btn-accent" id="saved-continue"[^>]*>Continue<', offer)
+    assert re.search(r'class="btn" id="saved-discard"[^>]*>Discard<', offer)
     assert 'role="alert"' not in offer
     assert 'role="alert">It could not be opened.<' in cards["told"]
     asking = cards["asking"]
-    assert "Discard this unfinished review?" in asking
+    assert "Discard this engagement?" in asking
     assert "The decisions made in it will be lost." in asking
     assert 'id="saved-discard-yes"' in asking
     assert "Yes, discard it" in asking
@@ -246,6 +247,10 @@ console.log(JSON.stringify({{
     html = read("index.html")
     assert 'id="unfinished"' in html
     assert 'id="start-notice"' in html
+    # The offer is drawn on Home; only the question before discarding is a dialog.
+    assert 'id="home-open"' in html
+    assert '$("home-open").innerHTML = waiting ? unfinishedHtml(S.saved, S.notice, false)' in js
+    assert "unfinishedHtml(S.saved, S.notice, true)" in js_function("showUnfinished")
 
 
 def test_the_statements_are_printed_as_sent_by_one_renderer_with_no_arithmetic(
@@ -293,10 +298,10 @@ console.log(JSON.stringify({{
     assert release.count("statementsHtml(") == 1  # one renderer, called once for both views
     assert ">Download Excel<" in release
     assert release.count("btn-accent") == 2  # sign off before, download after: never both
-    # After the sign-off, an uploaded review can be followed by the next trial balance; the
-    # page then loads again from nothing, so nothing of the signed review stays on screen.
+    # After the sign-off, an engagement opened from Home is left for Home; the page then
+    # loads again from nothing, so nothing of the signed review stays on screen.
     assert 'S.engagement.saved_as_you_go ? \'<button class="btn" id="so-new"' in release
-    assert ">New trial balance<" in release
+    assert ">Go to Home<" in release
     assert (
         'if (t.id === "so-new") { await api("POST", "/api/new"); return location.reload(); }'
         in (read("app.js"))
@@ -861,6 +866,7 @@ const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</
 {months.group(0)}
 {js_function("longDate")}
 {js_function("statementsHtml")}
+{js_function("periodLineHtml")}
 {js_function("historyHtml")}
 {js_function("overviewHtml")}
 {js_function("archiveHtml")}
@@ -919,7 +925,7 @@ console.log(JSON.stringify({{
 
 def test_the_overview_and_the_signed_periods_are_wired() -> None:
     html = read("index.html")
-    for part in ("overview-view", "overview-body", "archive", "archive-card", "start-history"):
+    for part in ("overview-view", "overview-body", "archive", "archive-card", "home-clients"):
         assert f'id="{part}"' in html, part
     js = read("app.js")
     for wired in (
@@ -929,7 +935,7 @@ def test_the_overview_and_the_signed_periods_are_wired() -> None:
     ):
         assert wired in js, wired
     assert "encodeURIComponent(client)" in js_function("openArchive")
-    assert '$("start-history")' in js_function("refreshStatus")  # listed on the start screen too
+    assert 'api("GET", "/api/home")' in js_function("refreshStatus")  # listed on Home too
     css = read("app.css")
     layers = {
         name: int(re.search(rf"^\.{name}\{{[^}}]*z-index:(\d+)", css, re.M).group(1))  # type: ignore[union-attr]
@@ -1201,3 +1207,95 @@ console.log(JSON.stringify({{ url: r.url, body: r.init.body === file, method: r.
     assert "uploadRequest(" in js_function("importNow")
     assert 'id="confirm"' in read("index.html")
     assert '"confirm"' in js_function("showScreen")
+
+
+# --- The firm's home (the Caseware flow, step 1) ----------------------------------------------
+
+
+def test_home_is_the_first_screen_with_one_primary_button_and_no_upload_form() -> None:
+    html = read("index.html")
+    home = html[html.index('id="home"') : html.index('id="start"')]
+    assert "<h1>Home</h1>" in home
+    assert home.count("btn-accent") == 1  # one primary button on the screen
+    assert re.search(r'btn-accent" id="new-engagement"[^>]*>New engagement<', home)
+    assert "<input" not in home  # the file is not chosen on Home
+    assert "<form" not in home
+    for part in ("start-notice", "home-open", "home-clients"):
+        assert f'id="{part}"' in home, part
+    status = js_function("refreshStatus")
+    assert "showHome();" in status  # with no engagement open, Home is what is shown
+    # The upload form is no longer a screen of its own: it opens over Home, from the button.
+    assert 'class="start dialog hidden" id="start"' in html
+    js = read("app.js")
+    assert 'if (t.id === "new-engagement") return showStart();' in js
+    assert 'if (t.id === "start-cancel") return showHome();' in js
+    assert '["home", "start", "unfinished"].includes(which)' in js_function("showScreen")
+    css = read("app.css")
+    layer = re.search(r"^\.home\{[^}]*z-index:(\d+)", css, re.M)
+    start = re.search(r"^\.start\{[^}]*z-index:(\d+)", css, re.M)
+    assert layer is not None
+    assert start is not None
+    assert int(layer.group(1)) < int(start.group(1))  # a dialog opens over Home
+
+
+def test_home_lists_the_clients_as_sent_and_a_firm_with_nothing_signed_sees_one_sentence(
+    tmp_path: Path,
+) -> None:
+    months = re.search(r"\n  const MONTHS = \[[^\]]*\];\n", read("app.js"))
+    assert months is not None
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{months.group(0)}
+{js_function("longDate")}
+{js_function("periodLineHtml")}
+{js_function("homeClientsHtml")}
+const periods = [
+  {{ period_end: "2025-12-31", period_start: "2025-01-01", signed_by: "Zeina",
+     signed_on: "2026-03-15", readable: true }},
+  {{ period_end: "2024-12-31", period_start: "2024-01-01", signed_by: "Rami",
+     signed_on: "2025-03-15", readable: true }}];
+const clients = [
+  {{ client_id: "zebra", entity: "Zebra <Trading> SAL", latest_period_end: "2025-12-31",
+     signed_by: "Zeina", periods }},
+  {{ client_id: "alpha", entity: "", latest_period_end: "2023-12-31", signed_by: "",
+     periods: [{{ period_end: "2023-12-31", period_start: "", signed_by: "", signed_on: "",
+                 readable: false }}] }}];
+console.log(JSON.stringify({{
+  none: homeClientsHtml([], null),
+  closed: homeClientsHtml(clients, null),
+  opened: homeClientsHtml(clients, "zebra"),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    none = out["none"]
+    assert "No period has been signed off on this computer yet." in none
+    assert "New engagement" in none
+    assert "<table" not in none  # one sentence, not an empty table
+    closed = out["closed"]
+    heads = re.findall(r"<th>([^<]*)</th>", closed)
+    assert heads == ["Client", "Client code", "Latest signed period", "Signed by", ""]
+    assert closed.index("Zebra &lt;Trading> SAL") < closed.index(">alpha<")  # the order sent
+    assert '<td class="code">zebra</td><td>31 December 2025</td><td>Zeina</td>' in closed
+    assert "Its saved files cannot be read" in closed  # a latest period that cannot be read
+    assert closed.count('data-home-client="') == 2
+    assert closed.count(">Open</button>") == 2  # one per client, and no period is listed yet
+    assert "home-periods" not in closed
+    opened = out["opened"]
+    assert opened.count('class="home-periods"') == 1
+    assert opened.index("Period ending 31 December 2025") < opened.index(
+        "Period ending 31 December 2024"
+    )
+    assert 'data-client="zebra" data-period="2025-12-31">Open</button>' in opened
+    assert 'data-client="zebra" data-period="2024-12-31">Open</button>' in opened
+    assert 'data-home-client="zebra" aria-expanded="true">Close</button>' in opened
+
+
+def test_home_keeps_one_primary_button_while_an_engagement_is_open() -> None:
+    """Continue is then the primary button; New engagement is switched off and says why."""
+    render = js_function("renderHome")
+    assert '$("new-engagement").disabled = waiting;' in render
+    assert '$("new-engagement").classList.toggle("btn-accent", !waiting);' in render
+    assert '$("new-engagement-note").classList.toggle("hidden", !waiting);' in render
+    html = read("index.html")
+    assert "Continue or discard the open engagement first." in html
+    assert "if (S.saved) return showHome();" in js_function("showStart")

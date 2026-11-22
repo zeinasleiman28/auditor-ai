@@ -197,7 +197,7 @@ def test_every_review_route_is_409_with_a_plain_message_before_a_trial_balance(
 ) -> None:
     for method, path, body in ROUTES:
         workspace_routes = ("/api/status", "/api/new")
-        start_screen = ("/api/saved-review/", "/api/upload", "/api/history")
+        start_screen = ("/api/saved-review/", "/api/upload", "/api/history", "/api/home")
         if path in workspace_routes or path.startswith(start_screen):
             continue  # the workspace's own routes: they are for the start screen
         reply = client.request(method, path, json=body)

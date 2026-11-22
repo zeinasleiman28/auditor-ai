@@ -26,8 +26,10 @@ playwright_api = pytest.importorskip("playwright.sync_api")
 from conftest import (  # noqa: E402
     FIXTURE,
     ServerThread,
+    check_file,
     confirm_import,
     free_port,
+    new_engagement,
     wait_until_up,
 )
 
@@ -124,17 +126,18 @@ def wait_toast(page: Any, text: str) -> None:
 
 
 def upload_the_sample(page: Any, url: str) -> None:
+    # The program opens on the firm's home: nothing signed yet, so one sentence and one button.
     page.goto(url)
-    page.wait_for_selector("#start:not(.hidden)")
+    page.wait_for_selector("#home:not(.hidden)")
+    assert page.inner_text("#home h1") == "Home"
+    assert "No period has been signed off on this computer yet." in page.inner_text("#home-clients")
+    assert page.locator("#home table").count() == 0  # not an empty table
+    assert page.locator("#home .btn-accent").count() == 1
+    assert page.inner_text("#home .btn-accent") == "New engagement"
+    assert page.is_hidden("#start")  # the upload form is not a screen of its own
+    new_engagement(page, url, client="browser-upload")
     assert "Choose the trial balance export" in page.inner_text("#start")
-    page.set_input_files("#f-file", str(FIXTURE))
-    page.fill("#f-entity", "Sample Trading SAL")
-    page.fill("#f-client", "browser-upload")
-    page.fill("#f-start", "2025-01-01")
-    page.fill("#f-end", "2025-12-31")
-    page.fill("#f-currency", "USD")  # no default currency (increment 7): the accountant types it
-    page.fill("#f-reviewer", "Zeina")
-    page.click("#start-button")
+    check_file(page, FIXTURE)
     confirm_import(page)
     page.wait_for_selector("#working:not(.hidden)")
     assert page.inner_text("#working h1") == "Preparing the review"
