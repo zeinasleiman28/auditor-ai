@@ -182,3 +182,28 @@ def test_the_launcher_window_stays_open_when_the_program_did_not_start() -> None
 def test_the_launcher_reaches_windows_with_crlf_line_endings() -> None:
     attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert re.search(r"^\*\.cmd\s+text\s+eol=crlf\s*$", attributes, re.M)
+
+
+def test_the_demonstration_launcher_differs_only_in_where_it_saves() -> None:
+    """A rehearsal with made-up data must never land beside client files: the demonstration
+    launcher is the firm's launcher plus one setting, the private folder, pointed at
+    ``out\\demo`` in the project (ignored by git), and a line that says so."""
+    demo = (ROOT / "scripts" / "Start Auditor AI Demo.cmd").read_text(encoding="utf-8")
+    firm = LAUNCHER.read_text(encoding="utf-8")
+
+    def commands(text: str) -> list[str]:
+        return [
+            line
+            for line in text.splitlines()
+            if line and not line.startswith("rem ") and "DEMONSTRATION" not in line
+        ]
+
+    added = [line for line in commands(demo) if line not in commands(firm)]
+    assert added == ['set "AUDITOR_AI_PRIVATE_DATA_DIR=%CD%\\out\\demo"']
+    assert [line for line in commands(firm) if line not in commands(demo)] == []
+    assert demo.index("cd /d") < demo.index("AUDITOR_AI_PRIVATE_DATA_DIR")  # %CD% is the project
+    assert "private_data_dir" in Settings.model_fields
+    assert "echo DEMONSTRATION with made-up data." in demo
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "out/" in ignored  # nothing a rehearsal saves can be committed
+    assert "goto" not in demo.lower()
