@@ -60,7 +60,7 @@
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
     answers: [], asking: null, record: null, importing: null,
-    home: { clients: [] }, openClient: null, open: null, preparedBy: "",
+    home: { clients: [], folder: "" }, openClient: null, open: null, preparedBy: "",
   };
 
   // ---------- api ----------
@@ -644,9 +644,10 @@
   }
 
   function periodLineHtml(clientId, p) {
-    // One signed period: when it ended, who signed it, and the button that opens it read-only.
+    // One signed period: when it ended, who signed it, the button that opens it read-only,
+    // and "Save a copy": the period as one file the firm can keep or take to another computer.
     return p.readable
-      ? `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note">Signed by ${esc(p.signed_by)} on ${esc(longDate(p.signed_on))}</span><button class="btn" type="button" data-client="${esc(clientId)}" data-period="${esc(p.period_end)}">Open</button></li>`
+      ? `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note">Signed by ${esc(p.signed_by)} on ${esc(longDate(p.signed_on))}</span><span class="acts"><button class="btn" type="button" data-client="${esc(clientId)}" data-period="${esc(p.period_end)}">Open</button><button class="btn" type="button" data-save-client="${esc(clientId)}" data-save-period="${esc(p.period_end)}">Save a copy</button></span></li>`
       : `<li><span>Period ending ${esc(longDate(p.period_end))}</span><span class="note warn">Its saved files cannot be read. They were not changed.</span></li>`;
   }
 
@@ -679,6 +680,24 @@
     $("new-engagement").classList.toggle("btn-accent", !waiting);
     $("new-engagement-note").classList.toggle("hidden", !waiting);
     $("home-clients").innerHTML = homeClientsHtml(S.home.clients, S.openClient, !waiting);
+    // Where the firm's signed periods are kept on this computer, to back up or to copy.
+    $("home-folder").textContent = S.home.folder || "";
+    $("home-files").classList.toggle("hidden", !S.home.folder);
+  }
+
+  async function saveCopy(client, period) {
+    // One signed period as one file, named by the server from the client code and the date.
+    const path = `/api/history/${encodeURIComponent(client)}/${encodeURIComponent(period)}/file`;
+    await download(path, `${client}-${period}.auditorai`, "engagement file");
+  }
+
+  async function copyFolder() {
+    try {
+      await navigator.clipboard.writeText($("home-folder").textContent);
+      toast("Folder path copied.", true);
+    } catch (err) {
+      toast("Copying is blocked in this browser. Select the folder path and press Ctrl+C.");
+    }
   }
 
   function showHome() {
@@ -970,6 +989,8 @@
     if (t.id === "nav-overview") return showOverview();
     if (t.id === "archive-close") return $("archive").classList.add("hidden");
     if (t.dataset.client && t.dataset.period) return openArchive(t.dataset.client, t.dataset.period);
+    if (t.dataset.saveClient && t.dataset.savePeriod) return saveCopy(t.dataset.saveClient, t.dataset.savePeriod);
+    if (t.id === "copy-folder") return copyFolder();
     if (t.id === "ask-record-button") return showRecord();
     if (t.dataset.ask) return askQuestion(t.dataset.ask);
     if (t.dataset.doc) return openDocument(t.dataset.doc);

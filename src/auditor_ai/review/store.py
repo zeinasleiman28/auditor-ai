@@ -225,6 +225,19 @@ class ReleaseStore:
             raise ReleaseStoreError(f"{signoff_path}: file does not belong at this path")
         return Release(fs, signoff)
 
+    def files(self, client_id: str, period_end: date) -> dict[str, bytes]:
+        """The three files of one signed period's folder, by name, exactly as they are on
+        the disk: what an engagement file holds (``review/package.py``). Read-only. Raises
+        ``ReleaseStoreError`` when the period is not kept as one folder with its three files
+        (the earlier flat layout) or a file cannot be read."""
+        stem = period_end.isoformat()
+        folder = self.client_dir(client_id) / stem
+        names = ("mappings.yaml", f"{stem}.statements.json", f"{stem}.signoff.yaml")
+        try:
+            return {name: (folder / name).read_bytes() for name in names}
+        except OSError as exc:
+            raise ReleaseStoreError(f"{folder}: not a release folder with its three files") from exc
+
     def latest_before(self, client_id: str, period_end: date) -> Release | None:
         """The most recent signed period that ended before ``period_end``: the prior year."""
         earlier = [p for p in self.periods(client_id) if p < period_end]

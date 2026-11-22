@@ -1485,3 +1485,55 @@ def test_replace_the_trial_balance_is_in_data_and_asks_once_saying_what_is_lost(
     assert '"replace"]) $(id).classList.toggle("hidden", id !== which);' in js_function(
         "showScreen"
     )
+
+
+# --- The engagement file the firm owns (the Caseware flow, step 4) -----------------------------
+
+
+def test_every_readable_signed_period_offers_save_a_copy(tmp_path: Path) -> None:
+    months = re.search(r"\n  const MONTHS = \[[^\]]*\];\n", read("app.js"))
+    assert months is not None
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{months.group(0)}
+{js_function("longDate")}
+{js_function("periodLineHtml")}
+console.log(JSON.stringify({{
+  signed: periodLineHtml("cedar", {{ period_end: "2025-12-31", period_start: "2025-01-01",
+    signed_by: "Zeina", signed_on: "2026-03-15", readable: true }}),
+  damaged: periodLineHtml("cedar", {{ period_end: "2024-12-31", period_start: "",
+    signed_by: "", signed_on: "", readable: false }}),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    signed = out["signed"]
+    assert 'data-save-client="cedar" data-save-period="2025-12-31">Save a copy</button>' in signed
+    assert signed.count("<button") == 2  # Open, and Save a copy
+    assert "<button" not in out["damaged"]  # a period that cannot be read is not handed out
+    js = read("app.js")
+    assert (
+        "if (t.dataset.saveClient && t.dataset.savePeriod) "
+        "return saveCopy(t.dataset.saveClient, t.dataset.savePeriod);"
+    ) in js
+    save = js_function("saveCopy")
+    assert "encodeURIComponent(client)" in save
+    assert "encodeURIComponent(period)" in save
+    assert "/file`" in save
+    assert "await download(path, " in save  # sent with the key, saved under the server's name
+
+
+def test_home_shows_where_the_firms_files_are_kept_with_a_copy_button() -> None:
+    html = read("index.html")
+    files = html[html.index('id="home-files"') : html.index('id="start"')]
+    assert "Your firm's files" in files
+    assert "Back up that folder." in files
+    assert 'id="home-folder"' in files
+    assert re.search(r'<button class="btn" id="copy-folder" type="button">Copy<', files)
+    assert "btn-accent" not in files  # New engagement stays the one primary button
+    render = js_function("renderHome")
+    assert '$("home-folder").textContent = S.home.folder || "";' in render  # text, never markup
+    assert '$("home-files").classList.toggle("hidden", !S.home.folder);' in render
+    copy = js_function("copyFolder")
+    assert 'navigator.clipboard.writeText($("home-folder").textContent)' in copy
+    assert "Select the folder path and press Ctrl+C." in copy  # when the browser refuses
+    assert 'if (t.id === "copy-folder") return copyFolder();' in read("app.js")

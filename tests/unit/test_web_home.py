@@ -63,10 +63,10 @@ def years(
 
 
 def test_a_firm_with_nothing_signed_has_no_client(client: TestClient, store: ReleaseStore) -> None:
-    assert client.get("/api/home").json() == {"clients": []}
+    assert client.get("/api/home").json() == {"clients": [], "folder": str(store.root.resolve())}
     assert home_clients(store) == ()
     keyless = TestClient(create_app(Workspace(token="t")), headers={TOKEN_HEADER: "t"})  # noqa: S106
-    assert keyless.get("/api/home").json() == {"clients": []}  # no store at all
+    assert keyless.get("/api/home").json() == {"clients": [], "folder": ""}  # no store at all
 
 
 def test_the_client_signed_most_recently_comes_first(

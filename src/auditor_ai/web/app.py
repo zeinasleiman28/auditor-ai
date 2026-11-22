@@ -57,11 +57,13 @@ from auditor_ai.web.engagements import EngagementRefusedError, NewEngagementIn, 
 from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.history import (
     NOT_FOUND,
+    NOT_SAVED_AS_FILE,
     UNREADABLE,
     ArchivedOut,
     ClientPeriodsOut,
     HomeOut,
     archived,
+    engagement_file,
     home_clients,
     signed_periods,
 )
@@ -1170,7 +1172,30 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         """The firm's home: every client with its latest signed period, the client signed
         off most recently first (read-only)."""
         store = release_store()
-        return HomeOut(clients=home_clients(store) if store is not None else ())
+        if store is None:
+            return HomeOut(clients=())
+        return HomeOut(clients=home_clients(store), folder=str(store.root.resolve()))
+
+    @api.get("/history/{client_id}/{period_end}/file")
+    def history_file(client_id: str, period_end: str) -> Response:
+        """ "Save a copy": one signed period as one engagement file, for the browser's
+        download (ADR 0014). The name is generated from the client code and the period end
+        the store has validated; nothing in the request names a path, and nothing is
+        written. A period that does not read back as signed is not handed out."""
+        store = release_store()
+        try:
+            found = engagement_file(store, client_id, period_end) if store is not None else None
+        except SavedMappingsError as exc:
+            log_failure("engagement_file_not_built", exc)
+            raise RefusalError(409, "signed period unreadable", NOT_SAVED_AS_FILE) from exc
+        if found is None:
+            raise RefusalError(404, "no such signed period", NOT_FOUND)
+        name, content = found
+        return Response(
+            content,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
 
     @api.get("/history/{client_id}/{period_end}")
     def history_period(client_id: str, period_end: str) -> ArchivedOut:

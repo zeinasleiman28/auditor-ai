@@ -11,7 +11,8 @@ from datetime import date
 
 from pydantic import BaseModel
 
-from auditor_ai.review import ReleaseStore, ReleaseStoreError
+from auditor_ai.mapping.saved import SavedMappingsError, from_yaml
+from auditor_ai.review import ReleaseStore, ReleaseStoreError, package
 from auditor_ai.review.store import Release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, load_framework
 from auditor_ai.web.engagements import next_period
@@ -25,6 +26,10 @@ from auditor_ai.web.statements import (
 
 UNREADABLE = "The saved files of this period cannot be read. They were not changed."
 NOT_FOUND = "There is no signed period with that client and date on this computer."
+NOT_SAVED_AS_FILE = (
+    "This period cannot be saved as one file: its saved files cannot be read, or they were "
+    "saved by an earlier version of the program. They were not changed."
+)
 OTHER_LAYOUT = (
     "These signed statements were prepared with another version of the statement layout. "
     "They are kept unchanged on this computer, but cannot be shown line by line here."
@@ -72,6 +77,8 @@ class HomeOut(BaseModel):
 
     clients: tuple[HomeClientOut, ...]
     """The client signed off most recently first."""
+    folder: str = ""
+    """Where the firm's signed periods are kept on this computer, as the page shows it."""
 
 
 class ArchivedRowOut(BaseModel):
@@ -267,3 +274,33 @@ def archived(store: ReleaseStore, client_id: str, period_end: str) -> ArchivedOu
         comparison_note=comparison_note(fs, prior),
         note="" if taxonomy is not None else OTHER_LAYOUT,
     )
+
+
+def engagement_file(
+    store: ReleaseStore, client_id: str, period_end: str
+) -> tuple[str, bytes] | None:
+    """One signed period as one engagement file (its generated name and its bytes), or None
+    when there is no such period. The period is read back and checked first, exactly as when
+    it is shown: a period whose statements no longer match their sign-off, or whose mappings
+    are not the ones the sign-off names, raises ``SavedMappingsError`` and is not handed out
+    as if it were whole. Nothing is written."""
+    try:
+        end = date.fromisoformat(period_end)
+        known = end in store.periods(client_id)
+    except (ValueError, ReleaseStoreError):  # not a date, or not a client code
+        return None
+    if not known:
+        return None
+    signoff = store.load(client_id, end).signoff
+    files = store.files(client_id, end)
+    try:
+        mappings = from_yaml(files[package.MAPPINGS].decode("utf-8"), package.MAPPINGS)
+    except UnicodeDecodeError as exc:
+        raise SavedMappingsError("the mappings are not text") from exc
+    if (mappings.client_id, mappings.period_end, mappings.version) != (
+        client_id,
+        end,
+        signoff.mapping_version,
+    ):
+        raise SavedMappingsError("the mappings are not the ones the sign-off names")
+    return package.file_name(client_id, end), package.pack(files, client_id, end)
