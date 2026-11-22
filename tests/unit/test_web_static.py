@@ -140,28 +140,30 @@ def test_the_empty_state_shows_the_plain_message_never_the_raw_reason() -> None:
 # --- The start screen (increment 6) -----------------------------------------------------------
 
 
-def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker() -> None:
+def test_the_engagement_dialog_has_every_detail_and_the_import_panel_has_the_file() -> None:
+    """The engagement is entered once in the dialog; the file is chosen inside the engagement,
+    in the Data section (ADR 0013). Each has one primary button."""
     html = read("index.html")
-    start = html[html.index('id="start"') : html.index('id="working"')]
-    for field in (
-        "f-file",
-        "f-entity",
-        "f-client",
-        "f-start",
-        "f-end",
-        "f-currency",
-        "f-reviewer",
-        "f-format",
-        "f-cp1256",
-        "f-parents",
-    ):
-        assert f'id="{field}"' in start, field
-    assert re.search(r'<input[^>]*id="f-file"[^>]*accept="\.csv,\.xlsx,\.xls"', start)
-    assert start.count("btn-accent") == 1  # one primary button on the screen
-    assert 'id="start-button"' in start
-    assert "<details" in start  # the rarely needed options are folded away
+    dialog = html[html.index('id="start"') : html.index('id="confirm"')]
+    for field in ("f-known", "f-entity", "f-client", "f-start", "f-end", "f-currency"):
+        assert f'id="{field}"' in dialog, field
+    assert re.search(r"<label>Prepared by<input id=\"f-reviewer\"[^>]*required", dialog)
+    assert dialog.count("btn-accent") == 1  # one primary button on the screen
+    assert re.search(r'btn-accent" id="eng-create" type="submit">Create engagement<', dialog)
+    assert "f-file" not in dialog  # no file is asked for before the engagement exists
+    assert 'id="eng-problem" role="alert"' in dialog  # a refusal is said beside what was typed
+    panel = html[html.index('id="import-view"') : html.index('id="ask-view"')]
+    for field in ("f-file", "f-format", "f-cp1256", "f-parents"):
+        assert f'id="{field}"' in panel, field
+    assert re.search(r'<input[^>]*id="f-file"[^>]*accept="\.csv,\.xlsx,\.xls"', panel)
+    assert panel.count("btn-accent") == 1
+    assert 'id="start-button"' in panel
+    assert "<details" in panel  # the rarely needed options are folded away
+    assert "<summary>More options</summary>" in panel
+    for detail in ("f-entity", "f-client", "f-start", "f-end", "f-currency", "f-reviewer"):
+        assert detail not in panel, detail  # never asked again with the file
     assert "f-sheet" not in html  # the worksheet is chosen from a list on the next screen
-    options = re.findall(r'<option value="([^"]*)"', start)
+    options = re.findall(r'<option value="([^"]*)"', panel)
     assert options == ["1,234.50", "1 234,50", "1.234,50"]  # the ingest number formats
 
 
@@ -849,7 +851,7 @@ def test_the_question_screen_is_wired_and_says_what_the_ai_cannot_do() -> None:
     assert "Every figure shown is looked up" in guide
     assert "it cannot change anything" in guide
     view = js_function("openView")
-    for part in ("queue-view", "panel", "release-view", "ask-view"):
+    for part in ("queue-view", "panel", "release-view", "ask-view", "import-view"):
         assert f'$("{part}")' in view, part
 
 
@@ -1227,7 +1229,7 @@ def test_home_is_the_first_screen_with_one_primary_button_and_no_upload_form() -
     # The upload form is no longer a screen of its own: it opens over Home, from the button.
     assert 'class="start dialog hidden" id="start"' in html
     js = read("app.js")
-    assert 'if (t.id === "new-engagement") return showStart();' in js
+    assert 'if (t.id === "new-engagement") return openDialog(null);' in js
     assert 'if (t.id === "start-cancel") return showHome();' in js
     assert '["home", "start", "unfinished"].includes(which)' in js_function("showScreen")
     css = read("app.css")
@@ -1261,9 +1263,9 @@ const clients = [
      periods: [{{ period_end: "2023-12-31", period_start: "", signed_by: "", signed_on: "",
                  readable: false }}] }}];
 console.log(JSON.stringify({{
-  none: homeClientsHtml([], null),
-  closed: homeClientsHtml(clients, null),
-  opened: homeClientsHtml(clients, "zebra"),
+  none: homeClientsHtml([], null, true),
+  closed: homeClientsHtml(clients, null, false),
+  opened: homeClientsHtml(clients, "zebra", true),
 }}));
 """
     out = run_node(tmp_path, script)
@@ -1288,6 +1290,10 @@ console.log(JSON.stringify({{
     assert 'data-client="zebra" data-period="2025-12-31">Open</button>' in opened
     assert 'data-client="zebra" data-period="2024-12-31">Open</button>' in opened
     assert 'data-home-client="zebra" aria-expanded="true">Close</button>' in opened
+    # "Start next period" is offered per client, and not while an engagement is open.
+    assert "Start next period" not in closed
+    assert opened.count(">Start next period</button>") == 2
+    assert 'data-next-client="zebra">Start next period</button>' in opened
 
 
 def test_home_keeps_one_primary_button_while_an_engagement_is_open() -> None:
@@ -1298,4 +1304,107 @@ def test_home_keeps_one_primary_button_while_an_engagement_is_open() -> None:
     assert '$("new-engagement-note").classList.toggle("hidden", !waiting);' in render
     html = read("index.html")
     assert "Continue or discard the open engagement first." in html
-    assert "if (S.saved) return showHome();" in js_function("showStart")
+    assert "if (S.saved) return showHome();" in js_function("openDialog")
+
+
+# --- An engagement is created once, then opened (the Caseware flow, step 2) ---------------------
+
+
+def test_the_dialog_opens_with_the_clients_details_for_start_next_period(tmp_path: Path) -> None:
+    """A client signed off before: its name, its code and its currency, and the period the
+    server worked out. A new engagement: nothing but the remembered name."""
+    script = f"""
+{js_function("dialogValues")}
+const client = {{ client_id: "cedar", entity: "Cedar SAL", currency: "LBP",
+  latest_period_end: "2025-12-31", next_period_start: "2026-01-01",
+  next_period_end: "2026-12-31" }};
+console.log(JSON.stringify({{
+  fresh: dialogValues(null, "Zeina"), next: dialogValues(client, "Zeina"),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    assert out["fresh"] == {
+        "known": "",
+        "entity": "",
+        "code": "",
+        "start": "",
+        "end": "",
+        "currency": "",
+        "preparedBy": "Zeina",
+    }
+    assert out["next"] == {
+        "known": "cedar",
+        "entity": "Cedar SAL",
+        "code": "cedar",
+        "start": "2026-01-01",
+        "end": "2026-12-31",
+        "currency": "LBP",
+        "preparedBy": "Zeina",
+    }
+    assert "Date" not in js_function("dialogValues")  # the dates are the server's, as sent
+    js = read("app.js")
+    assert "if (t.dataset.nextClient) return openDialog(t.dataset.nextClient);" in js
+    opening = js_function("openDialog")
+    assert "lockCode(Boolean(v.known));" in opening
+    assert '$("f-reviewer").value = v.preparedBy;' in opening
+    # The code of a client signed off before cannot be edited, in the dialog or from the list.
+    assert '$("f-client").readOnly = known;' in js_function("lockCode")
+    assert "lockCode(Boolean(chosen && chosen.value));" in js
+    assert "The code of a client signed off before cannot be changed." in read("index.html")
+    assert 'data-currency="${esc(c.currency || "")}"' in js_function("knownOptionsHtml")
+
+
+def test_the_engagement_is_created_on_the_server_and_a_refusal_stays_in_the_dialog() -> None:
+    create = js_function("createEngagement")
+    assert 'await api("POST", "/api/engagement/open", body);' in create
+    assert "known_client: known || null," in create
+    assert 'client_code: known ? "" : $("f-client").value.trim(),' in create
+    assert '$("eng-problem").textContent = err.message' in create
+    assert '$("eng-problem").classList.remove("hidden");' in create
+    assert "await refreshStatus();" in create  # the server says what is open next
+    assert "f-file" not in create  # no file travels with the engagement
+    js = read("app.js")
+    assert '$("engagement-form").addEventListener("submit", guarded(createEngagement));' in js
+
+
+def test_an_engagement_with_no_trial_balance_opens_on_data_with_the_import_panel() -> None:
+    status = js_function("refreshStatus")
+    assert "} else if (S.open) {\n      showEngagement();" in status
+    assert status.index("showEngagement();") < status.index("showHome();")
+    shown = js_function("showEngagement")
+    assert 'openView("import");' in shown
+    assert 'markNav("nav-queue");' in shown  # the Data section
+    for part in ('$("eng-entity").textContent = e.entity;', "e.period_start", "e.currency"):
+        assert part in shown, part  # the client and the period in the top bar
+    assert "IMPORT_GUIDE" in shown
+    js = read("app.js")
+    assert 'if (!S.ready && t.id === "nav-queue") return showEngagement();' in js
+    # Home, from an open engagement; hidden when the file came with the command.
+    html = read("index.html")
+    assert '<button class="home-link hidden" id="go-home" type="button">Home</button>' in html
+    assert '$("go-home").classList.toggle("hidden", !status.has_home);' in status
+    assert (
+        'if (t.id === "go-home") { await api("POST", "/api/engagement/close"); '
+        "return location.reload(); }"
+    ) in js
+    assert "if (S.open) return showEngagement();" in js_function("showFileBox")
+    assert 'if (t.id === "try-again") return showFileBox();' in js
+    assert 'if (t.id === "cf-back") return showFileBox();' in js
+
+
+def test_an_engagement_left_before_any_import_says_so_on_home(tmp_path: Path) -> None:
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("unfinishedHtml")}
+const saved = {{ entity: "Cedar SAL", period_start: "2026-01-01", period_end: "2026-12-31",
+  has_trial_balance: false }};
+console.log(JSON.stringify({{
+  offer: unfinishedHtml(saved, "", false), asking: unfinishedHtml(saved, "", true),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    assert "No trial balance has been imported in it yet." in out["offer"]
+    assert "Every decision made so far is saved." not in out["offer"]
+    assert out["offer"].count("btn-accent") == 1
+    assert "No trial balance was imported in it, so no decision is lost." in out["asking"]
+    assert "will be lost" not in out["asking"]

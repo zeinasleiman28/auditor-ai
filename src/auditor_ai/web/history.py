@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from auditor_ai.review import ReleaseStore, ReleaseStoreError
 from auditor_ai.review.store import Release
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, load_framework
+from auditor_ai.web.engagements import next_period
 from auditor_ai.web.statements import (
     StatementView,
     archived_views,
@@ -58,6 +59,12 @@ class HomeClientOut(BaseModel):
     """Who signed the latest period; empty when its saved files cannot be read."""
     periods: tuple[PeriodOut, ...]
     """Newest first."""
+    currency: str
+    """The currency of its latest readable signed statements; empty when none reads."""
+    next_period_start: str
+    next_period_end: str
+    """The period "Start next period" proposes: from the day after the latest signed period
+    ended to one year later."""
 
 
 class HomeOut(BaseModel):
@@ -171,12 +178,16 @@ def home_clients(store: ReleaseStore) -> tuple[HomeClientOut, ...]:
         readable = [release for release in releases if release is not None]
         last_signed = max((r.signoff.signed_at.timestamp() for r in readable), default=None)
         periods = tuple(_period_out(end, r) for end, r in zip(ends, releases, strict=True))
+        following = next_period(ends[0])
         client = HomeClientOut(
             client_id=client_id,
             entity=readable[0].statements.entity if readable else "",
             latest_period_end=periods[0].period_end,
             signed_by=periods[0].signed_by,
             periods=periods,
+            currency=readable[0].statements.currency if readable else "",
+            next_period_start=following[0].isoformat(),
+            next_period_end=following[1].isoformat(),
         )
         found.append((last_signed is None, -(last_signed or 0.0), client_id, client))
     return tuple(client for *_, client in sorted(found, key=lambda row: row[:3]))

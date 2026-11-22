@@ -53,6 +53,7 @@ from auditor_ai.web.asking import (
     assistant_of,
     engagement_of,
 )
+from auditor_ai.web.engagements import EngagementRefusedError, NewEngagementIn, new_engagement
 from auditor_ai.web.events import ReviewEvent
 from auditor_ai.web.history import (
     NOT_FOUND,
@@ -84,7 +85,7 @@ from auditor_ai.web.state import (
     StatusOut,
     UploadForm,
     Workspace,
-    continue_saved,
+    continue_engagement,
     display_name,
     missing_suggestions,
     preview_upload,
@@ -388,14 +389,20 @@ NOTHING_MISSING_MESSAGE = (
 NOTHING_WAITING_MESSAGE = (
     "No file is waiting for that choice any more. Choose the trial balance file again."
 )
-NOTHING_SAVED_MESSAGE = (
-    "There is no unfinished review to continue. Start from the trial balance file."
-)
+NOTHING_SAVED_MESSAGE = "There is no open engagement to continue. Start a new engagement from Home."
 UNFINISHED_MESSAGE = (
-    "An unfinished review is saved. Continue it or discard it before starting another."
+    "An engagement is already open. Continue it or discard it on Home before starting another."
 )
 CONFIRM_DISCARD_MESSAGE = (
-    "The unfinished review is discarded only after you confirm. Nothing was changed."
+    "The open engagement is discarded only after you confirm. Nothing was changed."
+)
+ENGAGEMENT_NOT_SAVED_MESSAGE = (
+    "The engagement could not be saved on this computer, so it was not created. Check that "
+    "the disk is not full, then try again."
+)
+CANNOT_LEAVE_MESSAGE = (
+    "This engagement cannot be left for Home right now. If a file is being prepared, wait "
+    "for it to finish, then try again."
 )
 UNKNOWN_ACCOUNT_MESSAGE = "This account is not in the trial balance. Reload the page."
 WAITING = (QueueStatus.NEEDS_REVIEW, QueueStatus.PROPOSED)
@@ -602,6 +609,40 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     def status() -> StatusOut:
         return workspace.status()
 
+    @api.post("/engagement/open")
+    async def open_engagement(request: Request) -> StatusOut:
+        """ "New engagement" on Home: one client and one period, entered once and checked
+        here (the client's code, the dates, a period already signed), then kept on the disk
+        before any file is imported (ADR 0013). Still one engagement at a time."""
+        try:
+            sent = await request.json()
+        except ValueError:
+            sent = None
+        body = _form_from(sent if isinstance(sent, dict) else {}, NewEngagementIn)
+        try:
+            engagement = await run_in_threadpool(new_engagement, body, workspace.releases)
+        except EngagementRefusedError as exc:
+            raise RefusalError(422, exc.detail, exc.message) from exc
+        try:
+            opened = await run_in_threadpool(workspace.open_engagement, engagement)
+        except OSError as exc:
+            log_failure("open_engagement_not_saved", exc)
+            raise RefusalError(
+                503, "the engagement could not be saved", ENGAGEMENT_NOT_SAVED_MESSAGE
+            ) from exc
+        if not opened:
+            raise RefusalError(409, "an engagement is already open", UNFINISHED_MESSAGE)
+        return workspace.status()
+
+    @api.post("/engagement/close")
+    def close_engagement() -> StatusOut:
+        """ "Home" in the top bar: leave the open engagement where it is on this computer
+        (every decision is already saved) and show Home, where it waits to be continued or
+        discarded. A signed one is simply left, as ``/api/new`` leaves it."""
+        if not (workspace.close() or workspace.start_over()):
+            raise RefusalError(409, "the engagement cannot be left now", CANNOT_LEAVE_MESSAGE)
+        return workspace.status()
+
     @api.post("/upload")
     async def upload(request: Request) -> StatusOut:
         """The trial balance from the start screen: raw bytes in the body, the per-file options
@@ -684,15 +725,17 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
 
     @api.post("/saved-review/continue")
     def continue_saved_review() -> StatusOut:
-        """Open the unfinished review again (increment 7): a closed window lost nothing."""
-        if not continue_saved(workspace):
+        """Open the engagement that was left open, with its review if a trial balance was
+        imported (increment 7): a closed window lost nothing."""
+        if not continue_engagement(workspace):
             message = workspace.status().notice or NOTHING_SAVED_MESSAGE
             raise RefusalError(409, "the saved review was not opened", message)
         return workspace.status()
 
     @api.post("/saved-review/discard")
     def discard_saved_review(body: ConfirmIn) -> StatusOut:
-        """Delete the unfinished review; the page asks once before it sends the confirmation."""
+        """Delete the engagement left open, with its review; the page asks once before it
+        sends the confirmation."""
         if not body.confirm:
             raise RefusalError(422, "confirm must be true", CONFIRM_DISCARD_MESSAGE)
         if not workspace.discard_saved():
@@ -952,7 +995,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             raise RefusalError(
                 403,
                 "the reviewer's name does not match this session",
-                "Type your name exactly as you entered it on the start screen.",
+                "Type your name exactly as it was entered under Prepared by for this engagement.",
             )
         if state.signed is not None and state.signed.export_error is not None:
             return export_again(state, state.signed)
@@ -1000,6 +1043,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 state.saves_to.discard()
             except OSError as exc:  # the sign-off stands; the file is offered again next time
                 log_failure("saved_review_not_removed", exc)
+        workspace.forget_kept_engagement()  # signed: nothing waits on Home next time
         return sign_off_out(result)
 
     def export_again(state: AppState, signed: SignOffResult) -> SignOffOut:

@@ -29,7 +29,6 @@ from conftest import (  # noqa: E402
     check_file,
     confirm_import,
     free_port,
-    new_engagement,
     wait_until_up,
 )
 
@@ -135,8 +134,39 @@ def upload_the_sample(page: Any, url: str) -> None:
     assert page.locator("#home .btn-accent").count() == 1
     assert page.inner_text("#home .btn-accent") == "New engagement"
     assert page.is_hidden("#start")  # the upload form is not a screen of its own
-    new_engagement(page, url, client="browser-upload")
-    assert "Choose the trial balance export" in page.inner_text("#start")
+    # New engagement: the client and the period, once, and no file yet. A period that ends
+    # before it starts is refused in the dialog, beside what was typed.
+    page.click("#new-engagement")
+    page.wait_for_selector("#start:not(.hidden)")
+    assert page.locator("#start .btn-accent").count() == 1
+    assert page.inner_text("#eng-create") == "Create engagement"
+    assert page.locator("#start input[type=file]").count() == 0
+    page.fill("#f-entity", "Sample Trading SAL")
+    page.fill("#f-client", "Browser-Upload")  # lowercased before it is stored
+    page.fill("#f-start", "2025-01-01")
+    page.fill("#f-end", "2024-12-31")
+    page.fill("#f-currency", "USD")
+    page.fill("#f-reviewer", "Zeina")
+    page.click("#eng-create")
+    page.wait_for_selector("#eng-problem:not(.hidden)")
+    assert page.inner_text("#eng-problem") == (
+        "The period must start before it ends. Check the two dates."
+    )
+    assert page.input_value("#f-entity") == "Sample Trading SAL"  # nothing typed was lost
+    page.fill("#f-end", "2025-12-31")
+    page.click("#eng-create")
+    # The engagement opens on the navy workspace, in Data, with the client and the period in
+    # the top bar; the trial balance is imported here.
+    page.wait_for_selector("#import-view:not(.hidden)")
+    assert page.is_hidden("#home")
+    assert page.inner_text("#eng-entity") == "Sample Trading SAL"
+    assert page.inner_text("#eng-period") == "2025-01-01 to 2025-12-31"
+    assert page.inner_text("#eng-ccy") == "USD"
+    assert page.inner_text("#reviewer") == "Zeina"
+    assert page.inner_text(".topbar .nav button.active").startswith("Data")
+    assert page.inner_text("#import-view h2") == "Import the trial balance"
+    assert page.locator("#import-view .btn-accent").count() == 1
+    assert page.inner_text("#guide").startswith("Import this period's trial balance")
     check_file(page, FIXTURE)
     confirm_import(page)
     page.wait_for_selector("#working:not(.hidden)")

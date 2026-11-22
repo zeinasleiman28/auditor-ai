@@ -10,6 +10,7 @@
 
 <header class="topbar">
   <div class="brand"><span class="mark">A</span><span id="brand">Review</span></div>
+  <button class="home-link hidden" id="go-home" type="button">Home</button>
   <div class="vdiv"></div>
   <div class="engagement" id="engagement">
     <b id="eng-entity">Loading</b><span class="sep">·</span><span id="eng-period"></span><span class="sep">·</span>
@@ -63,6 +64,28 @@
     <div class="ask-main">
       <h2>Overview</h2>
       <div id="overview-body"></div>
+    </div>
+  </section>
+  <section class="overview hidden" id="import-view">
+    <div class="ask-main">
+      <h2>Import the trial balance</h2>
+      <form id="start-form" autocomplete="off">
+        <label class="drop" id="drop">
+          <input id="f-file" type="file" accept=".csv,.xlsx,.xls">
+          <span class="upload-icon" aria-hidden="true">&#8593;</span>
+          <span class="drop-text"><span class="link">Choose a file</span> or drag it here</span>
+          <span class="drop-name" id="drop-name" aria-live="polite">Excel (.xlsx or .xls) or CSV</span>
+        </label>
+        <details>
+          <summary>More options</summary>
+          <div class="fields">
+            <label>Numbers in the file are written as<select id="f-format"><option value="1,234.50">1,234.50</option><option value="1 234,50">1 234,50</option><option value="1.234,50">1.234,50</option></select></label>
+            <label class="check"><input id="f-cp1256" type="checkbox"> The CSV comes from an Arabic Windows program</label>
+            <label class="check"><input id="f-parents" type="checkbox" checked> Skip summary accounts that repeat their sub-accounts</label>
+          </div>
+        </details>
+        <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Check the file <span aria-hidden="true">&#8594;</span></button></div>
+      </form>
     </div>
   </section>
   <section class="ask hidden" id="ask-view">
@@ -130,35 +153,21 @@
 <div class="start dialog hidden" id="start">
   <div class="card wide setup-content">
     <h1>New engagement</h1>
-    <p class="lead">Choose the trial balance export and enter the engagement details.</p>
-    <form id="start-form" autocomplete="off">
-      <label class="drop" id="drop">
-        <input id="f-file" type="file" accept=".csv,.xlsx,.xls">
-        <span class="upload-icon" aria-hidden="true">&#8593;</span>
-        <span class="drop-text"><span class="link">Choose a file</span> or drag it here</span>
-        <span class="drop-name" id="drop-name" aria-live="polite">Excel (.xlsx or .xls) or CSV</span>
-      </label>
-      <section class="setup-details" aria-labelledby="setup-details-title">
-      <h2 id="setup-details-title">Engagement details</h2>
-      <label class="known hidden" id="known-row">A client signed off before<select id="f-known"></select></label>
+    <p class="lead">Enter the client and the period once. The trial balance is imported inside the engagement.</p>
+    <p class="notice hidden" id="eng-problem" role="alert"></p>
+    <form id="engagement-form" autocomplete="off">
+      <section class="setup-details" aria-label="Engagement details">
+      <label class="known" id="known-row">Client<select id="f-known"></select></label>
       <div class="fields">
         <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
-        <label>Client code<input id="f-client" type="text" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,63}" placeholder="Short, letters and digits, the same every year"></label>
+        <label>Client code<input id="f-client" type="text" required placeholder="Short, letters and digits, the same every year"><span class="note hidden" id="f-client-note">The code of a client signed off before cannot be changed.</span></label>
         <label>Period from<input id="f-start" type="date" required></label>
         <label>Period to<input id="f-end" type="date" required></label>
         <label>Currency<input id="f-currency" type="text" required maxlength="3" placeholder="USD or LBP"></label>
-        <label>Your name<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
+        <label>Prepared by<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
       </div>
-      <details>
-        <summary>More options</summary>
-        <div class="fields">
-          <label>Numbers in the file are written as<select id="f-format"><option value="1,234.50">1,234.50</option><option value="1 234,50">1 234,50</option><option value="1.234,50">1.234,50</option></select></label>
-          <label class="check"><input id="f-cp1256" type="checkbox"> The CSV comes from an Arabic Windows program</label>
-          <label class="check"><input id="f-parents" type="checkbox" checked> Skip summary accounts that repeat their sub-accounts</label>
-        </div>
-      </details>
       </section>
-      <div class="actions"><button class="btn" id="start-cancel" type="button">Cancel</button><button class="btn btn-accent" id="start-button" type="submit">Start review <span aria-hidden="true">&#8594;</span></button></div>
+      <div class="actions"><button class="btn" id="start-cancel" type="button">Cancel</button><button class="btn btn-accent" id="eng-create" type="submit">Create engagement</button></div>
     </form>
   </div>
 </div>

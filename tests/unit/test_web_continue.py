@@ -139,6 +139,7 @@ def test_the_start_screen_is_told_which_review_is_unfinished(interrupted: Path) 
         "entity": "Sample Trading SAL",
         "period_start": "2025-01-01",
         "period_end": "2025-12-31",
+        "has_trial_balance": True,
     }
     assert status["notice"] == ""
     assert workspace.state is None  # offered, not loaded
@@ -150,7 +151,7 @@ def test_an_open_review_is_not_offered_again(tmp_path: Path) -> None:
     assert client.get("/api/status").json()["saved"] is None
     again = client.post("/api/saved-review/continue")
     assert again.status_code == 409
-    assert "no unfinished review" in again.json()["message"]
+    assert "no open engagement" in again.json()["message"]
     assert client.get("/api/status").json()["phase"] == "ready"  # the open review is untouched
 
 
@@ -279,7 +280,7 @@ def test_continue_with_nothing_saved_is_refused(tmp_path: Path) -> None:
     reply = client.post("/api/saved-review/continue")
     assert reply.status_code == 409
     assert reply.json()["message"] == (
-        "There is no unfinished review to continue. Start from the trial balance file."
+        "There is no open engagement to continue. Start a new engagement from Home."
     )
     assert client.get("/api/status").json()["phase"] == "empty"
 
@@ -417,7 +418,7 @@ def test_discard_asks_for_the_confirmation_then_deletes_the_file(interrupted: Pa
     assert list((interrupted / "private").glob("*.json")) == []  # deleted, not set aside
     again = client.post("/api/saved-review/discard", json={"confirm": True})
     assert again.status_code == 409
-    assert "no unfinished review" in again.json()["message"]
+    assert "no open engagement" in again.json()["message"]
     start(client)  # and a new review can begin
 
 

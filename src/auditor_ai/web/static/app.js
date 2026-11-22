@@ -37,6 +37,8 @@
     "Press Retry to reconnect.";
   const RESTARTED = "This window is no longer connected to the review. Close it and open the review " +
     "again from its desktop shortcut.";
+  const QUEUE_GUIDE = "Check each account's statement line: approve what is right, change what is not.";
+  const IMPORT_GUIDE = "Import this period's trial balance: choose the file your accounting program exported, then check it.";
 
   // ---------- key ----------
   const token = (new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "").trim();
@@ -51,7 +53,7 @@
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
     answers: [], asking: null, record: null, importing: null,
-    home: { clients: [] }, openClient: null,
+    home: { clients: [] }, openClient: null, open: null, preparedBy: "",
   };
 
   // ---------- api ----------
@@ -188,10 +190,42 @@
     $("eng-ccy").innerHTML = e.currencies.map((c) => `<span>${esc(c)}</span>`).join("");
     $("eng-file").textContent = e.file_name;
     $("reviewer").textContent = e.reviewer;
-    $("avatar").textContent = e.reviewer.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
+    $("avatar").textContent = initials(e.reviewer);
     document.title = `Review: ${e.entity}`;
     $("ai-banner").innerHTML = aiBannerHtml(e);
     $("ai-banner").classList.toggle("hidden", !e.ai_message);
+  }
+
+  function initials(name) {
+    return name.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
+  }
+
+  function showEngagement() {
+    // An open engagement with no trial balance yet: the navy workspace, in Data, where the
+    // file is imported. The client and the period come from the engagement, entered once.
+    const e = S.open;
+    S.ready = false;
+    showScreen(null);
+    document.body.classList.add("no-tb");
+    $("eng-entity").textContent = e.entity;
+    $("eng-period").textContent = `${e.period_start} to ${e.period_end}`;
+    $("eng-ccy").innerHTML = `<span>${esc(e.currency)}</span>`;
+    $("eng-file").textContent = "";
+    $("reviewer").textContent = e.prepared_by;
+    $("avatar").textContent = initials(e.prepared_by);
+    document.title = `Review: ${e.entity}`;
+    openView("import");
+    markNav("nav-queue");
+    $("guide").textContent = IMPORT_GUIDE;
+    $("nav-badge").classList.add("hidden"); // nothing to check before a file is imported
+    $("sb-left").textContent = "No trial balance imported yet";
+    $("sb-right").textContent = "";
+  }
+
+  function showFileBox() {
+    // Back to where the file is chosen: the Data section of the open engagement.
+    if (S.open) return showEngagement();
+    return showHome();
   }
 
   function aiBannerHtml(e) {
@@ -565,6 +599,7 @@
     $("release-view").classList.toggle("hidden", name !== "release");
     $("ask-view").classList.toggle("hidden", name !== "ask");
     $("overview-view").classList.toggle("hidden", name !== "overview");
+    $("import-view").classList.toggle("hidden", name !== "import");
   }
 
   async function showRelease() {
@@ -577,7 +612,7 @@
   function showQueue() {
     openView("queue");
     markNav("nav-queue");
-    $("guide").textContent = "Check each account's statement line: approve what is right, change what is not.";
+    $("guide").textContent = QUEUE_GUIDE;
     render();
   }
 
@@ -596,16 +631,18 @@
   }
 
   // ---------- home: the firm's clients, their signed periods, the open engagement ----------
-  function homeClientsHtml(clients, opened) {
+  function homeClientsHtml(clients, opened, canStart) {
     // The client signed off most recently first. "Open" lists that client's signed periods
-    // under its row, newest first; each period opens read-only.
+    // under its row, newest first; each period opens read-only. "Start next period" opens
+    // the New engagement dialog for that client (not offered while an engagement is open).
     if (!clients.length) return '<p class="home-none">No period has been signed off on this computer yet. Start with New engagement.</p>';
     const rows = clients.map((c) => {
       const open = c.client_id === opened;
       const periods = open ? `<tr class="home-periods"><td colspan="5"><ul class="hist-periods">${c.periods.map((p) => periodLineHtml(c.client_id, p)).join("")}</ul></td></tr>` : "";
       const signedBy = c.signed_by ? esc(c.signed_by) : '<span class="faint">Its saved files cannot be read</span>';
       return `<tr><td>${esc(c.entity || c.client_id)}</td><td class="code">${esc(c.client_id)}</td><td>${esc(longDate(c.latest_period_end))}</td><td>${signedBy}</td>` +
-        `<td class="acts"><button class="btn" type="button" data-home-client="${esc(c.client_id)}" aria-expanded="${open}">${open ? "Close" : "Open"}</button></td></tr>${periods}`;
+        `<td class="acts"><button class="btn" type="button" data-home-client="${esc(c.client_id)}" aria-expanded="${open}">${open ? "Close" : "Open"}</button>` +
+        `${canStart ? `<button class="btn" type="button" data-next-client="${esc(c.client_id)}">Start next period</button>` : ""}</td></tr>${periods}`;
     }).join("");
     return `<table class="home-table"><thead><tr><th>Client</th><th>Client code</th><th>Latest signed period</th><th>Signed by</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
   }
@@ -621,7 +658,7 @@
     $("new-engagement").disabled = waiting;
     $("new-engagement").classList.toggle("btn-accent", !waiting);
     $("new-engagement-note").classList.toggle("hidden", !waiting);
-    $("home-clients").innerHTML = homeClientsHtml(S.home.clients, S.openClient);
+    $("home-clients").innerHTML = homeClientsHtml(S.home.clients, S.openClient, !waiting);
   }
 
   function showHome() {
@@ -878,10 +915,13 @@
     if (!t) return;
     if (t.id === "check-again") return refreshStatus();
     if (t.id === "ai-retry") { await api("POST", "/api/suggestions/retry"); return refreshStatus(); }
-    if (t.id === "try-again") return showStart();
-    if (t.id === "cf-back") return showStart();
-    if (t.id === "new-engagement") return showStart();
+    if (t.id === "try-again") return showFileBox();
+    if (t.id === "cf-back") return showFileBox();
+    if (t.id === "new-engagement") return openDialog(null);
+    if (t.dataset.nextClient) return openDialog(t.dataset.nextClient);
     if (t.id === "start-cancel") return showHome();
+    // Home, from an open engagement: it stays on this computer as it is and waits on Home.
+    if (t.id === "go-home") { await api("POST", "/api/engagement/close"); return location.reload(); }
     if (t.dataset.homeClient) { S.openClient = S.openClient === t.dataset.homeClient ? null : t.dataset.homeClient; return renderHome(); }
     if (t.id === "cf-import") return importNow();
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
@@ -893,6 +933,8 @@
     if (t.id === "help-button") return toggleHelp($("help").classList.contains("hidden"));
     if (t.id === "help-close") return toggleHelp(false);
     if (t.id === "select-all") return toggleSelectAll();
+    // An engagement with no trial balance yet: Data is where the file is imported.
+    if (!S.ready && t.id === "nav-queue") return showEngagement();
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-release") return showRelease();
     if (t.id === "nav-issues") return showIssues();
@@ -1052,13 +1094,16 @@
     // it (the one primary button) or discard it. Discarding asks once, here in the page: a
     // browser dialog would show the address.
     const which = `${esc(saved.entity)}, ${esc(saved.period_start)} to ${esc(saved.period_end)}`;
+    const empty = saved.has_trial_balance === false;
     if (asking) {
-      return `<h1>Discard this engagement?</h1><p class="lead">${which}. The decisions made in it will be lost.</p>` +
+      const lost = empty ? "No trial balance was imported in it, so no decision is lost." : "The decisions made in it will be lost.";
+      return `<h1>Discard this engagement?</h1><p class="lead">${which}. ${lost}</p>` +
         '<div class="actions"><button class="btn" id="saved-keep" type="button">No, keep it</button>' +
         '<button class="btn btn-danger-outline" id="saved-discard-yes" type="button">Yes, discard it</button></div>';
     }
     const told = notice ? `<p class="notice" role="alert">${esc(notice)}</p>` : "";
-    return `<h2>Open engagement</h2><p class="lead">${which}. Every decision made so far is saved. Continue it, or discard it to start another.</p>${told}` +
+    const state = empty ? "No trial balance has been imported in it yet." : "Every decision made so far is saved.";
+    return `<h2>Open engagement</h2><p class="lead">${which}. ${state} Continue it, or discard it to start another.</p>${told}` +
       '<div class="actions"><button class="btn btn-accent" id="saved-continue" type="button">Continue</button>' +
       '<button class="btn" id="saved-discard" type="button">Discard</button></div>';
   }
@@ -1070,13 +1115,68 @@
     showScreen("unfinished");
   }
 
-  function showStart() {
+  function dialogValues(client, preparedBy) {
+    // What the New engagement dialog opens with. For a client signed off before ("Start next
+    // period"): its name, its code and its currency, and the period that follows its last
+    // signed one, as the server worked it out. Otherwise nothing but the remembered name.
+    if (!client) return { known: "", entity: "", code: "", start: "", end: "", currency: "", preparedBy };
+    return {
+      known: client.client_id, entity: client.entity, code: client.client_id,
+      start: client.next_period_start, end: client.next_period_end, currency: client.currency, preparedBy,
+    };
+  }
+
+  function lockCode(known) {
+    // A client signed off before keeps its code: a code retyped with one different character
+    // would be a new client to the program, and last period's choices would be lost.
+    $("f-client").readOnly = known;
+    $("f-client-note").classList.toggle("hidden", !known);
+  }
+
+  function openDialog(clientId) {
     // The New engagement dialog, over Home. While an engagement is open, Home alone: nothing
     // new starts over it.
     if (S.saved) return showHome();
-    $("known-row").classList.toggle("hidden", S.clients.length === 0);
+    const client = clientId ? S.home.clients.find((c) => c.client_id === clientId) : null;
+    const v = dialogValues(client || null, S.preparedBy);
     $("f-known").innerHTML = knownOptionsHtml(S.clients);
+    $("f-known").value = v.known;
+    $("f-entity").value = v.entity;
+    $("f-client").value = v.code;
+    $("f-start").value = v.start;
+    $("f-end").value = v.end;
+    $("f-currency").value = v.currency;
+    $("f-reviewer").value = v.preparedBy;
+    lockCode(Boolean(v.known));
+    $("eng-problem").classList.add("hidden");
     showScreen("start");
+  }
+
+  async function createEngagement(ev) {
+    // The engagement is created on the server, once, before any file is imported. What the
+    // server refuses is said in the dialog, beside what was typed.
+    ev.preventDefault();
+    const known = $("f-known").value;
+    const body = {
+      known_client: known || null,
+      client_code: known ? "" : $("f-client").value.trim(),
+      entity: $("f-entity").value.trim(),
+      period_start: $("f-start").value,
+      period_end: $("f-end").value,
+      currency: $("f-currency").value.trim().toUpperCase(),
+      prepared_by: $("f-reviewer").value.trim(),
+    };
+    $("eng-create").disabled = true;
+    try {
+      await api("POST", "/api/engagement/open", body);
+    } catch (err) {
+      $("eng-problem").textContent = err.message || String(err);
+      $("eng-problem").classList.remove("hidden");
+      return;
+    } finally {
+      $("eng-create").disabled = false;
+    }
+    await refreshStatus();
   }
 
   function knownOptionsHtml(clients) {
@@ -1084,7 +1184,7 @@
     // is chosen for the accountant.
     const label = (c) => `${c.entity ? `${c.entity} (${c.client_id})` : c.client_id}, last signed off for the year ending ${c.period_end}`;
     return '<option value="">New client</option>' +
-      clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}">${esc(label(c))}</option>`).join("");
+      clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}" data-currency="${esc(c.currency || "")}">${esc(label(c))}</option>`).join("");
   }
 
   function showWorking(status) {
@@ -1109,6 +1209,9 @@
     S.saved = status.saved || null;
     S.notice = status.notice || "";
     S.clients = status.clients || [];
+    S.open = status.engagement || null;
+    S.preparedBy = status.prepared_by || "";
+    $("go-home").classList.toggle("hidden", !status.has_home);
     if (status.setup && status.setup.length) {
       // Before anything else: nothing can be reviewed until this computer is ready.
       $("setup-card").innerHTML = setupHtml(status.setup);
@@ -1116,12 +1219,16 @@
     } else if (status.phase === "ready") {
       showScreen(null);
       S.ready = true;
+      document.body.classList.remove("no-tb");
+      if (S.view === "import") { openView("queue"); markNav("nav-queue"); $("guide").textContent = QUEUE_GUIDE; }
       await loadQueue();
     } else if (status.phase === "working") {
       showWorking(status);
       statusTimer = setTimeout(guarded(refreshStatus), 1500);
     } else if (status.phase === "failed") {
       showFailed(status);
+    } else if (S.open) {
+      showEngagement();
     } else {
       // No engagement is open: the firm's home, with its clients and their signed periods.
       S.home = await api("GET", "/api/home");
@@ -1145,13 +1252,15 @@
   }
 
   function formFields() {
+    // The client, the period, the currency and the preparer are the open engagement's.
+    const e = S.open;
     const fields = {
-      entity: $("f-entity").value.trim(),
-      client_id: $("f-client").value.trim().toLowerCase(),
-      period_start: $("f-start").value,
-      period_end: $("f-end").value,
-      currency: $("f-currency").value.trim().toUpperCase(),
-      reviewer: $("f-reviewer").value.trim(),
+      entity: e.entity,
+      client_id: e.client_id,
+      period_start: e.period_start,
+      period_end: e.period_end,
+      currency: e.currency,
+      reviewer: e.prepared_by,
       number_format: $("f-format").value,
       encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
       detect_parent_accounts: $("f-parents").checked ? "true" : "false",
@@ -1340,7 +1449,7 @@
     try {
       response = await fetch(request.url, request.init);
     } catch (err) {
-      showScreen("start");
+      showFileBox();
       throw serverGone();
     }
     const data = await response.json().catch(() => null);
@@ -1363,11 +1472,14 @@
 
   $("start-form").addEventListener("submit", guarded(startUpload));
   $("confirm-card").addEventListener("change", (ev) => changeImport(ev.target));
+  $("engagement-form").addEventListener("submit", guarded(createEngagement));
   $("f-known").addEventListener("change", (ev) => {
     const chosen = ev.target.selectedOptions[0];
+    lockCode(Boolean(chosen && chosen.value));
     if (!chosen || !chosen.value) return; // "New client": what was typed stays as it is
     $("f-client").value = chosen.value;
     if (chosen.dataset.entity) $("f-entity").value = chosen.dataset.entity;
+    if (chosen.dataset.currency) $("f-currency").value = chosen.dataset.currency;
   });
   $("f-file").addEventListener("change", () => {
     const file = chosenFile();

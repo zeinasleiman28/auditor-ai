@@ -104,6 +104,7 @@ from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_rele
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 from auditor_ai.web import server
 from auditor_ai.web.app import AppState, create_app
+from auditor_ai.web.engagements import EngagementStore
 from auditor_ai.web.events import EventLog
 from auditor_ai.web.state import (
     WITHOUT_LAST_PERIOD,
@@ -964,6 +965,7 @@ def _serve_empty(
         saves_to=ProgressStore.from_settings(),
         releases=ctx.releases,
         setup=pipeline.setup_problems,
+        engagements=EngagementStore.from_settings(),
     )
     config = _start_server(args, workspace.token, out)
     try:

@@ -205,6 +205,29 @@ after its statements match the digest in its sign-off; a failure is logged by cl
 with the file's text or path. The stored statements hold account codes per line and no account
 names, so an archived period shows codes only.
 
+## The open engagement (ADR 0013)
+
+`<private folder>/open-engagement.json` holds the engagement created on Home: the client's
+name and code, the period, the currency and the name under "Prepared by".
+`<private folder>/prepared-by.txt` holds that name alone. Both are client or personal data.
+`POST /api/engagement/open` and `POST /api/engagement/close` need the per-run key and refuse a
+foreign origin, like every `/api` route.
+
+| What can go wrong | What stops it | Test |
+|---|---|---|
+| A client code retyped with one different character becomes a new client, and last period's choices are lost | A client signed off before is chosen from a list and keeps its code whatever is sent with it; a new client's code is refused when it belongs to a client with another name | `tests/unit/test_web_engagement.py::test_a_known_clients_code_cannot_be_changed`, `::test_a_code_that_belongs_to_a_client_with_another_name_is_refused_naming_that_client` |
+| A code is used to reach another folder (`..`, a separator, a drive letter) | The code is lowercased and must match `^[a-z0-9][a-z0-9_-]{0,63}$` before anything is written; it is stored through the same `ClientId` type as the saved mappings | `::test_a_code_that_does_not_keep_the_stored_form_is_refused` |
+| A period already signed is reviewed again and refused only at the sign-off | A period end already signed for the client is refused when the engagement is created | `::test_a_period_end_already_signed_for_the_client_is_refused_here` |
+| What is typed in the dialog reaches the log | Nothing in `web/engagements.py` logs; a refusal names fields, never values; a failed write logs the error's class | `::test_nothing_typed_in_the_dialog_reaches_the_log`, `::test_an_engagement_that_cannot_be_written_is_not_created`, `::test_a_detail_that_is_missing_or_wrong_names_the_field_and_never_the_value` |
+| A damaged engagement file blocks the program or is half-read | It is validated as a whole; one that fails is moved aside in the private folder, not deleted, and Home says so | `::test_an_unreadable_engagement_file_is_set_aside_and_said_in_plain_words`, `::test_an_unreadable_engagement_file_that_cannot_be_moved_stops_with_a_plain_message` |
+| The engagement file renames a review in progress (the two files do not belong together) | A review in progress speaks for its own engagement: the client and the period come from the review that would be signed | `::test_a_review_in_progress_speaks_for_its_own_engagement` |
+| A request discards the open engagement | Discarding needs the per-run key and an explicit confirmation, and only works from Home; "Home" itself deletes nothing | `::test_discarding_on_home_deletes_the_engagement_and_its_review`, `::test_home_leaves_the_engagement_as_it_is_and_it_waits_there` |
+| The remembered name is used to inject something into the dialog | The file is read as one plain name through the `Label` type; anything else fills nothing in. The page writes it into an input's value, never into markup | `::test_a_remembered_name_that_is_not_a_plain_name_fills_nothing_in` |
+
+What it does not stop: a person who can write to the private folder can change the open
+engagement's details. The same is true of every file in that folder; the sign-off still
+records the client, the period and the name that signed.
+
 ## Existing controls
 
 - Pydantic validation at boundaries; immutable models; unknown fields rejected.

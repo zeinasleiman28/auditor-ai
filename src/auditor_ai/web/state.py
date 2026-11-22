@@ -2,10 +2,13 @@
 
 One ``Workspace`` per run. It starts ``ready`` when ``auditor-ai serve FILE`` built the
 session before the server came up, exactly as before; it starts ``empty`` when ``serve`` was
-given no file, and the accountant uploads the trial balance from the start screen. The upload
+given no file. The accountant then opens an engagement from Home (``engagement``: one client
+and one period, entered once, ADR 0013) and imports the trial balance inside it. The upload
 runs the same pipeline as the command line (a ``Pipeline`` the CLI provides), off the request
 thread, and reports progress in accounts: ``working`` with ``done`` of ``total``, then
-``ready``, or ``failed`` with a message written for the accountant.
+``ready``, or ``failed`` with a message written for the accountant. Still one engagement at
+a time (ADR 0010): one left open by an earlier run ``waiting()`` on Home until it is
+continued or discarded.
 
 The uploaded bytes go to a new private temporary folder under a generated name
 (``upload.csv`` or ``upload.xlsx``), never under the name the browser sent, and the folder is
@@ -64,6 +67,7 @@ from auditor_ai.review.progress import (
 )
 from auditor_ai.statements import ReleaseResult
 from auditor_ai.taxonomy import Taxonomy
+from auditor_ai.web.engagements import EngagementFileError, EngagementStore, OpenEngagement
 from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.wording import SETUP_MESSAGES, plain_ingest_problem
 
@@ -95,6 +99,15 @@ STUCK_MESSAGE = (
     "The saved review could not be read, and its file could not be moved out of the way "
     "(another program may have it open). Nothing was deleted. Close this program and ask "
     "for help before starting a new review."
+)
+ENGAGEMENT_UNREADABLE_MESSAGE = (
+    "The open engagement could not be read, so it cannot be continued. It was set aside and "
+    "nothing else was changed. Create the engagement again."
+)
+ENGAGEMENT_STUCK_MESSAGE = (
+    "The open engagement could not be read, and its file could not be moved out of the way "
+    "(another program may have it open). Nothing was deleted. Close this program and ask "
+    "for help before creating a new engagement."
 )
 NOT_OPENED_MESSAGE = (
     "The saved review could not be opened this time. Nothing was lost: every decision is "
@@ -263,11 +276,37 @@ class PreviewForm(BaseModel):
 
 
 class SavedOut(BaseModel):
-    """Which unfinished review is waiting, as the start screen names it."""
+    """Which engagement was left open, as Home names it."""
 
     entity: str
     period_start: str
     period_end: str
+    has_trial_balance: bool = True
+    """False for an engagement created and left before any trial balance was imported."""
+
+
+class OpenOut(BaseModel):
+    """The engagement that is open in this run, as the page names it in the top bar."""
+
+    client_id: str
+    entity: str
+    period_start: str
+    period_end: str
+    currency: str
+    prepared_by: str
+
+
+def open_out(engagement: OpenEngagement | None) -> OpenOut | None:
+    if engagement is None:
+        return None
+    return OpenOut(
+        client_id=engagement.client_id,
+        entity=engagement.entity,
+        period_start=engagement.period_start.isoformat(),
+        period_end=engagement.period_end.isoformat(),
+        currency=engagement.currency,
+        prepared_by=engagement.prepared_by,
+    )
 
 
 class ClientOut(BaseModel):
@@ -277,6 +316,8 @@ class ClientOut(BaseModel):
     entity: str
     """The name on its latest signed statements; empty when they cannot be read."""
     period_end: str
+    currency: str = ""
+    """The currency of its latest signed statements; empty when they cannot be read."""
 
 
 class StatusOut(BaseModel):
@@ -299,6 +340,12 @@ class StatusOut(BaseModel):
     setup: tuple[str, ...] = ()
     """What is missing on this computer before a trial balance can be reviewed (the AI program
     not answering, the AI not downloaded, the private folder not writable), as sentences."""
+    engagement: OpenOut | None = None
+    """The engagement that is open in this run; None on Home."""
+    has_home: bool = False
+    """Whether this run has a Home to go back to (not when the file came with the command)."""
+    prepared_by: str = ""
+    """The name last typed under "Prepared by" on this computer, to fill in next time."""
 
 
 def known_clients(releases: ReleaseStore) -> tuple[ClientOut, ...]:
@@ -309,10 +356,18 @@ def known_clients(releases: ReleaseStore) -> tuple[ClientOut, ...]:
     for client_id in releases.clients():
         period = releases.periods(client_id)[-1]
         try:
-            entity = releases.load(client_id, period).statements.entity
+            statements = releases.load(client_id, period).statements
+            entity, currency = statements.entity, statements.currency
         except ReleaseStoreError:
-            entity = ""
-        found.append(ClientOut(client_id=client_id, entity=entity, period_end=period.isoformat()))
+            entity = currency = ""
+        found.append(
+            ClientOut(
+                client_id=client_id,
+                entity=entity,
+                period_end=period.isoformat(),
+                currency=currency,
+            )
+        )
     return tuple(found)
 
 
@@ -384,6 +439,11 @@ class Workspace:
     setup: Callable[[], Sequence[str]] | None = None
     """Asks this computer what is missing (kinds of ``wording.SETUP_MESSAGES``); asked each
     time the start screen is shown, never while a review is open."""
+    engagements: EngagementStore | None = None
+    """Where the open engagement is kept between two runs; None when nothing is kept."""
+    engagement: OpenEngagement | None = None
+    """The engagement that is open in this run, with or without a trial balance; None on
+    Home, and for a review started with the file argument."""
 
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
@@ -420,6 +480,98 @@ class Workspace:
                 self.done = self.total = 0
                 self.message = ""
             return pending
+
+    def open_engagement(self, engagement: OpenEngagement) -> bool:
+        """Open a new engagement, before any file is imported, and keep it on the disk so it
+        is still open after a restart. False when this run cannot open one now: an engagement
+        is already open or waiting on Home (one at a time), or a file is being prepared.
+        Raises ``OSError`` when it cannot be written; nothing is open then."""
+        if self.waiting() is not None:
+            return False
+        with self.lock:
+            free = self.phase in (Phase.EMPTY, Phase.FAILED) and self.engagement is None
+            if self.pipeline is None or not free:
+                return False
+            if self.engagements is not None:
+                self.engagements.save(engagement)
+                self.engagements.remember_preparer(engagement.prepared_by)
+            self.phase, self.state, self.pending = Phase.EMPTY, None, None
+            self.message, self.problems, self.notice, self.file_name = "", (), "", ""
+            self.engagement = engagement
+            return True
+
+    def waiting(self) -> OpenEngagement | None:
+        """The engagement an earlier run left open, which Home offers to continue or discard;
+        None when there is none or when one is open in this run. A review in progress speaks
+        for its own engagement (it is what would be signed); the engagement's file adds the
+        currency entered for it, and stands alone while no trial balance is imported."""
+        return self._waiting()[0]
+
+    def _waiting(self) -> tuple[OpenEngagement | None, bool]:
+        """The waiting engagement, and whether a trial balance was imported in it."""
+        if self.engagement is not None or self.phase not in (Phase.EMPTY, Phase.FAILED):
+            return None, False
+        kept = self._kept_engagement()
+        saved = self.unfinished()
+        if saved is None:
+            return kept, False
+        review = OpenEngagement.from_review(saved)
+        if kept is not None and kept.same_engagement(review):
+            return OpenEngagement.from_review(saved, kept.currency), True
+        return review, True
+
+    def _kept_engagement(self) -> OpenEngagement | None:
+        """The engagement's own file, read; one that cannot be read is moved aside and said."""
+        store = self.engagements
+        if store is None or not store.exists():
+            return None
+        try:
+            return store.load()
+        except EngagementFileError as exc:
+            log_failure("open_engagement_unreadable", exc)
+            try:
+                store.set_aside(datetime.now(UTC))
+            except OSError as stuck:
+                log_failure("open_engagement_not_moved", stuck)
+                self.back_to_start(ENGAGEMENT_STUCK_MESSAGE)
+                return None
+            self.back_to_start(ENGAGEMENT_UNREADABLE_MESSAGE)
+            return None
+
+    def enter(self, engagement: OpenEngagement) -> bool:
+        """Make the waiting engagement the open one of this run. False without a Home."""
+        with self.lock:
+            if self.pipeline is None:
+                return False
+            self.engagement = engagement
+            return True
+
+    def close(self) -> bool:
+        """Leave the open, unsigned engagement and go back to Home: it stays on this computer
+        exactly as it is (every decision is already saved) and waits there to be continued
+        or discarded. False when there is nothing to leave this way: no engagement is open,
+        a file is being prepared, or the review is signed (``start_over`` leaves that one)."""
+        with self.lock:
+            state = self.state
+            busy = self.phase is Phase.WORKING
+            signed = state is not None and state.signed is not None
+            unsaved = state is not None and state.saves_to is None
+            if self.pipeline is None or self.engagement is None or busy or signed or unsaved:
+                return False
+            self.phase, self.state, self.engagement, self.pending = Phase.EMPTY, None, None, None
+            self.done = self.total = 0
+            self.message, self.problems, self.notice, self.file_name = "", (), "", ""
+            return True
+
+    def forget_kept_engagement(self) -> None:
+        """After the sign-off: the engagement is finished, so nothing waits on Home next
+        time. A file that cannot be removed is logged by its class; the sign-off stands."""
+        if self.engagements is None:
+            return
+        try:
+            self.engagements.discard()
+        except OSError as exc:
+            log_failure("open_engagement_not_removed", exc)
 
     def unfinished(self) -> SavedReview | None:
         """The saved review waiting to be continued, when no review is open. One that cannot be
@@ -474,19 +626,26 @@ class Workspace:
             if self.pipeline is None or not signed:
                 return False
             self.signed_off += 1
-            self.phase, self.state = Phase.EMPTY, None
+            self.phase, self.state, self.engagement = Phase.EMPTY, None, None
             self.done = self.total = 0
             self.message, self.problems, self.notice, self.file_name = "", (), "", ""
             return True
 
     def discard_saved(self) -> bool:
-        """Delete the unfinished review; False when there is none to discard here."""
+        """Delete the engagement waiting on Home: its review in progress and its own file.
+        False when there is none to discard here (an engagement open in this run is left for
+        Home first)."""
         with self.lock:
-            store = self.saves_to
-            waiting = self.phase in (Phase.EMPTY, Phase.FAILED)
-            if store is None or not waiting or not store.exists():
+            store, kept = self.saves_to, self.engagements
+            waiting = self.phase in (Phase.EMPTY, Phase.FAILED) and self.engagement is None
+            review = store is not None and store.exists()
+            engagement = kept is not None and kept.exists()
+            if not waiting or not (review or engagement):
                 return False
-            store.discard()
+            if store is not None:
+                store.discard()
+            if kept is not None:
+                kept.discard()
             self.notice = ""
             return True
 
@@ -509,7 +668,7 @@ class Workspace:
             self.pending = None
 
     def status(self) -> StatusOut:
-        saved = self.unfinished()
+        saved, with_file = self._waiting()
         releases = self.releases
         at_start = self.phase in (Phase.EMPTY, Phase.FAILED)
         clients = known_clients(releases) if at_start and releases is not None else ()
@@ -517,6 +676,7 @@ class Workspace:
         # that is not ready for a new review must not hide the work already done.
         setup = self.setup if at_start and saved is None else None
         missing = setup() if setup is not None else ()
+        prepared_by = self.engagements.preparer() if self.engagements is not None else ""
         with self.lock:
             return StatusOut(
                 phase=self.phase,
@@ -529,14 +689,18 @@ class Workspace:
                 saved=None
                 if saved is None
                 else SavedOut(
-                    entity=saved.tb.entity,
-                    period_start=saved.tb.period_start.isoformat(),
-                    period_end=saved.tb.period_end.isoformat(),
+                    entity=saved.entity,
+                    period_start=saved.period_start.isoformat(),
+                    period_end=saved.period_end.isoformat(),
+                    has_trial_balance=with_file,
                 ),
                 notice=self.notice,
                 clients=clients,
                 can_continue_without_last_period=self.pending is not None,
                 setup=tuple(SETUP_MESSAGES[kind] for kind in missing),
+                engagement=open_out(self.engagement),
+                has_home=self.pipeline is not None,
+                prepared_by=prepared_by,
             )
 
 
@@ -707,6 +871,19 @@ def continue_saved(workspace: Workspace) -> bool:
         return False
     workspace.finish(state)
     return True
+
+
+def continue_engagement(workspace: Workspace) -> bool:
+    """Home's "Continue": open the engagement that was left open. With a review in progress
+    it is opened as ``continue_saved`` opens it; with no trial balance yet the engagement is
+    simply open again, ready for the import. False when nothing waits or the review could not
+    be opened (the notice then says why)."""
+    engagement = workspace.waiting()
+    if engagement is None:
+        return False
+    if workspace.unfinished() is not None and not continue_saved(workspace):
+        return False
+    return workspace.enter(engagement)
 
 
 class NotSavedError(Exception):

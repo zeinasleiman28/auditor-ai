@@ -49,7 +49,12 @@ def test_a_signed_client_is_offered_on_the_start_screen(tmp_path: Path) -> None:
     sign_off(client)
     assert client.post("/api/new").status_code == 200
     assert client.get("/api/status").json()["clients"] == [
-        {"client_id": "sample_sal", "entity": "Sample Trading SAL", "period_end": "2025-12-31"}
+        {
+            "client_id": "sample_sal",
+            "entity": "Sample Trading SAL",
+            "period_end": "2025-12-31",
+            "currency": "USD",
+        }
     ]
     assert ReleaseStore(tmp_path / "private" / "releases").clients() == ["sample_sal"]
 
@@ -69,7 +74,7 @@ def test_a_client_whose_last_statements_cannot_be_read_is_listed_by_its_code(
     (releases / "not a client id").mkdir()  # a stray folder is not a client
     (releases / "empty_client").mkdir()  # nothing signed there
     assert client.get("/api/status").json()["clients"] == [
-        {"client_id": "sample_sal", "entity": "", "period_end": "2025-12-31"}
+        {"client_id": "sample_sal", "entity": "", "period_end": "2025-12-31", "currency": ""}
     ]
 
 

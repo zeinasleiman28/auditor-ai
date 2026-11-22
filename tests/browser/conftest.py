@@ -231,11 +231,11 @@ def new_engagement(  # noqa: PLR0913 (the details of one engagement, each named)
     currency: str = "USD",
     reviewer: str = "Zeina",
 ) -> None:
-    """Open the program on Home, press New engagement and enter the engagement details."""
+    """Open the program on Home, create a new engagement for a new client, and wait for it
+    to open on its Data section, where the trial balance is imported."""
     page.goto(url)
     page.wait_for_selector("#home:not(.hidden)")
-    if page.is_hidden("#start"):  # still open after "Back" from the file check
-        page.click("#new-engagement")
+    page.click("#new-engagement")
     page.wait_for_selector("#start:not(.hidden)")
     page.fill("#f-entity", entity)
     page.fill("#f-client", client)
@@ -243,10 +243,13 @@ def new_engagement(  # noqa: PLR0913 (the details of one engagement, each named)
     page.fill("#f-end", end)
     page.fill("#f-currency", currency)  # no default currency: the accountant types it
     page.fill("#f-reviewer", reviewer)
+    page.click("#eng-create")
+    page.wait_for_selector("#import-view:not(.hidden)")
 
 
 def check_file(page: Any, file: Path | None) -> None:
-    """Choose the trial balance file (None: leave the box empty) and send it to be looked at."""
+    """In the open engagement's Data section: choose the trial balance file (None: leave the
+    box empty) and send it to be looked at."""
     if file is not None:
         page.set_input_files("#f-file", str(file))
     page.click("#start-button")

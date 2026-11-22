@@ -307,7 +307,6 @@ code{font-family:var(--mono);font-size:11.5px}
 .setup-details input:not([type=checkbox]),.setup-details select{min-width:0;height:39px;padding:0 10px;font-weight:400}
 .setup-content details{padding-top:12px;border-top:1px solid var(--border);margin-top:17px}
 .setup-content .actions .btn{display:inline-flex;align-items:center;justify-content:center;gap:12px;height:42px}
-.setup-content .actions .btn-accent{background:var(--teal);border-color:var(--teal);color:var(--surface)}
 @media (max-width:460px){
   .setup-details .fields{grid-template-columns:minmax(0,1fr)}
   .setup-content .actions .btn{width:100%}
@@ -498,3 +497,15 @@ body.on-release .toolbar{visibility:hidden;overflow:hidden;padding:0;border:0}
 .home-table td.acts .btn{margin-left:6px}
 .home-table tr.home-periods td{padding:4px 16px 14px 32px;background:var(--surface-2)}
 .start.dialog{background:rgba(16,24,40,.45)}
+.setup-details input[readonly]{background:var(--surface-2);color:var(--fg-2)}
+.setup-details label .note{font-weight:400}
+.topbar .home-link{height:50px;padding:0 12px;color:var(--navy-fg);font-size:14px;font-weight:500}
+.topbar .home-link:hover{background:var(--navy-2)}
+body.no-tb .nav button:not(#nav-queue){display:none}
+#import-view .drop{max-width:760px;padding:26px 16px;border:1px dashed var(--teal);border-radius:12px;background:var(--teal-bg)}
+#import-view .drop:hover,#import-view .drop.over,#import-view .drop:focus-within{outline:2px solid var(--teal);outline-offset:2px}
+#import-view .drop .link{color:var(--teal);font-weight:700}
+#import-view details{max-width:760px;margin-top:16px;padding-top:12px;border-top:1px solid var(--border)}
+#import-view summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+#import-view .actions{display:flex;max-width:760px;margin-top:20px}
+#import-view .actions .btn{height:40px;padding:0 22px;font-size:14px;gap:12px}

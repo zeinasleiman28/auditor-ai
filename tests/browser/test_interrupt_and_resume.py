@@ -117,10 +117,9 @@ def upload(page: Any, url: str, *, first: bool = True) -> None:
         page.wait_for_selector("#home:not(.hidden)")
         shot(page, "01-home")
     new_engagement(page, url, client=CLIENT, entity=ENTITY)
-    page.set_input_files("#f-file", str(FIXTURE))
     if first:
-        shot(page, "02-new-engagement-filled")
-    check_file(page, None)
+        shot(page, "02-engagement-open-import-the-trial-balance")
+    check_file(page, FIXTURE)
     confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_selector("#rows .row")
@@ -296,9 +295,11 @@ def start_the_next_trial_balance(page: Any) -> None:
     page.click(f'#home button[data-home-client="{CLIENT}"]')
     period = " ".join(page.inner_text("#home .home-periods").split())
     assert period.startswith("Period ending 31 December 2025 Signed by Zeina on ")
+    assert page.inner_text(f'#home button[data-next-client="{CLIENT}"]') == "Start next period"
     shot(page, "13a-home-after-sign-off")
     page.click("#new-engagement")
     page.wait_for_selector("#start:not(.hidden)")
+    assert page.input_value("#f-reviewer") == "Zeina"  # remembered on this computer
     options = page.eval_on_selector_all("#f-known option", "els => els.map(e => e.textContent)")
     assert options == [
         "New client",
@@ -307,10 +308,42 @@ def start_the_next_trial_balance(page: Any) -> None:
     assert page.input_value("#f-entity") == ""  # nothing is filled in by itself
     assert page.inner_text("#eng-entity") == "Loading"  # nothing of the signed review remains
     assert page.query_selector("#rows .row") is None
+    assert not page.evaluate("document.getElementById('f-client').readOnly")
     page.select_option("#f-known", CLIENT)
     assert page.input_value("#f-entity") == ENTITY
     assert page.input_value("#f-client") == CLIENT
-    shot(page, "13-new-trial-balance-known-client")
+    assert page.input_value("#f-currency") == "USD"
+    # The code of a client signed off before cannot be edited: one different character would
+    # be a new client, and last period's choices would be lost.
+    assert page.evaluate("document.getElementById('f-client').readOnly")
+    assert page.is_visible("#f-client-note")
+    assert page.input_value("#f-start") == ""  # choosing a client fills no period
+    shot(page, "13-new-engagement-known-client")
+    # "Start next period" opens the same dialog with the client chosen and the period set
+    # from the day after the last signed period end to one year later.
+    page.click("#start-cancel")
+    page.wait_for_selector("#start", state="hidden")
+    page.click(f'#home button[data-next-client="{CLIENT}"]')
+    page.wait_for_selector("#start:not(.hidden)")
+    assert page.input_value("#f-known") == CLIENT
+    assert page.input_value("#f-entity") == ENTITY
+    assert page.input_value("#f-client") == CLIENT
+    assert page.evaluate("document.getElementById('f-client').readOnly")
+    assert (page.input_value("#f-start"), page.input_value("#f-end")) == (
+        "2026-01-01",
+        "2026-12-31",
+    )
+    assert page.input_value("#f-currency") == "USD"
+    assert page.input_value("#f-reviewer") == "Zeina"
+    shot(page, "13b-start-next-period")
+    # The period already signed is refused here, in the dialog, not at sign-off.
+    page.fill("#f-start", "2025-01-01")
+    page.fill("#f-end", "2025-12-31")
+    page.click("#eng-create")
+    page.wait_for_selector("#eng-problem:not(.hidden)")
+    assert page.inner_text("#eng-problem").startswith(
+        "The period ending 31 December 2025 is already signed off for this client."
+    )
 
 
 def test_the_pilot_path_survives_the_program_being_closed_in_the_middle(
@@ -351,6 +384,35 @@ def test_an_unfinished_review_can_be_discarded_after_one_question(
     assert page.is_hidden("#home-open")
     page.reload()
     page.wait_for_selector("#home:not(.hidden)")
+    page.wait_for_selector("#new-engagement:not([disabled])")
+    assert page.is_hidden("#home-open")
+
+
+def test_an_engagement_with_no_trial_balance_is_still_open_after_a_restart(
+    page: Any, program: Program
+) -> None:
+    page.set_default_timeout(30_000)
+    new_engagement(page, program.start(), client=CLIENT, entity=ENTITY)
+    program.stop()  # closed before any file was imported
+    page.goto(program.start())
+    page.wait_for_selector("#home-open:not(.hidden)")
+    card = page.inner_text("#home-open")
+    assert f"{ENTITY}, 2025-01-01 to 2025-12-31" in card
+    assert "No trial balance has been imported in it yet." in card
+    assert page.inner_text("#home .btn-accent") == "Continue"
+    page.click("#saved-continue")
+    page.wait_for_selector("#import-view:not(.hidden)")
+    assert page.inner_text("#eng-entity") == ENTITY
+    assert page.inner_text("#eng-period") == "2025-01-01 to 2025-12-31"
+    # Home, from the open engagement: it is left as it is and waits there.
+    page.click("#go-home")
+    page.wait_for_selector("#home-open:not(.hidden)")
+    page.click("#saved-discard")
+    page.wait_for_selector("#unfinished:not(.hidden)")
+    assert "No trial balance was imported in it, so no decision is lost." in page.inner_text(
+        "#unfinished-card"
+    )
+    page.click("#saved-discard-yes")
     page.wait_for_selector("#new-engagement:not([disabled])")
     assert page.is_hidden("#home-open")
 

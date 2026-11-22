@@ -96,7 +96,7 @@ def test_the_missing_ai_message_says_who_can_fix_it() -> None:
 def test_the_not_saved_message_says_the_decision_counts() -> None:
     assert app_module.NOT_SAVED_MESSAGE.startswith("Your decision is kept, but it could not be")
     assert app_module.CONFIRM_DISCARD_MESSAGE == (
-        "The unfinished review is discarded only after you confirm. Nothing was changed."
+        "The open engagement is discarded only after you confirm. Nothing was changed."
     )
 
 
@@ -173,7 +173,7 @@ def test_statements_that_are_not_text_do_not_break_the_start_screen(tmp_path: Pa
     status = client.get("/api/status")
     assert status.status_code == 200
     assert status.json()["clients"] == [
-        {"client_id": "sample_sal", "entity": "", "period_end": "2025-12-31"}
+        {"client_id": "sample_sal", "entity": "", "period_end": "2025-12-31", "currency": ""}
     ]
 
 

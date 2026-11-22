@@ -36,8 +36,8 @@ pytestmark = pytest.mark.browser
 TODO = "#confirm-card .cf-todo"
 
 
-def fill_start(page: Any, url: str, file: Path, client: str) -> None:
-    new_engagement(page, url, client=client)
+def look_at(page: Any, file: Path) -> None:
+    """In the open engagement: choose the file and wait for the screen that describes it."""
     check_file(page, file)
     page.wait_for_selector("#confirm:not(.hidden)")
 
@@ -68,7 +68,8 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
         workbook({"TB 2025": tb_rows(), "TB 2024": tb_rows(), "Notes": NOTES}),
         tmp_path / "two-candidates.xlsx",
     )
-    fill_start(page, empty_server, twice, "import-check")
+    new_engagement(page, empty_server, client="browser-upload")  # once, for the three files
+    look_at(page, twice)
     assert page.inner_text("#confirm-card h1") == "Check the file before importing"
     assert sheet_lines(page) == [
         "TB 2025 Looks like a trial balance",
@@ -84,14 +85,14 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
     assert page.is_enabled("#cf-import")
     assert page.locator(TODO).count() == 0
     assert "Share capital" in page.inner_text(".cf-preview")
-    page.click("#cf-back")  # nothing was imported: back to the start screen
-    page.wait_for_selector("#start:not(.hidden)")
+    page.click("#cf-back")  # nothing was imported: back to where the file is chosen
+    page.wait_for_selector("#import-view:not(.hidden)")
 
     # 2. One balance column under unknown titles: the columns and the sign are chosen by hand.
     signed = save(
         workbook({"Cover": NOTES, "Balances": signed_small_usd()}), tmp_path / "signed.xlsx"
     )
-    fill_start(page, empty_server, signed, "import-check")
+    look_at(page, signed)
     assert page.locator('input[name="cf-sheet"]:checked').count() == 0  # no titles recognised
     page.check('input[name="cf-sheet"][value="1"]')
     page.wait_for_selector("#cf-header")
@@ -111,11 +112,11 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
     letters = " ".join(page.inner_text(".pv thead").split())
     assert letters == "A Account code B Account name C Balance"  # each column says its use
     page.click("#cf-back")
-    page.wait_for_selector("#start:not(.hidden)")
+    page.wait_for_selector("#import-view:not(.hidden)")
 
     # 3. The workbook an accountant really sends, from the file to the signed statements.
     client_file = multi_sheet(tmp_path / "client-workbook.xlsx")
-    fill_start(page, empty_server, client_file, "browser-upload")
+    look_at(page, client_file)
     assert sheet_lines(page) == [
         "Cover No trial balance table found",
         "TB 2025 Looks like a trial balance",
