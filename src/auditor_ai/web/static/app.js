@@ -50,7 +50,7 @@
     ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
-    answers: [], asking: null, record: null,
+    answers: [], asking: null, record: null, importing: null,
   };
 
   // ---------- api ----------
@@ -840,6 +840,8 @@
     if (t.id === "check-again") return refreshStatus();
     if (t.id === "ai-retry") { await api("POST", "/api/suggestions/retry"); return refreshStatus(); }
     if (t.id === "try-again") return showStart();
+    if (t.id === "cf-back") return showStart();
+    if (t.id === "cf-import") return importNow();
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();
     if (t.id === "saved-discard") return showUnfinished(true);
@@ -963,6 +965,13 @@
     };
   }
 
+  function previewRequest(file, encoding) {
+    // The same file, sent to be looked at: nothing is imported and nothing is kept.
+    const request = uploadRequest(file, { encoding });
+    request.url = request.url.replace("/api/upload?", "/api/upload/preview?");
+    return request;
+  }
+
   function workingText(status) {
     return status.total ? `Classifying accounts, ${status.done} of ${status.total}` : "Reading the file…";
   }
@@ -982,8 +991,8 @@
   }
 
   function showScreen(which) {
-    // "start", "working", "failed", "unfinished", or null for the review itself.
-    for (const id of ["start", "working", "failed", "unfinished", "setup"]) $(id).classList.toggle("hidden", id !== which);
+    // "start", "working", "failed", "unfinished", "setup", "confirm", or null for the review itself.
+    for (const id of ["start", "working", "failed", "unfinished", "setup", "confirm"]) $(id).classList.toggle("hidden", id !== which);
   }
 
   function setupHtml(problems) {
@@ -1103,8 +1112,6 @@
       encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
       detect_parent_accounts: $("f-parents").checked ? "true" : "false",
     };
-    const sheet = $("f-sheet").value.trim();
-    if (sheet) fields.sheet = sheet;
     return fields;
   }
 
@@ -1112,31 +1119,206 @@
     ev.preventDefault();
     const file = chosenFile();
     if (!file) { toast("Choose the trial balance file first."); return; }
-    const { url, init } = uploadRequest(file, formFields());
+    // First the file is only looked at: the next screen shows its worksheets and columns
+    // for the accountant to confirm. Nothing is imported before that.
+    const fields = formFields();
     $("toast").classList.add("hidden"); // an earlier message is about an earlier attempt
     $("start-button").disabled = true;
     showWorking({ done: 0, total: 0 });
+    let reply;
+    try {
+      reply = await sendFile(previewRequest(file, fields.encoding));
+    } finally {
+      $("start-button").disabled = false;
+    }
+    if (!reply.ok) { showFailed(refusal(reply.data)); return; }
+    const preview = reply.data;
+    const first = preview.suggested === null ? null : preview.sheets.find((s) => s.name === preview.suggested);
+    S.importing = { file, fields, preview, choice: sheetChoice(first || null) };
+    showConfirm();
+  }
+
+  // ---------- the import screen: the worksheet, the column titles and the columns ----------
+  // Nothing here is decided for the accountant: the server says what it recognised, the screen
+  // shows it with the first rows of the file, and the import is told only what was confirmed.
+  const FIELD_WORDS = { code: "Account code", name: "Account name", debit: "Debit", credit: "Credit", balance: "Balance", currency: "Currency" };
+  const KIND_WORDS = { table: "Looks like a trial balance", partial: "Some column titles recognised", other: "No trial balance table found", empty: "Empty", too_large: "Too large to read" };
+
+  function columnLetter(index) {
+    // 0 is A, 25 is Z, 26 is AA: the letters Excel shows above the columns.
+    let n = index + 1;
+    let out = "";
+    while (n > 0) {
+      out = String.fromCharCode(65 + ((n - 1) % 26)) + out;
+      n = Math.floor((n - 1) / 26);
+    }
+    return out;
+  }
+
+  function sheetChoice(sheet) {
+    // Where the screen starts for one worksheet: what was recognised on it, to confirm or
+    // correct. No worksheet (null) when the accountant must choose one first.
+    const cols = sheet ? sheet.columns : {};
+    return {
+      sheet: sheet ? sheet.name : null,
+      headerRow: sheet && sheet.header_row ? sheet.header_row : null,
+      amounts: cols.balance === undefined ? "dc" : "balance",
+      cols: Object.assign({}, cols),
+      sign: null,
+    };
+  }
+
+  function amountFields(choice) {
+    return choice.amounts === "balance" ? ["balance"] : ["debit", "credit"];
+  }
+
+  function importProblem(choice) {
+    // What is still to choose before the file can be imported, as one sentence; "" when nothing.
+    if (choice.sheet === null) return "Choose the worksheet that holds the trial balance.";
+    if (!choice.headerRow) return "Choose the row that holds the column titles.";
+    const needed = ["code", "name"].concat(amountFields(choice));
+    const missing = needed.filter((f) => choice.cols[f] === undefined);
+    if (missing.length) return `Choose the column for: ${missing.map((f) => FIELD_WORDS[f]).join(", ")}.`;
+    const used = needed.concat(choice.cols.currency === undefined ? [] : ["currency"]).map((f) => choice.cols[f]);
+    if (new Set(used).size !== used.length) return "The same column is chosen twice. Each column can be used once.";
+    if (choice.amounts === "balance" && !choice.sign) return "Choose whether a positive amount is a debit or a credit.";
+    return "";
+  }
+
+  function importFields(preview, choice) {
+    // What the import is told: the worksheet, the row of the titles and each column, exactly
+    // as confirmed on the screen.
+    const fields = { header_row: String(choice.headerRow) };
+    if (preview.workbook) fields.sheet = choice.sheet;
+    for (const f of ["code", "name", "currency"].concat(amountFields(choice))) {
+      if (choice.cols[f] !== undefined) fields[`col_${f}`] = String(choice.cols[f]);
+    }
+    if (choice.amounts === "balance") fields.balance_sign = choice.sign;
+    return fields;
+  }
+
+  function sheetsHtml(preview, choice) {
+    // One line per worksheet, in the workbook's order, with what it holds. An empty one, or
+    // one too large to read, cannot be chosen.
+    const lines = preview.sheets.map((s, i) => {
+      const off = s.kind === "empty" || s.kind === "too_large";
+      const words = KIND_WORDS[s.kind] + (s.hidden ? " · Hidden in the workbook" : "");
+      return `<label class="cf-sheet${off ? " off" : ""}"><input type="radio" name="cf-sheet" value="${i}"${s.name === choice.sheet ? " checked" : ""}${off ? " disabled" : ""}>` +
+        `<b>${esc(s.label)}</b><span class="cf-kind k-${s.kind}">${esc(words)}</span></label>`;
+    });
+    return `<h2>Worksheet</h2><div class="cf-sheets" role="radiogroup" aria-label="Worksheet">${lines.join("")}</div>`;
+  }
+
+  function columnsHtml(sheet, choice, currency) {
+    // The row of the column titles, how the amounts are laid out, and one list per field
+    // offering every column by its letter and its title.
+    const header = sheet.rows.find((r) => r.number === choice.headerRow);
+    const titles = header ? header.cells : [];
+    const rowOptions = sheet.rows.map((r) => `<option value="${r.number}"${r.number === choice.headerRow ? " selected" : ""}>Row ${r.number}</option>`).join("");
+    const columnOptions = (field) => Array.from({ length: sheet.width }, (_, i) =>
+      `<option value="${i}"${choice.cols[field] === i ? " selected" : ""}>${esc(columnLetter(i) + (titles[i] ? ` · ${titles[i]}` : ""))}</option>`).join("");
+    const pick = (field, none) => `<label>${FIELD_WORDS[field]}<select data-col="${field}"><option value="">${esc(none)}</option>${columnOptions(field)}</select></label>`;
+    const radio = (name, value, chosen, words) => `<label><input type="radio" name="${name}" value="${value}"${chosen === value ? " checked" : ""}>${words}</label>`;
+    const sign = choice.amounts !== "balance" ? "" : '<div class="cf-choice" role="radiogroup" aria-label="Sign of the balance">' +
+      radio("cf-sign", "debit_positive", choice.sign, "A positive amount is a debit") +
+      radio("cf-sign", "credit_positive", choice.sign, "A positive amount is a credit") + "</div>";
+    return "<h2>Columns</h2>" +
+      `<div class="fields"><label>Column titles are on<select id="cf-header"><option value="">Choose the row</option>${rowOptions}</select></label></div>` +
+      '<div class="cf-choice" role="radiogroup" aria-label="Amounts">' +
+      radio("cf-amounts", "dc", choice.amounts, "A debit column and a credit column") +
+      radio("cf-amounts", "balance", choice.amounts, "One balance column") + "</div>" +
+      `<div class="fields">${pick("code", "Choose the column")}${pick("name", "Choose the column")}` +
+      amountFields(choice).map((f) => pick(f, "Choose the column")).join("") +
+      `${pick("currency", `Not in the file (${currency} is used)`)}</div>${sign}`;
+  }
+
+  function previewHtml(sheet, choice) {
+    // The first rows of the worksheet exactly as they are in the file. The row of the titles
+    // is marked, the rows above it are greyed (they are not read), and each chosen column
+    // carries the name of what it will be read as.
+    const read = {};
+    for (const f of ["code", "name", "currency"].concat(amountFields(choice))) {
+      if (choice.cols[f] !== undefined) read[choice.cols[f]] = FIELD_WORDS[f];
+    }
+    const letters = Array.from({ length: sheet.width }, (_, i) =>
+      `<th>${columnLetter(i)}${read[i] ? `<span>${esc(read[i])}</span>` : ""}</th>`).join("");
+    const rows = sheet.rows.map((r) => {
+      const kind = r.number === choice.headerRow ? "hd" : (choice.headerRow && r.number < choice.headerRow ? "sk" : "");
+      return `<tr class="${kind}"><th>${r.number}</th>${r.cells.map((c, i) => `<td${read[i] ? ' class="m"' : ""}>${esc(c)}</td>`).join("")}</tr>`;
+    }).join("");
+    return '<h2>The first rows of this worksheet</h2><div class="cf-preview">' +
+      `<table class="pv"><thead><tr><th></th>${letters}</tr></thead><tbody>${rows}</tbody></table></div>` +
+      '<p class="note">Shown as they are in your file, which is not changed. Rows above the column titles are not read.</p>';
+  }
+
+  function confirmHtml(preview, choice, fileName, currency) {
+    const sheet = preview.sheets.find((s) => s.name === choice.sheet) || null;
+    const problem = importProblem(choice);
+    return "<h1>Check the file before importing</h1>" +
+      '<p class="lead">Check that the right worksheet and columns are read, then import. This only says where the figures are in your file. ' +
+      "Which statement line each account goes to is checked on the next screen.</p>" +
+      `<p class="cf-file">${esc(fileName)}</p>` +
+      (preview.workbook ? sheetsHtml(preview, choice) : "") +
+      (sheet ? columnsHtml(sheet, choice, currency) + previewHtml(sheet, choice) : "") +
+      (problem ? `<p class="cf-todo" role="status">${esc(problem)}</p>` : "") +
+      '<div class="actions"><button class="btn" id="cf-back" type="button">Back</button>' +
+      `<button class="btn btn-accent" id="cf-import" type="button"${problem ? " disabled" : ""}>Import trial balance</button></div>`;
+  }
+
+  function showConfirm() {
+    const I = S.importing;
+    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, I.fields.currency);
+    showScreen("confirm");
+  }
+
+  function changeImport(target) {
+    // One change on the import screen. Choosing another worksheet starts again from what was
+    // recognised on that one; nothing chosen for the first carries over.
+    const I = S.importing;
+    if (!I) return;
+    const choice = I.choice;
+    if (target.name === "cf-sheet") I.choice = sheetChoice(I.preview.sheets[Number(target.value)]);
+    else if (target.id === "cf-header") choice.headerRow = target.value ? Number(target.value) : null;
+    else if (target.name === "cf-amounts") choice.amounts = target.value;
+    else if (target.name === "cf-sign") choice.sign = target.value;
+    else if (target.dataset.col && target.value === "") delete choice.cols[target.dataset.col];
+    else if (target.dataset.col) choice.cols[target.dataset.col] = Number(target.value);
+    else return;
+    const again = target.id ? `#${target.id}` : target.dataset.col ? `[data-col="${target.dataset.col}"]` : `[name="${target.name}"][value="${target.value}"]`;
+    showConfirm();
+    const control = $("confirm-card").querySelector(again);
+    if (control) control.focus();
+  }
+
+  async function sendFile(request) {
+    // The file to the server (to look at it, or to import it); the answer and whether it was accepted.
     let response;
     try {
-      response = await fetch(url, init);
+      response = await fetch(request.url, request.init);
     } catch (err) {
-      $("start-button").disabled = false;
       showScreen("start");
       throw serverGone();
     }
-    $("start-button").disabled = false;
     const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      showFailed({
-        message: (data && data.message) || "The file could not be used.",
-        problems: (data && data.problems) || [],
-      });
-      return;
-    }
+    return { ok: response.ok, data };
+  }
+
+  function refusal(data) {
+    return { message: (data && data.message) || "The file could not be used.", problems: (data && data.problems) || [] };
+  }
+
+  async function importNow() {
+    const I = S.importing;
+    if (!I || importProblem(I.choice)) return;
+    showWorking({ done: 0, total: 0 });
+    const reply = await sendFile(uploadRequest(I.file, Object.assign({}, I.fields, importFields(I.preview, I.choice))));
+    if (!reply.ok) { showFailed(refusal(reply.data)); return; }
+    S.importing = null;
     await refreshStatus();
   }
 
   $("start-form").addEventListener("submit", guarded(startUpload));
+  $("confirm-card").addEventListener("change", (ev) => changeImport(ev.target));
   $("f-known").addEventListener("change", (ev) => {
     const chosen = ev.target.selectedOptions[0];
     if (!chosen || !chosen.value) return; // "New client": what was typed stays as it is

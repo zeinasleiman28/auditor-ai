@@ -28,7 +28,7 @@ from test_interrupt_and_resume import (  # noqa: E402
 )
 from test_upload_to_sign_off import ENV, FakeBody, FakeLocalModel, wait_toast  # noqa: E402
 
-from conftest import FIXTURE  # noqa: E402
+from conftest import FIXTURE, confirm_import  # noqa: E402
 
 pytestmark = pytest.mark.browser
 
@@ -87,7 +87,8 @@ def tab_count(page: Any, tab: str) -> int:
 
 
 def press_start(page: Any, url: str, file: Path | None = FIXTURE) -> None:
-    """Fill the start screen and press Start, without waiting for what comes next."""
+    """Fill the start screen, press Start and import the file as the next screen shows it,
+    without waiting for what comes after."""
     page.goto(url)
     page.wait_for_selector("#start:not(.hidden)")
     if file is not None:
@@ -102,6 +103,8 @@ def press_start(page: Any, url: str, file: Path | None = FIXTURE) -> None:
     ):
         page.fill(field, value)
     page.click("#start-button")
+    if file is not None:
+        confirm_import(page)
 
 
 def test_before_you_start_says_what_is_missing_and_check_again_asks_again(
@@ -240,6 +243,7 @@ def test_a_message_on_the_start_screen_can_be_seen_and_a_refused_file_says_why(
     shot(page, "23-start-screen-message-visible")
     page.set_input_files("#f-file", str(UNBALANCED))
     page.click("#start-button")
+    confirm_import(page)
     page.wait_for_selector("#failed:not(.hidden)")
     assert "The file could not be used" in page.inner_text("#failed-card")
     assert page.is_hidden("#toast")  # the earlier message does not sit on top of this card

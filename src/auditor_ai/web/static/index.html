@@ -144,7 +144,6 @@
         <summary>More options</summary>
         <div class="fields">
           <label>Numbers in the file are written as<select id="f-format"><option value="1,234.50">1,234.50</option><option value="1 234,50">1 234,50</option><option value="1.234,50">1.234,50</option></select></label>
-          <label>Sheet to read (only for a workbook with several sheets)<input id="f-sheet" type="text"></label>
           <label class="check"><input id="f-cp1256" type="checkbox"> The CSV comes from an Arabic Windows program</label>
           <label class="check"><input id="f-parents" type="checkbox" checked> Skip summary accounts that repeat their sub-accounts</label>
         </div>
@@ -155,6 +154,10 @@
     <section class="setup-history hidden" id="start-history"></section>
     </main>
   </div>
+</div>
+
+<div class="start hidden" id="confirm">
+  <div class="card wide" id="confirm-card"></div>
 </div>
 
 <div class="archive hidden" id="archive">

@@ -153,7 +153,6 @@ def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker()
         "f-reviewer",
         "f-format",
         "f-cp1256",
-        "f-sheet",
         "f-parents",
     ):
         assert f'id="{field}"' in start, field
@@ -161,6 +160,7 @@ def test_the_start_screen_has_every_field_one_primary_button_and_a_file_picker()
     assert start.count("btn-accent") == 1  # one primary button on the screen
     assert 'id="start-button"' in start
     assert "<details" in start  # the rarely needed options are folded away
+    assert "f-sheet" not in html  # the worksheet is chosen from a list on the next screen
     options = re.findall(r'<option value="([^"]*)"', start)
     assert options == ["1,234.50", "1 234,50", "1.234,50"]  # the ingest number formats
 
@@ -936,3 +936,268 @@ def test_the_overview_and_the_signed_periods_are_wired() -> None:
         for name in ("start", "archive", "toast", "offline")
     }
     assert layers["start"] <= layers["archive"] < layers["toast"] <= layers["offline"]
+
+
+# --- The import screen: worksheet, column titles and columns, confirmed before importing ------
+
+IMPORT_FUNCTIONS = (
+    "columnLetter",
+    "sheetChoice",
+    "amountFields",
+    "importProblem",
+    "importFields",
+    "sheetsHtml",
+    "columnsHtml",
+    "previewHtml",
+    "confirmHtml",
+)
+ESC = """
+const esc = (s) => String(s == null ? "" : s)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+"""
+PREVIEW = {
+    "workbook": True,
+    "suggested": "TB 2025",
+    "sheets": [
+        {
+            "name": "Cover",
+            "label": "Cover",
+            "hidden": False,
+            "kind": "other",
+            "header_row": None,
+            "columns": {},
+            "width": 1,
+            "rows": [{"number": 1, "cells": ["<b>Prepared by</b>"]}],
+        },
+        {
+            "name": "TB 2025",
+            "label": "TB 2025",
+            "hidden": False,
+            "kind": "table",
+            "header_row": 2,
+            "columns": {"code": 0, "name": 1, "debit": 2, "credit": 3},
+            "width": 4,
+            "rows": [
+                {"number": 1, "cells": ["Sample SAL", "", "", ""]},
+                {"number": 2, "cells": ["Code", "Name", "Debit", "Credit"]},
+                {"number": 3, "cells": ["512", "Bank <script>", "100", ""]},
+            ],
+        },
+        {
+            "name": "Empty",
+            "label": "Empty",
+            "hidden": False,
+            "kind": "empty",
+            "header_row": None,
+            "columns": {},
+            "width": 0,
+            "rows": [],
+        },
+        {
+            "name": "Old",
+            "label": "Old",
+            "hidden": True,
+            "kind": "table",
+            "header_row": 1,
+            "columns": {"code": 0, "name": 1, "balance": 2},
+            "width": 3,
+            "rows": [{"number": 1, "cells": ["Code", "Name", "Balance"]}],
+        },
+    ],
+}
+
+
+def import_script(body: str) -> str:
+    js = read("app.js")
+    words = re.findall(r"\n  const (?:FIELD_WORDS|KIND_WORDS) = \{[^\n]*\};", js)
+    assert len(words) == 2
+    functions = "".join(js_function(name) for name in IMPORT_FUNCTIONS)
+    return f"{ESC}{''.join(words)}{functions}\nconst P = {json.dumps(PREVIEW)};\n{body}"
+
+
+def test_columns_are_named_by_the_letters_excel_shows(tmp_path: Path) -> None:
+    script = import_script(
+        "console.log(JSON.stringify([0, 1, 25, 26, 27, 51, 52, 701, 702].map(columnLetter)));"
+    )
+    assert run_node(tmp_path, script) == ["A", "B", "Z", "AA", "AB", "AZ", "BA", "ZZ", "AAA"]
+
+
+def test_the_import_screen_starts_from_what_was_recognised_and_decides_nothing_more(
+    tmp_path: Path,
+) -> None:
+    script = import_script(
+        """
+const none = sheetChoice(null);
+const tb = sheetChoice(P.sheets[1]);
+const old = sheetChoice(P.sheets[3]);
+const cover = sheetChoice(P.sheets[0]);
+tb.cols.code = 9;  // changing the choice must not change what the server sent
+console.log(JSON.stringify({
+  none, old, cover, kept: P.sheets[1].columns.code,
+  problems: [none, sheetChoice(P.sheets[1]), old, cover].map(importProblem),
+}));
+"""
+    )
+    result = run_node(tmp_path, script)
+    assert result["none"] == {
+        "sheet": None,
+        "headerRow": None,
+        "amounts": "dc",
+        "cols": {},
+        "sign": None,
+    }
+    assert result["old"]["amounts"] == "balance"
+    assert result["old"]["sign"] is None  # which side is positive is never chosen for them
+    assert result["kept"] == 0
+    assert result["problems"] == [
+        "Choose the worksheet that holds the trial balance.",
+        "",
+        "Choose whether a positive amount is a debit or a credit.",
+        "Choose the row that holds the column titles.",
+    ]
+
+
+def test_the_import_cannot_start_while_something_is_still_to_choose(tmp_path: Path) -> None:
+    script = import_script(
+        """
+const make = (change) => {
+  const c = sheetChoice(P.sheets[1]); change(c); return importProblem(c);
+};
+console.log(JSON.stringify([
+  make((c) => { delete c.cols.debit; delete c.cols.code; }),
+  make((c) => { c.cols.credit = 2; }),
+  make((c) => { c.cols.currency = 1; }),
+  make((c) => { c.amounts = "balance"; }),
+  make((c) => { c.amounts = "balance"; c.cols.balance = 2; }),
+  make((c) => { c.amounts = "balance"; c.cols.balance = 2; c.sign = "credit_positive"; }),
+  make((c) => { c.headerRow = null; }),
+]));
+"""
+    )
+    assert run_node(tmp_path, script) == [
+        "Choose the column for: Account code, Debit.",
+        "The same column is chosen twice. Each column can be used once.",
+        "The same column is chosen twice. Each column can be used once.",
+        "Choose the column for: Balance.",
+        "Choose whether a positive amount is a debit or a credit.",
+        "",  # debit and credit stay chosen in memory but are not sent: see the next test
+        "Choose the row that holds the column titles.",
+    ]
+
+
+def test_the_import_is_told_only_what_was_confirmed(tmp_path: Path) -> None:
+    script = import_script(
+        """
+const dc = sheetChoice(P.sheets[1]);
+const signed = sheetChoice(P.sheets[1]);
+signed.amounts = "balance"; signed.cols.balance = 2; signed.cols.currency = 3;
+signed.sign = "debit_positive";
+const csv = { workbook: false, sheets: [Object.assign({}, P.sheets[1], { name: "" })] };
+console.log(JSON.stringify([
+  importFields(P, dc), importFields(P, signed), importFields(csv, sheetChoice(csv.sheets[0])),
+]));
+"""
+    )
+    dc, signed, csv = run_node(tmp_path, script)
+    assert dc == {
+        "header_row": "2",
+        "sheet": "TB 2025",
+        "col_code": "0",
+        "col_name": "1",
+        "col_debit": "2",
+        "col_credit": "3",
+    }
+    assert signed == {
+        "header_row": "2",
+        "sheet": "TB 2025",
+        "col_code": "0",
+        "col_name": "1",
+        "col_currency": "3",
+        "col_balance": "2",
+        "balance_sign": "debit_positive",
+    }
+    assert "sheet" not in csv  # a CSV has no worksheet to name
+    assert csv["col_credit"] == "3"
+
+
+def test_the_import_screen_lists_the_worksheets_the_columns_and_the_first_rows(
+    tmp_path: Path,
+) -> None:
+    script = import_script(
+        """
+console.log(JSON.stringify([
+  confirmHtml(P, sheetChoice(P.sheets[1]), "client <1>.xlsx", "USD"),
+  confirmHtml(P, sheetChoice(null), "client.xlsx", "USD"),
+  confirmHtml(P, sheetChoice(P.sheets[3]), "client.xlsx", "LBP"),
+]));
+"""
+    )
+    chosen, nothing, signed = run_node(tmp_path, script)
+    # One line per worksheet, with what it holds; the empty one cannot be chosen.
+    assert chosen.count('name="cf-sheet"') == 4
+    assert re.search(r'value="1" checked>', chosen)
+    assert re.search(r'name="cf-sheet" value="2" disabled>', chosen)
+    for words in (
+        "Looks like a trial balance",
+        "No trial balance table found",
+        "Empty",
+        "Looks like a trial balance · Hidden in the workbook",
+    ):
+        assert f">{words}</span>" in chosen, words
+    # What this screen is for, and that the statement lines come next.
+    assert "This only says where the figures are in your file." in chosen
+    assert "Which statement line each account goes to is checked on the next screen." in chosen
+    # The columns, each offered by letter and title, with what was recognised selected.
+    for field in ("code", "name", "debit", "credit", "currency"):
+        assert f'data-col="{field}"' in chosen, field
+    assert 'data-col="balance"' not in chosen
+    assert '<option value="2" selected>C · Debit</option>' in chosen
+    assert "Not in the file (USD is used)" in chosen
+    assert '<option value="2" selected>Row 2</option>' in chosen
+    # The first rows as they are: the title row marked, the row above greyed, text escaped.
+    assert '<tr class="hd"><th>2</th>' in chosen
+    assert '<tr class="sk"><th>1</th>' in chosen
+    assert "Bank &lt;script&gt;" in chosen
+    assert "<script>" not in chosen
+    assert "client &lt;1&gt;.xlsx" in chosen
+    assert "<th>A<span>Account code</span></th>" in chosen
+    assert "Rows above the column titles are not read." in chosen
+    # One primary button, usable only when nothing is left to choose.
+    for html in (chosen, nothing, signed):
+        assert html.count("btn-accent") == 1
+        assert 'id="cf-back"' in html
+    assert 'id="cf-import" type="button">Import trial balance' in chosen
+    assert 'id="cf-import" type="button" disabled>' in nothing
+    assert "Choose the worksheet that holds the trial balance." in nothing
+    assert "cf-preview" not in nothing  # no worksheet chosen: no columns, no rows
+    assert " checked>" not in nothing  # and nothing chosen for the accountant
+    # One balance column: the sign is asked and neither answer is preselected.
+    assert 'data-col="balance"' in signed
+    assert 'data-col="debit"' not in signed
+    assert signed.count('name="cf-sign"') == 2
+    assert not re.search(r'name="cf-sign" value="\w+" checked', signed)
+    assert 'id="cf-import" type="button" disabled>' in signed
+    assert "Not in the file (LBP is used)" in signed
+
+
+def test_the_file_is_looked_at_before_it_is_imported(tmp_path: Path) -> None:
+    script = f"""
+const token = "tok";
+{js_function("uploadRequest")}
+{js_function("previewRequest")}
+const file = {{ name: "tb.xlsx" }};
+const r = previewRequest(file, "utf-8");
+console.log(JSON.stringify({{ url: r.url, body: r.init.body === file, method: r.init.method }}));
+"""
+    result = run_node(tmp_path, script)
+    assert result == {
+        "url": "/api/upload/preview?file_name=tb.xlsx&encoding=utf-8",
+        "body": True,
+        "method": "POST",
+    }
+    start = js_function("startUpload")
+    assert "previewRequest(" in start
+    assert "uploadRequest(" not in start  # Start only looks; Import imports
+    assert "uploadRequest(" in js_function("importNow")
+    assert 'id="confirm"' in read("index.html")
+    assert '"confirm"' in js_function("showScreen")

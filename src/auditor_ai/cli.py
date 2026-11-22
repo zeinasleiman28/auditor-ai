@@ -177,6 +177,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub.add_argument("--sheet", help="Excel only: the sheet to read")
         sub.add_argument(
+            "--balance-sign",
+            choices=["debit_positive", "credit_positive"],
+            help="for a file with one balance column: which side a positive amount is on",
+        )
+        sub.add_argument(
             "--no-parent-detection", action="store_true", help="read parent accounts as accounts"
         )
 
@@ -228,6 +233,7 @@ PER_FILE_OPTIONS: tuple[tuple[str, str, object], ...] = (
     ("--number-format", "number_format", ENGLISH.name),
     ("--encoding", "encoding", "utf-8"),
     ("--sheet", "sheet", None),
+    ("--balance-sign", "balance_sign", None),
     ("--no-parent-detection", "no_parent_detection", False),
     ("--client", "client", None),
     ("--reviewer", "reviewer", None),
@@ -263,6 +269,7 @@ def _options(args: argparse.Namespace) -> IngestOptions:
         encoding=args.encoding,
         sheet=args.sheet,
         detect_parent_accounts=not args.no_parent_detection,
+        balance_sign=args.balance_sign,
     )
 
 
@@ -814,13 +821,7 @@ class CliPipeline:
             entity=form.entity,
             period_start=form.period_start,
             period_end=form.period_end,
-            options=IngestOptions(
-                currency=form.currency,
-                number_format=NUMBER_FORMATS[form.number_format],
-                encoding=form.encoding,
-                sheet=form.sheet,
-                detect_parent_accounts=form.detect_parent_accounts,
-            ),
+            options=form.ingest_options(),
         )
 
     def review(

@@ -114,6 +114,8 @@ Run `uv run poe check` before declaring any change done.
   the release store (`GET /api/history`, `GET /api/history/{client}/{period_end}`), read-only,
   with or without an open review; drawn by the same statement renderer as the open review.
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
+  `preview.py` describes every worksheet for the import screen (`POST /api/upload/preview`);
+  the accountant confirms the worksheet and the columns before `POST /api/upload` (ADR 0012).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
 - `src/auditor_ai/web/`: the browser review queue over `ReviewSession` (ADR 0007): `queue.py`
   view models (amounts as strings), `events.py` in-memory audit log, `app.py` the FastAPI

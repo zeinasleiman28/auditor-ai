@@ -109,6 +109,27 @@ The upload changes nothing about the model boundary: the uploaded accounts go to
 model exactly as a file given on the command line would (same `CliPipeline`), and the host
 guard is checked before the URL is printed.
 
+## The preview endpoint (ADR 0012)
+
+`POST /api/upload/preview` is the second place the server accepts a file: the same bytes, to
+be looked at before they are imported. It reads them with the same reader as the import and
+returns the first 30 rows of each worksheet to the page that sent them.
+
+| Sent | Stopped by | Test |
+|---|---|---|
+| A request without the key, or from another origin | The same guard as every `/api` route | `tests/unit/test_web_app.py::test_every_api_route_needs_the_token`, `::test_every_api_route_refuses_a_foreign_origin` (the route is in the list) |
+| A wrong type, a wrong media type, a body over the cap | The same extension allow-list, media type check and counted stream as the upload | `tests/unit/test_web_import.py::test_the_preview_refuses_a_wrong_extension`, `::test_the_preview_refuses_a_wrong_content_type_a_bad_form_and_a_large_file` |
+| A hostile workbook (zip bomb, XML entities, formulas, a huge sheet) | The unchanged reader: uncompressed-size guard, defusedxml, formulas never evaluated; a sheet over the row or column cap is not read and is listed as too large | the reader rows of the failure matrix; `tests/unit/test_ingest_preview.py::test_a_sheet_over_the_limit_is_listed_and_never_suggested` |
+| A file name that is a path | Written as `upload.xlsx` in a new private temporary folder, removed in a `finally` | `::test_the_previewed_file_is_written_under_a_generated_name_and_removed` |
+| Markup or direction-changing characters in a cell or a sheet name | Cells and the sheet's label are sent without control or format characters, cut to 60 characters, and the page escapes every one | `tests/unit/test_ingest_preview.py::test_the_preview_is_cut_to_a_page_and_its_text_is_cleaned`, `tests/unit/test_web_static.py::test_the_import_screen_lists_the_worksheets_the_columns_and_the_first_rows` |
+| A preview while a review is open or being built | 409: the route is for the start screen only | `tests/unit/test_web_import.py::test_the_preview_is_only_for_the_start_screen` |
+| Column numbers, a title row or a sign that are not valid, sent to the upload | The `UploadForm` bounds (422 naming the field), then the import's own validation of the choice | `::test_a_wrong_column_choice_never_reaches_the_file`, `tests/unit/test_ingest_workbooks.py::test_a_wrong_choice_of_columns_is_refused_in_words` |
+| Anything the file holds, reaching the log | Only `preview_refused: IngestError` or `preview_failed: <class>` with frames | `tests/unit/test_web_import.py::test_nothing_from_a_previewed_file_reaches_the_log`, `::test_a_preview_that_breaks_is_500_in_plain_words_and_logs_only_the_class` |
+
+The preview keeps nothing: no workspace state, no file. The response carries client data
+(account names, amounts as text) to the page on loopback, as the review itself does, with
+`Cache-Control: no-store`. Nothing in it reaches a model.
+
 ## The saved review (increment 7)
 
 `<private folder>/review-in-progress.json` holds an unfinished review: the trial balance, the

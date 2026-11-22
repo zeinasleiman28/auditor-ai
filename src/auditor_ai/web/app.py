@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from auditor_ai.config import get_settings
 from auditor_ai.export import workbook_bytes
-from auditor_ai.ingest import reader
+from auditor_ai.ingest import FilePreview, IngestError, reader
 from auditor_ai.mapping import SavedMappingsError
 from auditor_ai.observability import log_failure
 from auditor_ai.review import (
@@ -72,16 +72,20 @@ from auditor_ai.web.queue import (
     sort_rows,
 )
 from auditor_ai.web.state import (
+    FAILED_MESSAGE,
+    REFUSED_MESSAGE,
     YOY_GATE,
     AppState,
     NotSavedError,
     Phase,
+    PreviewForm,
     StatusOut,
     UploadForm,
     Workspace,
     continue_saved,
     display_name,
     missing_suggestions,
+    preview_upload,
     read_upload,
     release,
     review_without_last_period,
@@ -95,6 +99,7 @@ from auditor_ai.web.wording import (
     EVENT_LABELS,
     ai_missing_message,
     plain_gate,
+    plain_ingest_problem,
     plain_move,
     review_message,
 )
@@ -410,10 +415,11 @@ def _already_open_message() -> str:
     )
 
 
-def _form_from(query: Any) -> UploadForm:
-    """The start screen's fields as an ``UploadForm``; a 422 names fields, never values."""
+def _form_from[F: BaseModel](query: Any, model: type[F]) -> F:
+    """The screen's fields as an ``UploadForm`` or a ``PreviewForm``; a 422 names fields,
+    never values."""
     try:
-        return UploadForm.model_validate(dict(query))
+        return model.model_validate(dict(query))
     except ValidationError as exc:
         fields = sorted(
             {".".join(str(p) for p in e["loc"]) or "form" for e in exc.errors(include_input=False)}
@@ -423,6 +429,26 @@ def _form_from(query: Any) -> UploadForm:
             f"invalid form: {', '.join(fields)}",
             "Something is missing or wrong in the details you entered. Check them and try again.",
         ) from exc
+
+
+def _file_type(extension: str | None, request: Request) -> str:
+    """The file's extension, once its name and the way it was sent are both acceptable."""
+    if extension is None:
+        raise RefusalError(422, "unsupported file type", "Choose a .csv, .xlsx or .xls file.")
+    if request.headers.get("content-type", "").split(";")[0].strip() != UPLOAD_MEDIA_TYPE:
+        raise RefusalError(
+            415,
+            "unsupported media type",
+            "The file could not be received. Choose it again and press Start.",
+        )
+    return extension
+
+
+def _too_large(cap: int) -> str:
+    return (
+        f"The file is larger than {cap // (1024 * 1024)} MB. Export the trial balance "
+        "again with the account rows only."
+    )
 
 
 async def _read_capped(request: Request, cap: int) -> bytes | None:
@@ -579,16 +605,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         """The trial balance from the start screen: raw bytes in the body, the per-file options
         of ``serve FILE`` as query parameters. One upload per run; a refused file leaves the
         start screen open for another."""
-        form = _form_from(request.query_params)
-        extension = form.extension
-        if extension is None:
-            raise RefusalError(422, "unsupported file type", "Choose a .csv, .xlsx or .xls file.")
-        if request.headers.get("content-type", "").split(";")[0].strip() != UPLOAD_MEDIA_TYPE:
-            raise RefusalError(
-                415,
-                "unsupported media type",
-                "The file could not be received. Choose it again and press Start.",
-            )
+        form = _form_from(request.query_params, UploadForm)
+        extension = _file_type(form.extension, request)
         if workspace.phase is Phase.WORKING:
             raise RefusalError(
                 409,
@@ -602,12 +620,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         cap = reader.MAX_FILE_BYTES
         data = await _read_capped(request, cap)
         if data is None:
-            message = (
-                f"The file is larger than {cap // (1024 * 1024)} MB. Export the trial balance "
-                "again with the account rows only."
-            )
-            workspace.fail(message)
-            raise RefusalError(413, "file too large", message)
+            workspace.fail(_too_large(cap))
+            raise RefusalError(413, "file too large", _too_large(cap))
         started = await run_in_threadpool(read_upload, workspace, form, extension, data)
         status = workspace.status()
         if not started:
@@ -615,6 +629,30 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 raise RefusalError(422, "the file was refused", status.message, status.problems)
             raise RefusalError(500, "preparing the review failed", status.message)
         return status
+
+    @api.post("/upload/preview")
+    async def upload_preview(request: Request) -> FilePreview:
+        """What the chosen file holds, before anything is imported: every worksheet, the
+        row that looks like the column titles, the columns recognised and the first rows.
+        The same checks as the upload (type, size, the safe reader); nothing is kept,
+        nothing is decided, and the workspace is not touched. Only from the start screen."""
+        form = _form_from(request.query_params, PreviewForm)
+        extension = _file_type(form.extension, request)
+        if workspace.pipeline is None or workspace.phase not in (Phase.EMPTY, Phase.FAILED):
+            raise RefusalError(409, "a trial balance is already open", _already_open_message())
+        cap = reader.MAX_FILE_BYTES
+        data = await _read_capped(request, cap)
+        if data is None:
+            raise RefusalError(413, "file too large", _too_large(cap))
+        try:
+            return await run_in_threadpool(preview_upload, extension, data, form.encoding)
+        except IngestError as exc:
+            log_failure("preview_refused", exc)
+            problems = [plain_ingest_problem(p, exc.sheet) for p in exc.errors]
+            raise RefusalError(422, "the file was refused", REFUSED_MESSAGE, problems) from exc
+        except Exception as exc:
+            log_failure("preview_failed", exc, with_traceback=True)
+            raise RefusalError(500, "reading the file failed", FAILED_MESSAGE) from exc
 
     @api.post("/upload/continue-without-last-period")
     def continue_without_last_period() -> StatusOut:

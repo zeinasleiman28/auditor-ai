@@ -220,6 +220,13 @@ def seeded_server(private_dir: Path) -> Iterator[Served]:
     thread.stop()
 
 
+def confirm_import(page: Any) -> None:
+    """The screen after Start: the file's worksheet and columns as they were recognised.
+    Import them as shown."""
+    page.wait_for_selector("#confirm:not(.hidden)")
+    page.click("#cf-import")
+
+
 @pytest.fixture(scope="module")
 def browser() -> Iterator[Any]:
     with playwright_api.sync_playwright() as pw:

@@ -23,7 +23,13 @@ from auditor_ai.mapping import local_client as local_client_module
 from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
 
 playwright_api = pytest.importorskip("playwright.sync_api")
-from conftest import FIXTURE, ServerThread, free_port, wait_until_up  # noqa: E402
+from conftest import (  # noqa: E402
+    FIXTURE,
+    ServerThread,
+    confirm_import,
+    free_port,
+    wait_until_up,
+)
 
 pytestmark = pytest.mark.browser
 
@@ -129,6 +135,7 @@ def upload_the_sample(page: Any, url: str) -> None:
     page.fill("#f-currency", "USD")  # no default currency (increment 7): the accountant types it
     page.fill("#f-reviewer", "Zeina")
     page.click("#start-button")
+    confirm_import(page)
     page.wait_for_selector("#working:not(.hidden)")
     assert page.inner_text("#working h1") == "Preparing the review"
     page.wait_for_selector("#tabs .tab.active")

@@ -38,10 +38,16 @@ from auditor_ai.ingest import (
     ENGLISH,
     FRENCH_POINT,
     FRENCH_SPACE,
+    BalanceSign,
+    FilePreview,
     IngestError,
     IngestNote,
+    IngestOptions,
     IngestResult,
+    preview_file,
 )
+from auditor_ai.ingest.headers import FIELDS
+from auditor_ai.ingest.reader import MAX_COLUMNS, MAX_ROWS
 from auditor_ai.mapping import ChartRules, MappingStore
 from auditor_ai.mapping.saved import ClientId
 from auditor_ai.observability import log_failure
@@ -65,7 +71,10 @@ EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx", "xls": ".xls"}
 """What an uploaded file may be called, by its last extension; the temporary file takes
 the value. ``.xlsm`` stays a command-line option: a macro workbook is not what a firm uploads."""
 
-NUMBER_FORMAT_NAMES = (ENGLISH.name, FRENCH_SPACE.name, FRENCH_POINT.name)
+NUMBER_FORMATS = {fmt.name: fmt for fmt in (ENGLISH, FRENCH_SPACE, FRENCH_POINT)}
+NUMBER_FORMAT_NAMES = tuple(NUMBER_FORMATS)
+Column = Annotated[int, Field(ge=0, lt=MAX_COLUMNS)]
+"""A column of the file chosen on the import screen, counted from 0."""
 DISPLAY_NAME_MAX = 80
 Progress = Callable[[int, int], None]
 """``progress(done, total)``: accounts resolved so far, out of the accounts in the file."""
@@ -194,6 +203,36 @@ class UploadForm(BaseModel):
     encoding: Literal["utf-8", "cp1256"] = "utf-8"
     sheet: Annotated[str, Field(min_length=1, max_length=255)] | None = None
     detect_parent_accounts: bool = True
+    header_row: Annotated[int, Field(ge=1, le=MAX_ROWS)] | None = None
+    """The row of the column titles and, below, the column of each field: what the accountant
+    confirmed on the import screen. Absent when the file is sent without that screen; the
+    titles are then recognised by the import itself, as on the command line."""
+    col_code: Column | None = None
+    col_name: Column | None = None
+    col_debit: Column | None = None
+    col_credit: Column | None = None
+    col_balance: Column | None = None
+    col_currency: Column | None = None
+    balance_sign: BalanceSign | None = None
+
+    @property
+    def columns(self) -> dict[str, int] | None:
+        """Field to column, for the fields the import screen sent; None when it sent none."""
+        chosen = {name: getattr(self, f"col_{name}") for name in FIELDS}
+        return {name: column for name, column in chosen.items() if column is not None} or None
+
+    def ingest_options(self) -> IngestOptions:
+        """These fields as the import reads them: the one place the form becomes options."""
+        return IngestOptions(
+            currency=self.currency,
+            number_format=NUMBER_FORMATS[self.number_format],
+            encoding=self.encoding,
+            sheet=self.sheet,
+            detect_parent_accounts=self.detect_parent_accounts,
+            header_row=self.header_row,
+            columns=self.columns,
+            balance_sign=self.balance_sign,
+        )
 
     @field_validator("number_format")
     @classmethod
@@ -205,6 +244,20 @@ class UploadForm(BaseModel):
     @property
     def extension(self) -> str | None:
         """``.csv``, ``.xlsx`` or ``.xls`` from the name's last extension, or None for any other."""
+        _, _, tail = self.file_name.lower().rpartition(".")
+        return EXTENSIONS.get(tail)
+
+
+class PreviewForm(BaseModel):
+    """What the start screen sends with the file to look at it before importing."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    file_name: Annotated[str, Field(min_length=1, max_length=1024)]
+    encoding: Literal["utf-8", "cp1256"] = "utf-8"
+
+    @property
+    def extension(self) -> str | None:
         _, _, tail = self.file_name.lower().rpartition(".")
         return EXTENSIONS.get(tail)
 
@@ -487,6 +540,20 @@ class Workspace:
             )
 
 
+def preview_upload(extension: str, data: bytes, encoding: str) -> FilePreview:
+    """What the file holds, for the import screen: the bytes go to a private temporary file
+    under a generated name, are described by the same safe reader as the import, and the
+    folder is removed whatever happens. Nothing is kept and the workspace is not touched.
+    Raises ``IngestError`` when the file cannot be read."""
+    folder = Path(tempfile.mkdtemp(prefix="auditor-ai-"))
+    try:
+        path = folder / f"upload{extension}"
+        path.write_bytes(data)
+        return preview_file(path, encoding=encoding)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: bytes) -> bool:
     """Write the bytes to a private temporary file, read them as a trial balance with the
     unchanged ingest, and start the review thread. True when the review is being built; False
@@ -505,7 +572,7 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
         path.write_bytes(data)
         result = pipeline.read(form, path)
     except IngestError as exc:
-        workspace.fail(REFUSED_MESSAGE, [plain_ingest_problem(p) for p in exc.errors])
+        workspace.fail(REFUSED_MESSAGE, [plain_ingest_problem(p, exc.sheet) for p in exc.errors])
         log_failure("ingest_refused", exc)
         return False
     except Exception as exc:

@@ -156,8 +156,11 @@ signed statements and the sign-off records go under `data\private\` exactly as i
    Expect `Read N account rows ...` and a list of notes (header row found, totals row skipped,
    parent accounts skipped). An error names the row and the kind of problem (`row 12: debit:
    not an amount in format 1,234.50`) and exits with code 2; fix the export and run again.
-   Add `--number-format "1 234,50"` for French numbers, `--sheet <name>` for a workbook with
-   several sheets, and drop `--currency` when the file has a currency column.
+   Add `--number-format "1 234,50"` for French numbers, `--sheet <name>` when a workbook has
+   two sheets that look like a trial balance, `--balance-sign debit_positive` (or
+   `credit_positive`) for a file with one signed balance column, and drop `--currency` when
+   the file has a currency column. In the browser none of this is typed: after Start, the
+   "Check the file before importing" screen lists the worksheets and the columns to confirm.
 
 10. **Review in the browser**, under your own name. The desktop shortcut (section above) does
     this with no command: it opens the start screen and you upload the file there. The

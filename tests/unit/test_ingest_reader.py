@@ -372,8 +372,11 @@ class FakeXlsSheet:
         rows: list[list[object]],
         hidden_rows: tuple[int, ...] = (),
         hidden_cols: tuple[int, ...] = (),
+        visibility: int = 0,
     ) -> None:
         self._rows = rows
+        self.name = "Old"
+        self.visibility = visibility
         self.nrows = len(rows)
         self.ncols = max((len(r) for r in rows), default=0)
         self.rowinfo_map = {i: SimpleNamespace(hidden=True) for i in hidden_rows}
@@ -399,13 +402,17 @@ def test_hidden_rows_and_hidden_columns_with_data_are_reported() -> None:
 
 
 def test_an_old_sheet_over_the_limits_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is not read (no rows), it says why, and choosing it is the error."""
     monkeypatch.setattr(reader, "MAX_ROWS", 1)
+    tall = reader._xls_rows(FakeXlsSheet([["a"], ["b"]]), 0)  # type: ignore[arg-type]
+    assert tall.rows == ()
     with pytest.raises(ReadError, match="sheet has 2 rows; the limit is 1"):
-        reader._xls_rows(FakeXlsSheet([["a"], ["b"]]), 0)  # type: ignore[arg-type]
+        reader.pick_sheet([tall], None)
     monkeypatch.setattr(reader, "MAX_ROWS", 100)
     monkeypatch.setattr(reader, "MAX_COLUMNS", 1)
+    wide = reader._xls_rows(FakeXlsSheet([["a", "b"]]), 0)  # type: ignore[arg-type]
     with pytest.raises(ReadError, match="sheet has 2 columns; the limit is 1"):
-        reader._xls_rows(FakeXlsSheet([["a", "b"]]), 0)  # type: ignore[arg-type]
+        reader.pick_sheet([wide], "Old")
 
 
 def test_a_password_protected_old_workbook_says_so(monkeypatch: pytest.MonkeyPatch) -> None:

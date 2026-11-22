@@ -69,3 +69,13 @@ def test_header_after_row_20_is_not_found() -> None:
 def test_partial_header_is_skipped_for_a_complete_one() -> None:
     rows = [["Code", "Name"], ["Code", "Name", "Debit", "Credit"]]
     assert find_header(rows).row_index == 1
+
+
+def test_one_balance_column_is_a_layout_only_with_a_code_and_a_name() -> None:
+    header = find_header([["Balance", "at 31/12/2025"], ["Code", "Name", "Balance"]])
+    assert header.row_index == 1  # the first row names a balance and nothing else
+    assert dict(header.columns) == {"code": 0, "name": 1, "balance": 2}
+    with pytest.raises(HeaderError, match="no header row found"):
+        find_header([["Name", "Balance"]])
+    with pytest.raises(HeaderError, match="no header row found"):
+        find_header([["Code", "Name", "Credit", "Balance"]])  # which amounts to read is unclear

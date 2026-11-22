@@ -417,7 +417,11 @@ def test_ingest_problems_name_the_screen_not_the_setting() -> None:
             "program' under More options)"
         ),
         "workbook has 2 sheets with data (TB, Notes); name the sheet to read": (
-            "workbook has 2 sheets with data (TB, Notes); enter the sheet's name under More options"
+            "workbook has 2 sheets with data (TB, Notes); choose the worksheet to read"
+        ),
+        "amounts are in one balance column: say whether a positive amount is a debit or a credit": (
+            "amounts are in one balance column: choose whether a positive amount is a debit or "
+            "a credit"
         ),
         "row 2: debit: not an amount in format 1,234.50": (
             "row 2: debit: not an amount in format 1,234.50"
@@ -425,6 +429,17 @@ def test_ingest_problems_name_the_screen_not_the_setting() -> None:
     }
     for raw, plain in cases.items():
         assert plain_ingest_problem(raw) == plain
+
+
+def test_a_problem_inside_a_workbook_names_its_worksheet() -> None:
+    """A row number alone does not say where to look in a workbook with several worksheets."""
+    row = plain_ingest_problem("row 7: debit: not an amount in format 1,234.50", "TB 2025")
+    assert row == 'Worksheet "TB 2025", row 7: debit: not an amount in format 1,234.50'
+    whole = plain_ingest_problem("trial balance does not balance: USD", "TB 2025")
+    assert whole == 'Worksheet "TB 2025": trial balance does not balance: USD'
+    assert plain_ingest_problem("row 7: account code is missing", None) == (
+        "row 7: account code is missing"
+    )
 
 
 def test_the_sample_file_reaches_the_queue_with_plain_words(

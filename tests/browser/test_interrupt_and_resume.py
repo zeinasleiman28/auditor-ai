@@ -26,7 +26,14 @@ from auditor_ai.mapping import local_client as local_client_module
 playwright_api = pytest.importorskip("playwright.sync_api")
 from test_upload_to_sign_off import ENV, TRUTH, UNSURE, FakeLocalModel, wait_toast  # noqa: E402
 
-from conftest import FIXTURE, REPO, ServerThread, free_port, wait_until_up  # noqa: E402
+from conftest import (  # noqa: E402
+    FIXTURE,
+    REPO,
+    ServerThread,
+    confirm_import,
+    free_port,
+    wait_until_up,
+)
 
 pytestmark = pytest.mark.browser
 
@@ -117,6 +124,7 @@ def upload(page: Any, url: str, *, first: bool = True) -> None:
     if first:
         shot(page, "02-start-screen-filled")
     page.click("#start-button")
+    confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_selector("#rows .row")
 
@@ -346,11 +354,13 @@ def test_manual_review_without_a_model(page: Any, program: Program, tmp_path: Pa
     page.fill("#f-currency", "USD")
     page.fill("#f-reviewer", "Zeina")
     page.click("#start-button")
+    confirm_import(page)  # the titles are fine; the bad amount is found by the import
     page.wait_for_selector("#try-again")
     assert "2" in page.inner_text(".problems")
     page.click("#try-again")
     page.set_input_files("#f-file", str(FIXTURE))
     page.click("#start-button")
+    confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
     page.click('#tabs .tab[data-tab="none"]')
     for index, (code, line) in enumerate(TRUTH.items()):

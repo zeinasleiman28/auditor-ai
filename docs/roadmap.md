@@ -126,8 +126,10 @@ reference is never copied without review.
   - **Nothing guessed:** the number format (`1,234.50`, `1 234,50`, `1.234,50`)
     and encoding (UTF-8 or cp1256) are explicit. The CSV delimiter must be
     the only one, among comma, semicolon and tab, that yields a header row.
-    The currency comes from a column or an option. A workbook with several
-    sheets holding data must name the sheet (I7).
+    The currency comes from a column or an option. In a workbook with several
+    sheets, the one whose header row is recognised is read and a note names the
+    others; two candidates, or none, must name the sheet (I7, revised by ADR
+    0012: the import screen lists the worksheets and the columns to confirm).
   - **Amounts (I1):** decimals are checked against the currency's ISO 4217
     minor unit. A float within a relative tolerance of a clean amount (1e-12,
     at least 1e-9, at most a tenth of the minor unit) is rounded with a note;

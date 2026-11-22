@@ -22,7 +22,7 @@ from test_web_app import ROUTES, make_session, make_state
 
 from auditor_ai.config import get_settings
 from auditor_ai.domain import TrialBalance
-from auditor_ai.ingest import IngestOptions, IngestResult, load_trial_balance
+from auditor_ai.ingest import IngestResult, load_trial_balance
 from auditor_ai.ingest import reader as reader_module
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web import state as state_module
@@ -69,7 +69,7 @@ class FakePipeline:
             entity=form.entity,
             period_start=form.period_start,
             period_end=form.period_end,
-            options=IngestOptions(currency=form.currency, encoding=form.encoding, sheet=form.sheet),
+            options=form.ingest_options(),  # as the real pipeline: every field of the form
         )
 
     def review(

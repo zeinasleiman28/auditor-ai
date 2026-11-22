@@ -455,13 +455,19 @@ _INGEST_REWORDS = (
         "(an Arabic Windows export may need encoding='cp1256')",
         "(tick 'The CSV comes from an Arabic Windows program' under More options)",
     ),
-    ("name the sheet to read", "enter the sheet's name under More options"),
+    ("name the sheet to read", "choose the worksheet to read"),
+    (
+        "say whether a positive amount is a debit or a credit",
+        "choose whether a positive amount is a debit or a credit",
+    ),
 )
 
 
-def plain_ingest_problem(text: str) -> str:
+def plain_ingest_problem(text: str, sheet: str | None = None) -> str:
     """An ingest problem as the page shows it: the row and the problem stay; a setting name
-    becomes the control on the start screen."""
+    becomes the control on the screen; a problem inside a workbook names its worksheet."""
     for raw, plain in _INGEST_REWORDS:
         text = text.replace(raw, plain)
-    return text
+    if not sheet:
+        return text
+    return f'Worksheet "{sheet}"{", " if text.startswith("row ") else ": "}{text}'

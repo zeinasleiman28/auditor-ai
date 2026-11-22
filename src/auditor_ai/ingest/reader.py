@@ -11,7 +11,12 @@ Client files are untrusted input:
   missing cached value into a row error, never a silent 0.
 * Hidden rows and hidden columns that contain data are reported, so the
   loader can show them to the reviewer.
-* A workbook with more than one sheet holding data must name the sheet.
+* Every worksheet is read and returned (``read_excel_sheets``, ``read_xls_sheets``),
+  with its name and whether it is hidden; which one holds the trial balance is the
+  loader's decision. ``read_excel`` and ``read_xls`` return one sheet: the named one, or
+  the only one holding data; they never choose between two.
+* A worksheet over the row or column limit is not read; it says why, and choosing it
+  is an error.
 * Old .xls workbooks (Excel 97-2003) are read with xlrd, from memory, after
   checking the file really is one (many "xls" exports are web pages or text).
   xlrd never runs macros and never evaluates formulas. It cannot say which
@@ -21,7 +26,7 @@ Client files are untrusted input:
 import csv
 import io
 import zipfile
-from collections.abc import Callable, Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -72,6 +77,16 @@ class RawSheet:
     hidden_columns: tuple[int, ...] = ()
     formulas_reported: bool = True
     """False for .xls: the reader cannot tell a formula's result from a typed value."""
+    name: str = ""
+    """The worksheet's name; empty for a CSV file."""
+    hidden: bool = False
+    """The worksheet itself is hidden in the workbook."""
+    too_large: str | None = None
+    """Why the worksheet was not read (over the row or column limit); it then has no rows."""
+
+    @property
+    def has_data(self) -> bool:
+        return any(cell is not None for row in self.rows for cell in row.cells)
 
 
 def check_file(path: Path) -> str:
@@ -148,29 +163,31 @@ def _check_zip(path: Path) -> None:
         )
 
 
-def _has_data(ws: Worksheet) -> bool:
-    return any(v is not None for row in ws.iter_rows(values_only=True) for v in row)
+def sheets_with_data(sheets: Sequence[RawSheet]) -> list[RawSheet]:
+    """The worksheets that hold something (one too large to read counts: it is not empty)."""
+    return [sheet for sheet in sheets if sheet.has_data or sheet.too_large is not None]
 
 
-def _pick_sheet[S](
-    names: list[str],
-    worksheets: Mapping[str, S],
-    sheet: str | None,
-    has_data: Callable[[S], bool],
-) -> str:
-    if sheet is not None:
-        if sheet not in worksheets:
-            raise ReadError(f"sheet {sheet!r} not found; sheets: {', '.join(names)}")
-        return sheet
-    with_data = [name for name in names if name in worksheets and has_data(worksheets[name])]
-    if not with_data:
-        raise ReadError("workbook contains no data")
-    if len(with_data) > 1:
-        raise ReadError(
-            f"workbook has {len(with_data)} sheets with data ({', '.join(with_data)}); "
-            "name the sheet to read"
-        )
-    return with_data[0]
+def pick_sheet(sheets: Sequence[RawSheet], name: str | None) -> RawSheet:
+    """The named worksheet, or the only one holding data. Never a choice between two."""
+    if name is not None:
+        found = next((sheet for sheet in sheets if sheet.name == name), None)
+        if found is None:
+            names = ", ".join(sheet.name for sheet in sheets)
+            raise ReadError(f"sheet {name!r} not found; sheets: {names}")
+    else:
+        with_data = sheets_with_data(sheets)
+        if not with_data:
+            raise ReadError("workbook contains no data")
+        if len(with_data) > 1:
+            names = ", ".join(sheet.name for sheet in with_data)
+            raise ReadError(
+                f"workbook has {len(with_data)} sheets with data ({names}); name the sheet to read"
+            )
+        found = with_data[0]
+    if found.too_large is not None:
+        raise ReadError(found.too_large)
+    return found
 
 
 def _hidden_columns(ws: Worksheet) -> set[int]:
@@ -181,11 +198,19 @@ def _hidden_columns(ws: Worksheet) -> set[int]:
     return hidden
 
 
-def _sheet_rows(values: Worksheet, formulas: Worksheet) -> RawSheet:
-    if values.max_row > MAX_ROWS:
-        raise ReadError(f"sheet has {values.max_row} rows; the limit is {MAX_ROWS}")
-    if values.max_column > MAX_COLUMNS:
-        raise ReadError(f"sheet has {values.max_column} columns; the limit is {MAX_COLUMNS}")
+def _too_large(rows: int, columns: int) -> str | None:
+    if rows > MAX_ROWS:
+        return f"sheet has {rows} rows; the limit is {MAX_ROWS}"
+    if columns > MAX_COLUMNS:
+        return f"sheet has {columns} columns; the limit is {MAX_COLUMNS}"
+    return None
+
+
+def _sheet_rows(values: Worksheet, formulas: Worksheet, name: str) -> RawSheet:
+    sheet_hidden = values.sheet_state != "visible"
+    too_large = _too_large(values.max_row, values.max_column)
+    if too_large is not None:
+        return RawSheet(rows=(), name=name, hidden=sheet_hidden, too_large=too_large)
     rows = []
     used_columns: set[int] = set()
     value_rows = values.iter_rows(values_only=True)
@@ -209,11 +234,17 @@ def _sheet_rows(values: Worksheet, formulas: Worksheet) -> RawSheet:
             )
         )
     hidden = sorted(_hidden_columns(values) & used_columns)
-    return RawSheet(rows=tuple(rows), hidden_columns=tuple(hidden))
+    return RawSheet(rows=tuple(rows), hidden_columns=tuple(hidden), name=name, hidden=sheet_hidden)
 
 
 def read_excel(path: Path, sheet: str | None = None) -> RawSheet:
-    """Read one sheet of an .xlsx/.xlsm workbook, with formulas reported, never evaluated."""
+    """Read one sheet of an .xlsx/.xlsm workbook: the named one, or the only one with data."""
+    return pick_sheet(read_excel_sheets(path), sheet)
+
+
+def read_excel_sheets(path: Path) -> tuple[RawSheet, ...]:
+    """Every worksheet of an .xlsx/.xlsm workbook, in the workbook's order, with formulas
+    reported, never evaluated."""
     if not openpyxl.xml.DEFUSEDXML:
         raise ReadError("refusing to parse Excel XML: defusedxml is not active")
     _check_zip(path)
@@ -228,9 +259,10 @@ def read_excel(path: Path, sheet: str | None = None) -> RawSheet:
         # Every one of them means "not readable", never a partial result.
         raise ReadError(f"could not read workbook ({type(exc).__name__})") from exc
     try:
-        worksheets = _worksheets(values_wb)
-        name = _pick_sheet(values_wb.sheetnames, worksheets, sheet, _has_data)
-        return _sheet_rows(worksheets[name], _worksheets(formulas_wb)[name])
+        formulas = _worksheets(formulas_wb)
+        return tuple(
+            _sheet_rows(ws, formulas[name], name) for name, ws in _worksheets(values_wb).items()
+        )
     finally:
         values_wb.close()
         formulas_wb.close()
@@ -272,15 +304,13 @@ def _xls_value(cell: xlrd.sheet.Cell, datemode: int) -> object:
     return value
 
 
-def _xls_has_data(ws: xlrd.sheet.Sheet) -> bool:
-    return any(c.ctype not in _XLS_EMPTY and c.value != "" for row in ws.get_rows() for c in row)
-
-
 def _xls_rows(ws: xlrd.sheet.Sheet, datemode: int) -> RawSheet:
-    if ws.nrows > MAX_ROWS:
-        raise ReadError(f"sheet has {ws.nrows} rows; the limit is {MAX_ROWS}")
-    if ws.ncols > MAX_COLUMNS:
-        raise ReadError(f"sheet has {ws.ncols} columns; the limit is {MAX_COLUMNS}")
+    sheet_hidden = ws.visibility != 0
+    too_large = _too_large(ws.nrows, ws.ncols)
+    if too_large is not None:
+        return RawSheet(
+            rows=(), formulas_reported=False, name=ws.name, hidden=sheet_hidden, too_large=too_large
+        )
     rows = []
     used_columns: set[int] = set()
     for index in range(ws.nrows):
@@ -292,22 +322,29 @@ def _xls_rows(ws: xlrd.sheet.Sheet, datemode: int) -> RawSheet:
     hidden_columns = sorted(
         col for col, info in ws.colinfo_map.items() if info.hidden and col in used_columns
     )
-    return RawSheet(rows=tuple(rows), hidden_columns=tuple(hidden_columns), formulas_reported=False)
+    return RawSheet(
+        rows=tuple(rows),
+        hidden_columns=tuple(hidden_columns),
+        formulas_reported=False,
+        name=ws.name,
+        hidden=sheet_hidden,
+    )
 
 
 def read_xls(path: Path, sheet: str | None = None) -> RawSheet:
-    """Read one sheet of an Excel 97-2003 workbook. Cached values only; nothing is run."""
+    """Read one sheet of an Excel 97-2003 workbook: the named one, or the only one with data."""
+    return pick_sheet(read_xls_sheets(path), sheet)
+
+
+def read_xls_sheets(path: Path) -> tuple[RawSheet, ...]:
+    """Every worksheet of an Excel 97-2003 workbook. Cached values only; nothing is run."""
     data = path.read_bytes()  # at most MAX_FILE_BYTES; .xls is not compressed, so no bomb guard
     _check_xls_bytes(data)
     try:
         # formatting_info=True is what makes xlrd keep hidden rows and columns.
         # logfile: xlrd prints warnings that can quote cell text; they are discarded.
         book = xlrd.open_workbook(file_contents=data, formatting_info=True, logfile=io.StringIO())
-        worksheets = {ws.name: ws for ws in book.sheets()}
-        name = _pick_sheet(book.sheet_names(), worksheets, sheet, _xls_has_data)
-        return _xls_rows(worksheets[name], book.datemode)
-    except ReadError:
-        raise
+        return tuple(_xls_rows(ws, book.datemode) for ws in book.sheets())
     except Exception as exc:
         # Untrusted file, third-party parser: any failure means "not readable".
         if "encrypt" in str(exc).lower():

@@ -108,6 +108,34 @@ def test_ingest_without_notes_says_so(tmp_path: Path) -> None:
     assert "No notes" in out
 
 
+def test_ingest_reads_one_balance_column_only_when_told_its_sign(tmp_path: Path) -> None:
+    path = tmp_path / "signed.csv"
+    path.write_text("code,name,balance\n512,Bank,100\n101,Capital,-100\n", encoding="utf-8")
+    code, out, err = run("ingest", str(path), *COMMON, "--currency", "USD")
+    assert code == EXIT_INGEST
+    assert "say whether a positive amount is a debit or a credit" in err
+    code, out, err = run(
+        "ingest", str(path), *COMMON, "--currency", "USD", "--balance-sign", "credit_positive"
+    )
+    assert code == EXIT_READY, err
+    assert "USD: debits 100, credits 100" in out
+    assert "a positive amount is a credit, a negative amount a debit" in out
+
+
+def test_ingest_names_the_worksheet_of_a_workbook_problem(tmp_path: Path) -> None:
+    book = Workbook()
+    book.worksheets[0].append(["free text"])
+    sheet = book.create_sheet("TB 2025")
+    sheet.append(["Account Code", "Account Name", "Debit", "Credit"])
+    sheet.append(["512", "Bank", "100.00", ""])
+    path = tmp_path / "two-sheets.xlsx"
+    book.save(path)
+    code, _, err = run("ingest", str(path), *COMMON, "--currency", "USD")
+    assert code == EXIT_INGEST
+    assert "1 problem(s) in the trial balance file (sheet 'TB 2025'):" in err
+    assert "does not balance: USD" in err
+
+
 def test_ingest_errors_go_to_stderr_with_exit_2() -> None:
     code, out, err = run(
         "ingest", str(FIXTURES / "tb_unbalanced.csv"), *COMMON, "--currency", "USD"

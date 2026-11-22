@@ -660,11 +660,17 @@ def test_numeric_name_is_read_with_a_note(tmp_path: Path) -> None:
     assert (2, "account name read from a int value") in notes_of(result)
 
 
-def test_multi_sheet_workbook_error_is_reported(tmp_path: Path) -> None:
-    wb, path = xlsx(tmp_path, [["code", "name", "debit", "credit"], ["512", "Bank", 1, None]])
+def test_an_extra_sheet_does_not_stop_the_trial_balance_being_read(tmp_path: Path) -> None:
+    """Until the import fix this file was refused ("2 sheets with data; name the sheet"): any
+    second sheet holding anything stopped the import. The sheet with the header is read now,
+    and a note names the other; ``test_ingest_workbooks.py`` has the unclear cases."""
+    rows = [["code", "name", "debit", "credit"], ["512", "Bank", 1, None], ["101", "Cap", None, 1]]
+    wb, path = xlsx(tmp_path, rows)
     wb.create_sheet("Other").append(["x"])
     wb.save(path)
-    assert "sheets with data" in errors_of(path)[0]
+    result = load(path)
+    assert [r.account_code for r in result.trial_balance.rows] == ["512", "101"]
+    assert (None, "sheet 'Sheet' read; sheets not read: 'Other'") in notes_of(result)
     assert "no header row found" in errors_of(path, sheet="Other")[0]
 
 
