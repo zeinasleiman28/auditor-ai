@@ -80,6 +80,14 @@ back (`docs/adr/0010-one-trial-balance-at-a-time-several-per-run.md`).
    not sent to the AI again; they come back with last year's line, and the panel says **Same
    as last period**. Only new accounts are suggested by the AI
    (`docs/adr/0005-saved-mappings-are-files.md`).
+4. Back on Home, **Your firm's files** shows the folder where the signed periods are kept,
+   with **Copy**. Open the client and press **Save a copy** on the 2024 period: the browser
+   saves `sample-2024-12-31.auditorai`, one file with that period's three files and a
+   manifest. Say: this is the Caseware file the firm asked for, to back up or to carry to
+   another computer, where **Open an engagement file** checks every part of it before
+   anything is kept: the size, the entry names, each digest, and the statements against the
+   sign-off (`docs/adr/0014-the-engagement-file.md`; `docs/threat-model.md`, "The engagement
+   file"). Opening the same file here answers that the period is already on this computer.
 
 ## (d) The attacks, live, 3 min (terminal 2)
 

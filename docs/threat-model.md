@@ -231,6 +231,36 @@ What it does not stop: a person who can write to the private folder can change t
 engagement's details. The same is true of every file in that folder; the sign-off still
 records the client, the period and the name that signed.
 
+## The engagement file (ADR 0014)
+
+`<client code>-<period end>.auditorai` is one signed period as one file: a zip of the three
+files of its release folder and a manifest. `GET /api/history/{client}/{period_end}/file`
+("Save a copy") hands one out; `POST /api/engagement-file` ("Open an engagement file") takes
+one in. Both need the per-run key and refuse a foreign origin. A file that comes in is
+untrusted input: a USB stick, an email, another computer.
+
+| What can go wrong | What stops it | Test |
+|---|---|---|
+| A request names a path to read (`..`, a drive letter, another client's folder) | Nothing in the request names a path: the client code is validated by the store's own type and the period must be one the store lists; the file name is generated | `tests/unit/test_engagement_file.py::test_the_name_is_generated_and_nothing_in_the_request_names_a_path` |
+| A damaged period is handed out as if it were whole | The period is read back first (statements against the digest in the sign-off, mappings against the version it names); one that fails answers 409 and is not packed | `::test_statements_that_no_longer_match_their_sign_off_are_not_saved_as_a_file`, `::test_mappings_that_are_not_the_ones_the_sign_off_names_are_not_saved_as_a_file` |
+| A huge upload, or a `Content-Length` that lies | The body is counted while it is read and stops at the ingest cap (413) | `tests/unit/test_engagement_file_open.py::test_a_file_over_the_size_cap_is_refused_while_it_is_read` |
+| A zip bomb | At most four entries; the declared uncompressed size is checked against the ingest limit before anything is decompressed; no entry is read past its declared size | `::test_a_zip_bomb_is_refused_by_the_size_it_declares`, `::test_an_entry_that_is_larger_than_it_declares_is_not_read_past_its_size`, `::test_a_file_that_fails_a_check_is_refused_and_nothing_is_written[five entries]` |
+| Path traversal by entry name (`../evil.yaml`, `/etc/x`, `C:\x`, `sub/x`) | Every entry name must be a plain file name, and the names must be exactly the manifest and the three files allowed for the manifest's client and period; entry names are never used as paths, only the three allowed names are ever written, and the client code goes through the store's `ClientId` type | `::test_a_file_that_fails_a_check_is_refused_and_nothing_is_written` (six names, an extra entry, a missing one, a repeated one, a manifest with a path as client code), `::test_the_store_adopts_only_the_three_files_and_never_overwrites` |
+| A file changed after it was saved (one byte, a wrong digest) | The SHA-256 of every file must be the one in the manifest | the same test, `[one changed byte]`, `[a wrong digest in the manifest]` |
+| Statements edited and the manifest's digests recomputed to match | The statements must match the digest in the sign-off: `ReleaseStore.load` itself reads the files back from a scratch folder; the manifest's client and period must be the sign-off's; the mappings must be the version the sign-off names | the same test, `[statements the sign-off does not vouch for]`, `[a manifest that names another client than the sign-off]`, `[... another period ...]`, `[whole mappings that are not the version the sign-off names]` |
+| Something is written before the file is known to be good | Checks run on bytes in memory and in a scratch folder outside the private folder, removed in a `finally`; the store is asked to keep the files only after the last check | `::test_the_scratch_folder_of_the_last_check_is_outside_the_private_folder_and_removed`; every refusal asserts the private folder is unchanged |
+| A signed period on this computer is overwritten | Append-only: the same content answers "already on this computer", other content is refused (409) and nothing changes; a staging folder is renamed into place in one step | `::test_the_same_period_opened_again_is_already_on_this_computer`, `::test_a_period_already_here_with_other_content_is_never_overwritten`, `::test_a_period_kept_here_in_the_earlier_flat_layout_is_not_replaced_either`, `::test_a_rename_that_loses_to_another_writer_is_a_duplicate_not_a_write_error` |
+| A full disk leaves half a period | The staging folder is removed and nothing is published; the answer says so (503) | `::test_a_period_that_cannot_be_written_leaves_nothing_behind` |
+| A file is opened while a review is in hand, changing last period under it | Refused unless no engagement is open (409): an engagement file is opened from Home | `::test_the_file_is_sent_as_raw_bytes_from_home_only` |
+| Account names, codes, amounts, the client or the file name reach the log | Nothing in `review/package.py` logs; a refusal logs the error's class only; a file that opens logs nothing | `::test_nothing_of_an_engagement_file_reaches_the_log`, `tests/unit/test_engagement_file.py::test_statements_that_no_longer_match_their_sign_off_are_not_saved_as_a_file` |
+
+What it does not stop: the digests have no secret behind them, so a person who rebuilds a
+whole consistent period by hand (statements, sign-off, mappings, manifest) makes a file that
+opens. This is the limit already written for the release folder and the saved review. The
+file also holds client data in the clear: outside the private folder it is the firm's to
+protect, as a Caseware file was. A signature with a key the firm keeps, and encryption of the
+file, are on the roadmap.
+
 ## Existing controls
 
 - Pydantic validation at boundaries; immutable models; unknown fields rejected.
