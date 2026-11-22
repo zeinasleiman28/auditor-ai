@@ -218,7 +218,8 @@ def test_each_setup_message_names_a_step_that_exists_in_the_setup_guide() -> Non
         "ai_not_installed": (3, "Pull the model"),
         "folder_not_writable": (8, "Put the client's export"),
     }
-    assert set(steps) == set(wording.SETUP_MESSAGES)
+    # The online AI's key is not a step of the guide: it is for demonstrations on made-up data.
+    assert set(steps) == set(wording.SETUP_MESSAGES) - {"ai_key_missing"}
     for kind, (step, heading) in steps.items():
         assert f"step {step} of the setup guide" in wording.SETUP_MESSAGES[kind], kind
         assert re.search(rf"^{step}\. \*\*{re.escape(heading)}", deployment, re.M), kind

@@ -88,6 +88,10 @@ SETUP_MESSAGES = {
         "The AI program is running, but the AI itself is not downloaded yet. Ask whoever "
         "installed the program to do step 3 of the setup guide. Then press Check again."
     ),
+    "ai_key_missing": (
+        "The online AI cannot be used because its access key is missing. Ask whoever "
+        "installed the program to add it, then close the program and start it again."
+    ),
     "folder_not_writable": (
         "The folder where reviews are saved cannot be written to. Ask whoever installed the "
         "program to check it: step 8 of the setup guide. Then press Check again."

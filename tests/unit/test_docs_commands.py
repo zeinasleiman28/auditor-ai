@@ -207,3 +207,26 @@ def test_the_demonstration_launcher_differs_only_in_where_it_saves() -> None:
     ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "out/" in ignored  # nothing a rehearsal saves can be committed
     assert "goto" not in demo.lower()
+
+
+def test_the_hosted_demonstration_launcher_is_for_made_up_data_and_says_so_first() -> None:
+    """The online AI is for rehearsals only: the launcher saves under ``out\\demo``, selects the
+    hosted backend with real settings, and its first printed lines warn before anything else."""
+    text = (ROOT / "scripts" / "Start Auditor AI Demo (hosted AI).cmd").read_text(encoding="utf-8")
+    echoes = [line for line in text.splitlines() if line.startswith("echo ")]
+    assert echoes[0].startswith("echo MADE-UP DATA ONLY.")
+    assert "sent to Anthropic" in echoes[0]
+    assignments = dict(re.findall(r"^set \"?AUDITOR_AI_(\w+)=(\S*?)\"?\s*$", text, re.M))
+    for name in assignments:
+        assert name.lower() in Settings.model_fields, f"unknown setting {name}"
+    assert assignments["PRIVATE_DATA_DIR"] == "%CD%\\out\\demo"
+    settings = Settings(
+        _env_file=None,
+        **{k.lower(): v for k, v in assignments.items() if k != "PRIVATE_DATA_DIR"},
+    )
+    assert settings.llm_backend == "anthropic"
+    assert settings.cloud_llm_enabled is True
+    assert settings.llm_model == "claude-sonnet-5-5"
+    assert text.index("echo MADE-UP") < text.index("if not exist")
+    assert "-m auditor_ai.cli serve --agent" in text  # the local-model readiness step is not used
+    assert "goto" not in text.lower()

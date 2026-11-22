@@ -1825,6 +1825,51 @@ def test_a_private_folder_that_cannot_be_written_is_said_first(
     assert workspace.setup() == ["folder_not_writable", "ai_not_answering"]
 
 
+def started_with_the_hosted_ai(
+    monkeypatch: pytest.MonkeyPatch, server: ModelList, *, key: str | None
+) -> Any:
+    """``serve --agent`` on the hosted backend; ``key`` is a made-up string, never real."""
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
+    monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
+    monkeypatch.delenv("AUDITOR_AI_LLM_API_KEY", raising=False)
+    if key is not None:
+        monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", key)
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    get_settings.cache_clear()
+    code, _, err = serve(
+        RecordingRunner(), "serve", "--agent", "--no-browser", "--port", str(free_port())
+    )
+    assert code == EXIT_BLOCKED, err
+    return given[0]
+
+
+def test_the_hosted_ai_with_no_key_is_said_on_the_start_screen_and_asks_for_no_local_program(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList([], down=True)
+    workspace = started_with_the_hosted_ai(monkeypatch, server, key=None)
+    assert workspace.setup() == ["ai_key_missing"]
+    assert server.asked == []  # the local program is not looked for
+
+
+def test_a_blank_key_is_the_same_as_no_key(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = started_with_the_hosted_ai(monkeypatch, ModelList([], down=True), key="  ")
+    assert workspace.setup() == ["ai_key_missing"]
+
+
+def test_the_hosted_ai_with_a_key_has_nothing_missing_and_asks_for_no_local_program(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList([], down=True)
+    workspace = started_with_the_hosted_ai(monkeypatch, server, key="made-up-key-not-real")
+    assert workspace.setup() == []
+    assert server.asked == []
+
+
 def test_without_the_ai_only_the_folder_is_checked(
     private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

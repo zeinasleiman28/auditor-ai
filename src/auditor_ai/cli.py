@@ -55,7 +55,7 @@ from typing import Any, TextIO
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from auditor_ai.config import get_settings
+from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import (
     AccountRef,
     MappingDecision,
@@ -387,6 +387,15 @@ def _load_hand_mappings(path: Path, tb: TrialBalance, approved_by: str) -> list[
         )
         for code, line_id in pairs.items()
     ]
+
+
+def _hosted_key_missing(settings: Settings) -> bool:
+    """The hosted AI was asked for and no access key is set (the key's value is never read
+    further than whether it is empty)."""
+    if settings.llm_backend != "anthropic":
+        return False
+    key = settings.llm_api_key
+    return key is None or not key.get_secret_value().strip()
 
 
 def _llm_client() -> LLMClient:
@@ -897,6 +906,8 @@ class CliPipeline:
         problems = []
         if not _can_write(settings.private_data_dir):
             problems.append("folder_not_writable")
+        if self.args.agent and _hosted_key_missing(settings):
+            problems.append("ai_key_missing")
         if self.args.agent and settings.llm_backend == "local":
             client = LocalClient.from_settings(settings)
             try:
@@ -956,9 +967,9 @@ def _serve_empty(
             f"--host {args.host!r} is not loopback; the review server binds 127.0.0.1 or "
             "localhost only"
         )
-    if args.agent:
+    if args.agent and not _hosted_key_missing(get_settings()):
         _llm_client()  # a missing backend is refused before the URL, as with a file
-    pipeline = CliPipeline(args, ctx)
+    pipeline = CliPipeline(args, ctx)  # a hosted AI with no key is said on the start screen
     workspace = Workspace(
         token=secrets.token_urlsafe(32),
         pipeline=pipeline,
