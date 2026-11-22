@@ -26,6 +26,8 @@
     needs_review: "To check", proposed: "To check", auto_passed: "Accepted automatically",
     approved: "Approved", rejected: "Rejected", unproposed: "No suggestion yet",
   };
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December"];
   const EXPLANATION_HEADINGS = { ai: "AI's explanation", last: "Last year", note: "Note" };
   const CONNECTION_LOST = "This window has lost its connection to the review. If the review was closed, " +
     "decisions not yet signed off are lost. Press Retry to reconnect.";
@@ -296,7 +298,7 @@
       // what comes next (the accountant should not have to hunt for it).
       const nothingOpen = S.tab === "check" && !S.filter && !(S.counts.unproposed || 0);
       const why = S.engagement && S.engagement.empty_message && !S.filter ? `<p>${esc(S.engagement.empty_message)}</p>`
-        : nothingOpen && !S.signed ? "<p>Next: open Statements and sign-off, at the top, to read the statements and sign.</p>" : "";
+        : nothingOpen && !S.signed ? "<p>Next: open Financial statements, at the top, to read the statements and sign.</p>" : "";
       rows.innerHTML = `<div class="empty-state"><div class="card"><h2>${esc(emptyText())}</h2>${why}</div></div>`;
     }
     $("select-all").classList.toggle("on", visible.length > 0 && visible.every((r) => S.selected.has(r.code)));
@@ -530,10 +532,30 @@
   }
 
   // ---------- statements and sign-off ----------
+  function markNav(id) {
+    // One section of the top bar is the current one.
+    for (const nav of ["nav-queue", "nav-issues", "nav-release"]) $(nav).classList.toggle("active", nav === id);
+  }
+
+  function openDocument(id) {
+    // The Document Map and the Issues section both open a part of the same page.
+    const part = $(id);
+    if (!part) return;
+    part.scrollIntoView({ block: "start" });
+    for (const entry of document.querySelectorAll(".docmap [data-doc]")) entry.classList.toggle("active", entry.dataset.doc === id);
+  }
+
+  async function showIssues() {
+    // The checks that must be OK before the sign-off, and the large changes since last period.
+    await showRelease();
+    markNav("nav-issues");
+    openDocument("doc-checks");
+  }
+
   async function showRelease() {
     S.view = "release";
-    $("nav-queue").classList.remove("active");
-    $("nav-release").classList.add("active");
+    document.body.classList.add("on-release");
+    markNav("nav-release");
     $("queue-view").classList.add("hidden");
     $("panel").classList.add("hidden");
     $("release-view").classList.remove("hidden");
@@ -543,8 +565,8 @@
 
   function showQueue() {
     S.view = "queue";
-    $("nav-release").classList.remove("active");
-    $("nav-queue").classList.add("active");
+    document.body.classList.remove("on-release");
+    markNav("nav-queue");
     $("release-view").classList.add("hidden");
     $("queue-view").classList.remove("hidden");
     $("panel").classList.remove("hidden");
@@ -565,18 +587,46 @@
       const waiting = st.blocked_by.map((b) => esc(b.title)).join("; ");
       return `<div class="note warn">The statements appear here once every check below is OK. Still waiting for: ${waiting}. Each check below lists the accounts involved.</div>`;
     }
-    const account = (a) => `<li><span class="code">${esc(a.code)}</span><span>${esc(a.name)}</span><span class="a">${esc(a.amount)}</span></li>`;
-    const row = (r) => `<details class="fs-row${r.total ? " total" : ""}"><summary><span>${esc(r.title)}</span><span class="a">${esc(r.amount)}</span></summary><ul class="fs-accounts">${r.accounts.map(account).join("")}</ul></details>`;
-    const figure = (f) => `<div class="fs-row figure"><span>${esc(f.title)}</span><span class="a">${esc(f.amount)}</span></div>`;
-    const tables = st.statements.map((s) => `<h4>${esc(s.title)}</h4><div class="fs">${s.rows.map(row).join("")}${s.figures.map(figure).join("")}</div>`).join("");
+    // Last period's signed amounts stand beside this period's when the server sent them.
+    const compared = Boolean(st.prior_period_end);
+    const was = (value) => compared ? `<span class="a p">${esc(value)}</span>` : "";
+    const account = (a) => `<li><span class="code">${esc(a.code)}</span><span>${esc(a.name)}</span><span class="a">${esc(a.amount)}</span>${was("")}</li>`;
+    const row = (r) => `<details class="fs-row${r.total ? " total" : ""}"><summary><span>${esc(r.title)}</span><span class="a">${esc(r.amount)}</span>${was(r.prior)}</summary><ul class="fs-accounts">${r.accounts.map(account).join("")}</ul></details>`;
+    const figure = (f) => `<div class="fs-row figure"><span>${esc(f.title)}</span><span class="a">${esc(f.amount)}</span>${was(f.prior)}</div>`;
+    const columns = st.period_end ? `<div class="fs-cols"><span></span><span class="a">${esc(longDate(st.period_end))}</span>${was(longDate(st.prior_period_end))}</div>` : "";
+    const tables = st.statements.map((s, i) => `<section class="fs-doc" id="doc-statement-${i}"><h4>${esc(s.title)}</h4><div class="fs${compared ? " compared" : ""}">${columns}${s.rows.map(row).join("")}${s.figures.map(figure).join("")}</div></section>`).join("");
     const mark = st.signed ? '<span class="chip st-approved">Signed</span>' : '<span class="chip st-needs_review">Draft, not signed yet</span>';
-    return `<div class="fs-head">${mark}<span class="note">Amounts in ${esc(st.currency)}. Open a line to see the accounts in it.</span></div>${tables}`;
+    const note = st.comparison_note ? `<div class="note warn">${esc(st.comparison_note)}</div>` : "";
+    return `<div class="fs-head">${mark}<span class="note">Amounts in ${esc(st.currency)}. Open a line to see the accounts in it.</span></div>${note}${tables}`;
+  }
+
+  function longDate(iso) {
+    // 2025-12-31 as "31 December 2025". Text only: no amount is touched here.
+    const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    if (!parts) return iso || "";
+    return `${parseInt(parts[3], 10)} ${MONTHS[parseInt(parts[2], 10) - 1]} ${parts[1]}`;
+  }
+
+  function documentMapHtml(rel, st) {
+    // The parts of this engagement's statements, in reading order; each opens its part.
+    const failing = rel.gates.filter((g) => !g.passed).length;
+    const waiting = rel.moves.filter((m) => !m.acknowledged).length;
+    const open = failing + waiting;
+    const status = open
+      ? `<button class="docmap-status" type="button" data-doc="doc-checks">To settle before sign-off: ${open}</button>`
+      : '<div class="docmap-status ok">Every check is OK</div>';
+    const entry = (id, title) => `<li><button type="button" data-doc="${id}">${esc(title)}</button></li>`;
+    const statements = st.ready ? st.statements.map((s, i) => entry(`doc-statement-${i}`, s.title)).join("") : entry("doc-statements", "Statements");
+    return `<aside class="docmap" aria-label="Document Map"><div class="docmap-title">Document Map</div>${status}<ul>${statements}${entry("doc-checks", "Checks before sign-off")}${entry("doc-moves", "Large changes since last year")}${entry("doc-signoff", S.signed || rel.signed ? "Signed results" : "Sign-off")}</ul></aside>`;
   }
 
   function renderRelease() {
     const rel = S.release;
     const view = $("release-view");
     $("nav-dot").classList.toggle("ready", rel.ready);
+    const open = rel.gates.filter((g) => !g.passed).length + rel.moves.filter((m) => !m.acknowledged).length;
+    $("nav-issues-badge").textContent = open;
+    $("nav-issues-badge").classList.toggle("hidden", open === 0);
     const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "OK" : "Not yet"}</span><div><div>${esc(g.title)}</div>${g.plain.length ? `<div class="details">${esc(g.plain.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
     const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.text)}</span>${m.acknowledged ? '<span class="chip st-approved">Acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large change since last year, or no signed prior year to compare with.</div>';
     const exportAgain = S.exportError
@@ -602,9 +652,11 @@
           <label><input id="so-confirm" type="checkbox"> I have read the statements and every check above, and I sign off these statements.</label>
           <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Available when every check is OK.</span>'}</div>
         </div>`;
-    view.innerHTML = `<h2>${esc(S.engagement.entity)} · year ending ${esc(S.engagement.period_end)}</h2>${result}
-      <h3>Statements</h3>${statementsHtml(S.statements)}
-      <h3>Checks before sign-off</h3>${gates}<h3>Large changes since last year</h3>${moves}${signoff}`;
+    view.innerHTML = `${documentMapHtml(rel, S.statements)}<div class="doc">
+      <h2>${esc(S.engagement.entity)} · period ending ${esc(longDate(S.engagement.period_end))}</h2>${done ? `<section id="doc-signoff">${result}</section>` : ""}
+      <section id="doc-statements"><h3>Statements</h3>${statementsHtml(S.statements)}</section>
+      <section id="doc-checks"><h3>Checks before sign-off</h3>${gates}</section>
+      <section id="doc-moves"><h3>Large changes since last year</h3>${moves}</section>${done ? "" : `<section id="doc-signoff">${signoff}</section>`}</div>`;
   }
 
   async function signOff() {
@@ -680,6 +732,8 @@
     if (t.id === "select-all") return toggleSelectAll();
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-release") return showRelease();
+    if (t.id === "nav-issues") return showIssues();
+    if (t.dataset.doc) return openDocument(t.dataset.doc);
     if (t.id === "sel-approve") return bulk("approve");
     if (t.id === "sel-reject") return bulk("reject");
     if (t.id === "sel-copy") return copyTsv();

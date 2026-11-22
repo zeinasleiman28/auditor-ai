@@ -442,7 +442,7 @@ def test_what_the_screenshots_of_increment_7_showed_is_fixed() -> None:
     assert ".fs-row[open]>summary::before" in css
     assert "Read the statements" in js_function("renderRelease")
     render = js_function("render")
-    assert "Next: open Statements and sign-off" in render
+    assert "Next: open Financial statements" in render
 
 
 def test_what_the_second_look_at_the_screens_showed_is_fixed() -> None:
@@ -613,3 +613,119 @@ def test_the_connection_banner_stays_and_names_no_command() -> None:
     assert 'id="offline"' in html
     assert 'id="offline-retry"' in html
     assert "setTimeout" not in js_function("showOffline")  # it stays
+
+
+def test_last_periods_amounts_are_printed_beside_this_periods_as_sent(tmp_path: Path) -> None:
+    """The comparative column holds the strings the server sent (the stored, signed amounts of
+    the last period): the page neither computes nor reformats them, and shows no second
+    column when the server sent none."""
+    months = re.search(r"\n  const MONTHS = \[[^\]]*\];\n", read("app.js"))
+    assert months is not None
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{months.group(0)}
+{js_function("longDate")}
+{js_function("statementsHtml")}
+const rows = [
+  {{ title: "Cash", amount: "93000.00", prior: "24000.00", total: false, accounts: [
+      {{ code: "512", name: "Bank", amount: "93000.00" }}] }},
+  {{ title: "Borrowings", amount: "20000.00", prior: "", total: false, accounts: [] }},
+  {{ title: "Inventories", amount: "", prior: "7000.00", total: false, accounts: [] }}];
+const figures = [{{ title: "Profit for the period", amount: "48000.00", prior: "30000.00" }}];
+const statements = [{{ title: "Statement of financial position", rows, figures }}];
+const base = {{ ready: true, signed: false, currency: "USD", blocked_by: [], comparison_note: "",
+  period_end: "2025-12-31", statements }};
+const alone = JSON.parse(JSON.stringify(base));
+alone.prior_period_end = null;
+alone.statements[0].rows.forEach((r) => {{ r.prior = null; }});
+alone.statements[0].figures.forEach((f) => {{ f.prior = null; }});
+const told = Object.assign({{}}, alone, {{ comparison_note: "Not shown beside these <b>." }});
+console.log(JSON.stringify({{
+  both: statementsHtml(Object.assign({{}}, base, {{ prior_period_end: "2024-12-31" }})),
+  alone: statementsHtml(alone),
+  told: statementsHtml(told),
+  odd: longDate("not a date"),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    both, alone = out["both"], out["alone"]
+    assert (
+        '<span class="a">31 December 2025</span><span class="a p">31 December 2024</span>' in both
+    )
+    assert '<span class="a">93000.00</span><span class="a p">24000.00</span>' in both
+    assert '<span class="a">20000.00</span><span class="a p"></span>' in both  # no line last year
+    assert '<span class="a"></span><span class="a p">7000.00</span>' in both  # no line this year
+    assert '<span class="a">48000.00</span><span class="a p">30000.00</span>' in both
+    assert 'class="fs compared"' in both
+    assert 'id="doc-statement-0"' in both  # what the Document Map opens
+    assert "31 December 2025" in alone
+    assert 'class="a p"' not in alone
+    assert "2024" not in alone
+    assert 'class="fs"' in alone
+    assert '<div class="note warn">Not shown beside these &lt;b>.</div>' in out["told"]
+    assert out["odd"] == "not a date"
+    for arithmetic in ("parseFloat", "Number(", "toFixed", "Math.", "reduce("):
+        assert arithmetic not in js_function("statementsHtml"), arithmetic
+
+
+def test_the_document_map_lists_the_parts_and_says_what_is_left_before_sign_off(
+    tmp_path: Path,
+) -> None:
+    script = f"""
+const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const S = {{ signed: false }};
+{js_function("documentMapHtml")}
+const st = {{ ready: true, statements: [{{ title: "Statement of financial position" }},
+  {{ title: "Statement of profit <or> loss" }}] }};
+const open = {{ signed: false, gates: [{{ passed: true }}, {{ passed: false }}],
+  moves: [{{ acknowledged: false }}, {{ acknowledged: true }}] }};
+const clear = {{ signed: true, gates: [{{ passed: true }}], moves: [{{ acknowledged: true }}] }};
+console.log(JSON.stringify({{
+  open: documentMapHtml(open, st),
+  clear: documentMapHtml(clear, st),
+  waiting: documentMapHtml(open, {{ ready: false, statements: [] }}),
+}}));
+"""
+    out = run_node(tmp_path, script)
+    opened = out["open"]
+    assert ">Document Map<" in opened
+    assert 'data-doc="doc-checks">To settle before sign-off: 2</button>' in opened
+    order = re.findall(
+        r'<li><button type="button" data-doc="([^"]+)">([^<]*(?:&lt;[^<]*)?)<', opened
+    )
+    assert order == [
+        ("doc-statement-0", "Statement of financial position"),
+        ("doc-statement-1", "Statement of profit &lt;or> loss"),  # a title is data
+        ("doc-checks", "Checks before sign-off"),
+        ("doc-moves", "Large changes since last year"),
+        ("doc-signoff", "Sign-off"),
+    ]
+    assert '<div class="docmap-status ok">Every check is OK</div>' in out["clear"]
+    assert ">Signed results<" in out["clear"]
+    assert 'data-doc="doc-statements">Statements<' in out["waiting"]  # no table yet: one entry
+
+
+def test_the_top_bar_has_the_three_sections_and_each_opens_its_part() -> None:
+    html = read("index.html")
+    nav = re.search(r'<nav class="nav"[^>]*>(.*?)</nav>', html, re.S)
+    assert nav is not None
+    labels = re.findall(r'<button[^>]*id="(nav-[a-z]+)"[^>]*>([^<]+)<', nav.group(1))
+    assert [(i, label.strip()) for i, label in labels] == [
+        ("nav-queue", "Data"),
+        ("nav-issues", "Issues"),
+        ("nav-release", "Financial statements"),
+    ]
+    js = read("app.js")
+    for wired in (
+        'if (t.id === "nav-queue") return showQueue();',
+        'if (t.id === "nav-issues") return showIssues();',
+        'if (t.id === "nav-release") return showRelease();',
+        "if (t.dataset.doc) return openDocument(t.dataset.doc);",
+    ):
+        assert wired in js, wired  # no button without a job
+    issues = js_function("showIssues")
+    assert 'openDocument("doc-checks")' in issues
+    release = js_function("renderRelease")
+    for part in ("doc-statements", "doc-checks", "doc-moves", "doc-signoff"):
+        assert f'id="{part}"' in release, part
+    assert '$("nav-issues-badge")' in release  # the count is redrawn with every change

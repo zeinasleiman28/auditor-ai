@@ -230,5 +230,7 @@ def test_upload_review_by_group_decide_the_pinned_sign_off_and_download(
     sign_off_and_download(page, tmp_path)
     # One trial balance per run: a fresh visit goes straight to the (signed) review.
     page.goto(empty_server)
-    page.wait_for_selector("#tabs .tab.active")
+    # The account tabs are hidden while the statements are open, so wait for the top bar to
+    # name the client: it does so only once the review (not the start screen) is loaded.
+    page.wait_for_selector('#eng-entity:text-is("Sample Trading SAL")')
     assert page.is_hidden("#start")

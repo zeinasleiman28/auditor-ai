@@ -5,10 +5,17 @@ the same formatting as the review queue; every account's amount is the builder's
 ``presented_by_account``. Nothing here adds, rounds or converts, and the page does no arithmetic
 either: it prints these strings. The same view is drawn for the draft and for the signed
 statements, so the accountant signs exactly what was on screen.
+
+Last period's figures stand beside this period's when the client has a signed earlier period
+that can be compared line for line: same currency, same framework and same version of it. They
+are that period's stored, signed amounts as text. When the two cannot be compared the column is
+left out and ``comparison_note`` says why; a figure is never restated to make it fit.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
+from typing import Any
 
 from auditor_ai.domain import MappingDecision, TrialBalance
 from auditor_ai.statements import FinancialStatements, presented_by_account
@@ -16,6 +23,10 @@ from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.queue import amount_text
 
 EQUITY_WITH_PROFIT = "Equity including profit for the period"
+NOT_COMPARABLE = (
+    "Last period's signed statements are not shown beside these: they were prepared in "
+    "another currency or with another version of the statement layout."
+)
 
 
 @dataclass(frozen=True)
@@ -31,9 +42,13 @@ class AccountAmount:
 class StatementRow:
     title: str
     amount: str
+    """This period's amount; empty when the line had no account this period."""
     total: bool
     """A total of the lines above it (a subtotal of the framework), not a line of its own."""
     accounts: tuple[AccountAmount, ...]
+    prior: str | None = None
+    """The same line in the last signed period: its amount, empty when it had none, or None
+    when there is no period to compare with."""
 
 
 @dataclass(frozen=True)
@@ -42,6 +57,7 @@ class FigureRow:
 
     title: str
     amount: str
+    prior: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,38 +67,89 @@ class StatementView:
     figures: tuple[FigureRow, ...]
 
 
+def comparable(fs: FinancialStatements, prior: FinancialStatements | None) -> bool:
+    """Whether last period's lines mean the same as this period's, so they can stand side by
+    side: one currency, one framework, one version of its line list."""
+    return prior is not None and (prior.currency, prior.framework, prior.taxonomy_version) == (
+        fs.currency,
+        fs.framework,
+        fs.taxonomy_version,
+    )
+
+
+def comparison_period(fs: FinancialStatements, prior: FinancialStatements | None) -> date | None:
+    """The period end of the comparative column, or None when there is none."""
+    return prior.period_end if prior is not None and comparable(fs, prior) else None
+
+
+def comparison_note(fs: FinancialStatements, prior: FinancialStatements | None) -> str:
+    """Why a signed earlier period is not shown beside this one; empty when it is, or when the
+    client has none."""
+    return NOT_COMPARABLE if prior is not None and not comparable(fs, prior) else ""
+
+
 def statement_views(
     fs: FinancialStatements,
     tb: TrialBalance,
     mappings: Sequence[MappingDecision],
     taxonomy: Taxonomy,
+    prior: FinancialStatements | None = None,
 ) -> tuple[StatementView, ...]:
     """One view per built statement, in the framework's order. The statement that holds equity
-    ends with the profit carried to it and the equity that includes it."""
+    ends with the profit carried to it and the equity that includes it. With a comparable
+    ``prior``, every row also carries last period's amount, and a line that only last period
+    had is listed too, with no amount for this period."""
     lines, figures = taxonomy.lines_by_id(), taxonomy.computed_by_id()
-    statement_titles = {statement.id: statement.title for statement in taxonomy.statements}
+    layout = {statement.id: statement for statement in taxonomy.statements}
     names = {row.account_code: row.account_name for row in tb.rows}
     presented = presented_by_account(tb, mappings, taxonomy)
     link = taxonomy.profit_to_equity
+    before = prior if comparable(fs, prior) else None
+    old_lines = before.lines_by_id() if before is not None else {}
+    old_figures = before.figures_by_id() if before is not None else {}
+
+    def was(found: dict[str, Any], item_id: str) -> str | None:
+        if before is None:
+            return None
+        return amount_text(found[item_id].amount) if item_id in found else ""
+
     views = []
     for built in fs.statements:
+        now = {line.line_id: line for line in built.lines}
         rows = tuple(
             StatementRow(
-                title=lines[line.line_id].title,
-                amount=amount_text(line.amount),
-                total=lines[line.line_id].sign is None,
+                title=lines[line.id].title,
+                amount=amount_text(now[line.id].amount) if line.id in now else "",
+                total=lines[line.id].sign is None,
                 accounts=tuple(
                     AccountAmount(code, names[code], amount_text(presented[code]))
-                    for code in line.account_codes
+                    for code in (now[line.id].account_codes if line.id in now else ())
                 ),
+                prior=was(old_lines, line.id),
             )
-            for line in built.lines
+            for line in layout[built.statement_id].lines
+            if line.id in now or line.id in old_lines
         )
         shown = [
-            FigureRow(figures[f.figure_id].title, amount_text(f.amount)) for f in built.figures
+            FigureRow(
+                figures[f.figure_id].title, amount_text(f.amount), was(old_figures, f.figure_id)
+            )
+            for f in built.figures
         ]
         if link is not None and any(line.line_id == link.equity for line in built.lines):
-            shown.append(FigureRow(figures[link.profit].title, amount_text(fs.profit)))
-            shown.append(FigureRow(EQUITY_WITH_PROFIT, amount_text(fs.equity_including_profit)))
-        views.append(StatementView(statement_titles[built.statement_id], rows, tuple(shown)))
+            shown.append(
+                FigureRow(
+                    figures[link.profit].title,
+                    amount_text(fs.profit),
+                    None if before is None else amount_text(before.profit),
+                )
+            )
+            shown.append(
+                FigureRow(
+                    EQUITY_WITH_PROFIT,
+                    amount_text(fs.equity_including_profit),
+                    None if before is None else amount_text(before.equity_including_profit),
+                )
+            )
+        views.append(StatementView(layout[built.statement_id].title, rows, tuple(shown)))
     return tuple(views)

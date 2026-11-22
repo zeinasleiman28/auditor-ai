@@ -70,7 +70,7 @@ from auditor_ai.web.state import (
     save_progress,
     suggest_again,
 )
-from auditor_ai.web.statements import statement_views
+from auditor_ai.web.statements import comparison_note, comparison_period, statement_views
 from auditor_ai.web.summary import collect, summary_text
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
@@ -253,12 +253,16 @@ class StatementRowOut(BaseModel):
     amount: str
     total: bool
     accounts: tuple[AccountAmountOut, ...]
+    prior: str | None
+    """The line's amount in the last signed period, as stored; None when there is none to
+    compare with, empty when the line had no amount then."""
 
 
 class FigureOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     title: str
     amount: str
+    prior: str | None
 
 
 class StatementOut(BaseModel):
@@ -283,6 +287,11 @@ class StatementsOut(BaseModel):
     statements: tuple[StatementOut, ...]
     blocked_by: tuple[BlockedOut, ...]
     """The checks that are not OK yet, in accounting words, with the accounts involved."""
+    period_end: str | None = None
+    prior_period_end: str | None = None
+    """The end of the last signed period shown beside this one; None when none is shown."""
+    comparison_note: str = ""
+    """Why a signed earlier period is not shown beside this one, when it is not."""
 
 
 class AcknowledgeIn(BaseModel):
@@ -844,13 +853,19 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 statements=(),
                 blocked_by=tuple(BlockedOut(title=title, plain=plain) for title, plain in blocked),
             )
-        views = statement_views(fs, state.session.tb, state.session.decisions, state.taxonomy)
+        session = state.session
+        before = session.prior.statements if session.prior is not None else None
+        views = statement_views(fs, session.tb, session.decisions, state.taxonomy, before)
+        compared = comparison_period(fs, before)
         return StatementsOut(
             ready=True,
             signed=state.signed is not None,
             currency=fs.currency,
             statements=tuple(StatementOut.model_validate(view) for view in views),
             blocked_by=(),
+            period_end=fs.period_end.isoformat(),
+            prior_period_end=compared.isoformat() if compared is not None else None,
+            comparison_note=comparison_note(fs, before),
         )
 
     @api.post("/release/acknowledge")
