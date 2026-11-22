@@ -53,7 +53,7 @@ from auditor_ai.mapping.llm import (
 from auditor_ai.mapping.local_client import LocalClient
 from auditor_ai.mapping.prior_year import PriorYearProposer, ReuseReport
 from auditor_ai.mapping.prompts import PromptError, PromptSpec, default_prompt
-from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes
+from auditor_ai.mapping.proposer import MappingProposer, unproposed_codes, zero_balance_codes
 from auditor_ai.mapping.rules import ChartRules, ChartRulesError, ChartSpec, ClassRule
 from auditor_ai.mapping.saved import (
     Approval,
@@ -106,4 +106,5 @@ __all__ = [
     "triage",
     "unproposed_codes",
     "user_message",
+    "zero_balance_codes",
 ]

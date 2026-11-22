@@ -129,6 +129,7 @@ def client(state: AppState) -> TestClient:
 ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/engagement", None),
     ("GET", "/api/queue", None),
+    ("GET", "/api/set-aside", None),
     ("GET", "/api/accounts/411", None),
     ("GET", "/api/accounts/411/lines", None),
     ("POST", "/api/accounts/411/decision", {"action": "skip"}),
@@ -668,7 +669,14 @@ def test_no_amount_in_any_json_response_is_a_number(client: TestClient) -> None:
                 assert leaf == "confidence", path
             elif isinstance(value, int) and not isinstance(value, bool):
                 # Counts of accounts or reasons, never an amount ("ai_missing": increment 7).
-                counts = ("hard_flags", "notes_count", "applied", "line_order", "ai_missing")
+                counts = (
+                    "hard_flags",
+                    "notes_count",
+                    "applied",
+                    "line_order",
+                    "ai_missing",
+                    "set_aside_count",
+                )
                 assert leaf in counts or ".counts." in path, path
     assert seen_amounts > 0
 

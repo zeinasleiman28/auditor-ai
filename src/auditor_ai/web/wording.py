@@ -66,6 +66,17 @@ EVENT_LABELS = {
 }
 
 
+def set_aside_message(accounts: int) -> str:
+    """The one note about accounts with a zero balance: how many were set aside and why that
+    changes nothing. Plain accounting words; no mention of the AI."""
+    if accounts == 1:
+        return "1 account with a zero balance was set aside: it changes no figure."
+    return f"{accounts} accounts with a zero balance were set aside: they change no figure."
+
+
+SET_ASIDE_REASON = "Set aside: changes no figure"
+
+
 def ai_missing_message(accounts: int) -> str:
     """What the review says when the AI gave no answer for some accounts (it stopped
     answering, was too slow, or sent something unusable; the page cannot know which, so it

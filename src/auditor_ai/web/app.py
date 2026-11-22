@@ -78,6 +78,7 @@ from auditor_ai.web.history import (
 from auditor_ai.web.queue import (
     QueueRow,
     QueueStatus,
+    amount_text,
     build_queue,
     counts,
     empty_queue_reason,
@@ -110,11 +111,13 @@ from auditor_ai.web.summary import collect, summary_text
 from auditor_ai.web.wording import (
     EMPTY_MESSAGE,
     EVENT_LABELS,
+    SET_ASIDE_REASON,
     ai_missing_message,
     plain_gate,
     plain_ingest_problem,
     plain_move,
     review_message,
+    set_aside_message,
 )
 
 __all__ = ["TOKEN_HEADER", "AppState", "Workspace", "create_app"]
@@ -202,10 +205,27 @@ class EngagementOut(BaseModel):
     """Accounts the AI gave no answer for and that still have no decision."""
     ai_message: str | None
     """What the page says about them, with the one action to take; None when there are none."""
+    set_aside_count: int
+    """Accounts with a zero balance that were set aside (listed read-only in "Zero balance")."""
+    set_aside_note: str | None
+    """The one note about them; None when there are none."""
 
 
 class QueueOut(BaseModel):
     rows: tuple[RowOut, ...]
+
+
+class SetAsideRowOut(BaseModel):
+    """One account with a zero balance, as the read-only "Zero balance" list shows it."""
+
+    code: str
+    name: str
+    amounts: tuple[AmountOut, ...]
+    reason: str
+
+
+class SetAsideOut(BaseModel):
+    rows: tuple[SetAsideRowOut, ...]
 
 
 class AccountOut(BaseModel):
@@ -574,6 +594,31 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 return row
         raise RefusalError(404, "unknown account", UNKNOWN_ACCOUNT_MESSAGE)
 
+    def set_aside_rows(state: AppState) -> list[SetAsideRowOut]:
+        """The zero-balance accounts nobody has decided, in trial balance order. One with a
+        decision (a hand-written mapping, or a review saved before they were set aside) is in
+        the review like any other and is not listed here."""
+        decided = {d.account.code for d in state.session.decisions}
+        wanted = [code for code in state.set_aside if code not in decided]
+        by_code: dict[str, list[AmountOut]] = {code: [] for code in wanted}
+        names: dict[str, str] = {}
+        for row in state.session.tb.rows:
+            if row.account_code in by_code:
+                names.setdefault(row.account_code, row.account_name)
+                by_code[row.account_code].append(
+                    AmountOut(
+                        currency=row.currency,
+                        debit=amount_text(row.debit),
+                        credit=amount_text(row.credit),
+                    )
+                )
+        return [
+            SetAsideRowOut(
+                code=code, name=names[code], amounts=tuple(by_code[code]), reason=SET_ASIDE_REASON
+            )
+            for code in wanted
+        ]
+
     def tally(state: AppState) -> dict[str, int]:
         return {status.value: n for status, n in counts(rows(state)).items()}
 
@@ -801,6 +846,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         state = current()
         tb = state.session.tb
         missing = len(missing_suggestions(state))
+        aside = len(set_aside_rows(state))
         reason = empty_queue_reason(
             rows(state), agent_ran=state.agent_ran, saved_found=state.saved_found
         )
@@ -821,12 +867,20 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             saved_as_you_go=state.saves_to is not None,
             ai_missing=missing,
             ai_message=ai_missing_message(missing) if missing else None,
+            set_aside_count=aside,
+            set_aside_note=set_aside_message(aside) if aside else None,
         )
 
     @api.get("/queue")
     def queue() -> QueueOut:
         state = current()
         return QueueOut(rows=tuple(RowOut.model_validate(r) for r in rows(state)))
+
+    @api.get("/set-aside")
+    def set_aside() -> SetAsideOut:
+        """The accounts with a zero balance that were set aside. Read-only: there is no route
+        to decide one, and none is needed, since they change no figure."""
+        return SetAsideOut(rows=tuple(set_aside_rows(current())))
 
     @api.get("/accounts/{code}")
     def account(code: str) -> AccountOut:

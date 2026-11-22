@@ -21,6 +21,8 @@
     { id: "none", label: "No suggestion yet", statuses: ["unproposed"] },
     null,
     { id: "all", label: "All", statuses: null },
+    // Accounts with a zero balance, set aside: a read-only list, shown only when there are some.
+    { id: "zero", label: "Zero balance", statuses: [], aside: true },
   ];
   const STATUS_WORDS = {
     needs_review: "To check", proposed: "To check", auto_passed: "Accepted automatically",
@@ -59,7 +61,7 @@
     ready: false, engagement: null, rows: [], counts: {}, tab: "check", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], chosen: null, release: null, signed: false, saved: null, notice: "", clients: [],
-    answers: [], asking: null, record: null, importing: null,
+    answers: [], asking: null, record: null, importing: null, setAside: [],
     home: { clients: [], folder: "" }, openClient: null, open: null, preparedBy: "",
   };
 
@@ -137,6 +139,9 @@
     S.counts = engagement.counts;
     S.rows = queue.rows;
     S.signed = engagement.signed;
+    // The zero-balance accounts never change: read once, only when there are some.
+    S.setAside = engagement.set_aside_count ? (await api("GET", "/api/set-aside")).rows : [];
+    if (!S.setAside.length && S.tab === "zero") S.tab = "check";
     renderHeader();
     render();
   }
@@ -201,6 +206,8 @@
     document.title = `Review: ${e.entity}`;
     $("ai-banner").innerHTML = aiBannerHtml(e);
     $("ai-banner").classList.toggle("hidden", !e.ai_message);
+    $("set-aside-note").textContent = e.set_aside_note || "";
+    $("set-aside-note").classList.toggle("hidden", !e.set_aside_note);
     // Before the sign-off, an engagement opened from Home can take another file.
     $("tb-replace").classList.toggle("hidden", e.signed || !e.saved_as_you_go);
   }
@@ -256,12 +263,13 @@
 
   function tabCount(tab) {
     const total = Object.values(S.counts).reduce((a, b) => a + b, 0);
+    if (tab.aside) return S.setAside.length;
     if (tab.statuses === null) return total;
     return tab.statuses.reduce((n, s) => n + (S.counts[s] || 0), 0);
   }
 
   function renderTabs() {
-    $("tabs").innerHTML = TABS.map((t) => t === null ? '<span class="tab-sep"></span>' :
+    $("tabs").innerHTML = TABS.filter((t) => !(t && t.aside && !S.setAside.length)).map((t) => t === null ? '<span class="tab-sep"></span>' :
       `<button class="tab ${t.id === S.tab ? "active" : ""}" type="button" data-tab="${t.id}">${esc(t.label)} <b>${tabCount(t)}</b></button>`).join("");
     // The count beside "Accounts" is what is still to check, redrawn with every change.
     const waiting = (S.counts.needs_review || 0) + (S.counts.proposed || 0);
@@ -293,6 +301,35 @@
       <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_title || "")}">${r.line_title === null ? "No suggestion yet" : esc(r.line_title)}</div>
       <div class="cell whys" title="${esc((mark.length ? [r.period_mark] : []).concat(r.reasons).join("; "))}">${why}</div>
     </div>`;
+  }
+
+  function zeroRowsHtml(list) {
+    // The accounts set aside, read-only: no checkbox, nothing to click, one string built at once
+    // (a trial balance of thousands of accounts must not freeze the page).
+    const parts = new Array(list.length);
+    for (let i = 0; i < list.length; i++) {
+      const r = list[i];
+      const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
+      parts[i] = `<div class="zrow" data-code="${esc(r.code)}"><div class="cell c"></div><div class="cell code">${esc(r.code)}</div>` +
+        `<div class="cell name" title="${esc(r.name)}">${esc(r.name)}</div><div class="cell r"><span class="amts">${amounts}</span></div>` +
+        `<div class="cell line faint">Not needed</div><div class="cell whys"><span class="why">${esc(r.reason)}</span></div></div>`;
+    }
+    return parts.join("");
+  }
+
+  function renderZero() {
+    // The Zero balance tab: the same columns, read-only. The filter still finds an account.
+    const q = S.filter.trim().toLowerCase();
+    const list = S.setAside.filter((r) => !q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q));
+    S.focus = null;
+    S.selected.clear();
+    $("rows").innerHTML = list.length ? zeroRowsHtml(list)
+      : `<div class="empty-state"><div class="card"><h2>No account matches what you typed.</h2></div></div>`;
+    $("select-all").classList.remove("on");
+    $("sb-left").textContent = `${list.length} of ${S.setAside.length} account${S.setAside.length === 1 ? "" : "s"} shown`;
+    $("sb-right").textContent = "Set aside: they change no figure";
+    renderSelbar();
+    renderPanel();
   }
 
   function groupedHtml(visible) {
@@ -342,6 +379,7 @@
 
   function render() {
     renderTabs();
+    if (S.tab === "zero") return renderZero();
     const visible = visibleRows();
     if (S.focus && !visible.some((r) => r.code === S.focus)) S.focus = visible.length ? visible[0].code : null;
     if (!S.focus && visible.length) S.focus = visible[0].code;

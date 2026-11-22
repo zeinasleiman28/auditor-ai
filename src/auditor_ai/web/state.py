@@ -179,6 +179,9 @@ class AppState:
     unanswered: tuple[str, ...] = ()
     """Accounts the AI was asked about and gave no answer for; "Try again" asks about those
     of them that still have no decision (``missing_suggestions``)."""
+    set_aside: tuple[str, ...] = ()
+    """Accounts with a zero balance, set aside before the AI was asked (``zero_balance_codes``);
+    the review shows them read-only and never asks for a decision on them."""
     assistant: Coordinator | None = None
     """Answers questions about this review's figures; made on the first question."""
     asking: threading.Lock = field(default_factory=threading.Lock)

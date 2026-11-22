@@ -88,6 +88,7 @@ from auditor_ai.mapping import (
     PromptError,
     SavedMappingsError,
     unproposed_codes,
+    zero_balance_codes,
 )
 from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
@@ -452,6 +453,9 @@ class Proposed:
     """The line each account had in the client's last saved period, by code; None without one."""
     unanswered: tuple[str, ...] = ()
     """Accounts the agent was asked about and gave no answer for (their request failed)."""
+    set_aside: tuple[str, ...] = ()
+    """Accounts with a zero balance in every currency (and none last period): no model call,
+    no decision, no row to check. They change no figure."""
 
 
 def _unanswered(
@@ -512,7 +516,12 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, 
         hand = _load_hand_mappings(args.mappings, tb, approver)
         covered = {d.account.code for d in hand}
         decisions = [d for d in decisions if d.account.code not in covered] + hand
-    remaining = unproposed_codes(tb, decisions)
+    # Accounts that change no figure are set aside before the model is asked; an accountant's
+    # own hand-written mapping is kept.
+    hand_codes = {d.account.code for d in hand} if args.mappings is not None else set()
+    set_aside = tuple(c for c in zero_balance_codes(tb, saved) if c not in hand_codes)
+    decisions = [d for d in decisions if d.account.code not in set_aside]
+    remaining = [c for c in unproposed_codes(tb, decisions) if c not in set_aside]
     abstained: dict[str, str] = {}
     metrics: RunMetrics | None = None
     unanswered: tuple[str, ...] = ()
@@ -534,6 +543,7 @@ def _propose(  # noqa: PLR0913 (the four inputs, stdout, the progress callback, 
         saved is not None,
         _last_lines(saved),
         unanswered,
+        set_aside,
     )
 
 
@@ -769,6 +779,7 @@ def _app_state(  # noqa: PLR0913 (every input of the served review, named)
         saved_found=proposed.saved_found,
         last_lines=proposed.last_lines,
         unanswered=proposed.unanswered,
+        set_aside=proposed.set_aside,
     )
 
 
@@ -948,8 +959,13 @@ class CliPipeline:
         )
         state.agent_ran = saved.agent_ran
         without = any(event.action == WITHOUT_LAST_PERIOD for event in saved.events)
+        last = None if without else self.ctx.signed_mappings(saved.client_id)
         if not without:  # the choice to go on without last period's file holds on resume
-            state.last_lines = _last_lines(self.ctx.signed_mappings(saved.client_id))
+            state.last_lines = _last_lines(last)
+        # The same accounts as when the review opened; one that has a suggestion (a review
+        # saved before accounts were set aside) is reviewed like any other.
+        decided = {d.account.code for d in saved.proposals}
+        state.set_aside = tuple(c for c in zero_balance_codes(saved.tb, last) if c not in decided)
         return state
 
 

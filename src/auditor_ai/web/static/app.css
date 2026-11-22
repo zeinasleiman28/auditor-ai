@@ -102,6 +102,10 @@ code{font-family:var(--mono);font-size:11.5px}
 .grid-wrap{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}
 .ai-banner{flex:none;display:flex;align-items:center;gap:12px;padding:8px 14px;background:var(--amber-bg);border-bottom:1px solid var(--amber-br);color:var(--amber);font-weight:500}
 .ai-banner span{flex:1}
+.set-aside-note{flex:none;padding:7px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);color:var(--fg-2)}
+.zrow{display:grid;grid-template-columns:var(--cols);align-items:center;min-height:var(--row-h);border-bottom:1px solid var(--border);background:var(--surface);content-visibility:auto;contain-intrinsic-size:auto var(--row-h)}
+.zrow .code{font-weight:500;font-variant-numeric:tabular-nums;color:var(--fg)}
+.zrow .faint{color:var(--faint)}
 .grid-wrap .grid{min-height:0}
 .grid{display:flex;flex-direction:column;height:100%;--cols:30px 70px minmax(160px,1fr) 150px minmax(170px,1fr) minmax(190px,1.2fr)}
 .ghead,.row{display:grid;grid-template-columns:var(--cols);align-items:center;min-height:var(--row-h);border-bottom:1px solid var(--border)}
