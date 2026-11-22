@@ -241,11 +241,25 @@ def test_a_name_the_saved_file_would_refuse_is_refused_at_the_upload(
     tmp_path: Path, name: str
 ) -> None:
     """An invisible character pasted with the name used to pass the upload and then break the
-    first save, after the AI's minutes. The upload checks the name as the saved file does."""
+    first save, after the AI's minutes. The name is checked as the saved file checks it, and
+    since ADR 0013 even earlier: when the engagement is created, before any file."""
     workspace, client = opened(tmp_path)
-    reply = upload(client, SMALL.read_bytes(), reviewer=name)
+    reply = client.post(
+        "/api/engagement/open",
+        json={
+            "client_code": "sample_sal",
+            "entity": "Sample Trading SAL",
+            "period_start": "2025-01-01",
+            "period_end": "2025-12-31",
+            "currency": "USD",
+            "prepared_by": name,
+        },
+    )
     assert reply.status_code == 422
     assert "Check them and try again" in reply.json()["message"]
+    assert workspace.engagement is None
+    refused = upload(client, SMALL.read_bytes(), reviewer=name)  # and so no file is imported
+    assert refused.status_code == 409
     assert workspace.state is None
 
 

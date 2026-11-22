@@ -24,7 +24,10 @@ from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web import engagements
 from auditor_ai.web.app import (
     CANNOT_LEAVE_MESSAGE,
+    CONFIRM_REPLACE_MESSAGE,
     ENGAGEMENT_NOT_SAVED_MESSAGE,
+    NO_ENGAGEMENT_MESSAGE,
+    NOTHING_TO_REPLACE_MESSAGE,
     TOKEN_HEADER,
     UNFINISHED_MESSAGE,
     create_app,
@@ -705,3 +708,112 @@ def test_continuing_a_review_with_nothing_saved_does_nothing(tmp_path: Path) -> 
     assert continue_saved(workspace) is False
     assert continue_engagement(workspace) is False
     assert workspace.phase.value == "empty"
+
+
+# --- "Replace the trial balance" ------------------------------------------------------------------
+
+
+def replace(client: TestClient, confirm: bool = True) -> Any:
+    return client.post("/api/trial-balance/replace", json={"confirm": confirm})
+
+
+def test_replacing_asks_for_the_confirmation_and_then_keeps_only_the_engagement(
+    tmp_path: Path,
+) -> None:
+    workspace, client = program(tmp_path)
+    assert create(client).status_code == 200
+    start(client)
+    approve(client, "411", "401")
+    unconfirmed = replace(client, confirm=False)
+    assert unconfirmed.status_code == 422
+    assert unconfirmed.json()["message"] == CONFIRM_REPLACE_MESSAGE
+    assert client.get("/api/engagement").json()["counts"]["approved"] == 2  # nothing changed
+    done = replace(client)
+    assert done.status_code == 200, done.text
+    status = done.json()
+    assert (status["phase"], status["file_name"], status["saved"]) == ("empty", "", None)
+    assert status["engagement"] == OPEN  # the client and the period are kept
+    assert workspace.state is None
+    assert not saved_path(tmp_path).exists()  # the review and its decisions are gone
+    assert engagement_file(tmp_path).is_file()
+    assert client.get("/api/queue").status_code == 409
+    start(client)  # the other file is imported inside the same engagement
+    fresh = client.get("/api/engagement").json()
+    assert (fresh["client_id"], fresh["counts"]["approved"]) == ("sample_sal", 0)
+    assert client.get("/api/events").json() == []  # a new audit trail for the new file
+
+
+def test_a_replaced_review_of_the_previous_version_keeps_its_engagement_after_a_restart(
+    tmp_path: Path,
+) -> None:
+    _, old = opened(tmp_path)  # the previous version: a review in progress, no engagement file
+    start(old)
+    _, client = program(tmp_path)
+    assert client.post("/api/saved-review/continue").json()["phase"] == "ready"
+    assert not engagement_file(tmp_path).exists()
+    assert replace(client).status_code == 200
+    assert engagement_file(tmp_path).is_file()  # written now, so the details survive
+    _, again = program(tmp_path)
+    assert again.get("/api/status").json()["saved"] == {
+        "entity": "Sample Trading SAL",
+        "period_start": "2025-01-01",
+        "period_end": "2025-12-31",
+        "has_trial_balance": False,
+    }
+
+
+def test_a_decision_still_in_flight_writes_nothing_after_the_replace(tmp_path: Path) -> None:
+    from auditor_ai.web.state import save_progress  # noqa: PLC0415
+
+    workspace, client = program(tmp_path)
+    assert create(client).status_code == 200
+    start(client)
+    held = workspace.state  # a request that read the review just before it was replaced
+    assert held is not None
+    assert replace(client).status_code == 200
+    save_progress(held)
+    assert not saved_path(tmp_path).exists()  # the thrown-away review does not come back
+
+
+def test_there_is_nothing_to_replace_without_an_unsigned_trial_balance_from_home(
+    sample_tb: TrialBalance, ifrs: Taxonomy, tmp_path: Path
+) -> None:
+    from test_web_app import make_session  # noqa: PLC0415
+    from test_web_resume import TRUTH  # noqa: PLC0415
+
+    workspace, client = program(tmp_path)
+    nothing = replace(client)  # Home: no engagement is open
+    assert (nothing.status_code, nothing.json()["message"]) == (409, NOTHING_TO_REPLACE_MESSAGE)
+    assert create(client).status_code == 200
+    assert replace(client).status_code == 409  # no trial balance imported yet
+    assert workspace.claim("tb.csv")
+    assert replace(client).status_code == 409  # a file is being prepared
+    workspace.fail("refused")
+    start(client)
+    approve_everything(client)
+    signed = client.post("/api/sign-off", json={"reviewer": "Zeina", "confirm": True})
+    assert signed.status_code == 200, signed.text
+    after = replace(client)
+    assert after.status_code == 409  # signed: nothing can be replaced
+    assert client.get("/api/engagement").json()["signed"] is True
+    state = make_state(make_session(sample_tb, dict(TRUTH), ifrs), ifrs, tmp_path / "file")
+    with_file = TestClient(create_app(state), headers={TOKEN_HEADER: state.token})
+    assert replace(with_file).status_code == 409  # the file came with the command: no Home
+    assert with_file.get("/api/queue").status_code == 200
+
+
+def test_the_replace_messages_use_no_forbidden_word() -> None:
+    from test_web_ui_words import forbidden_in  # noqa: PLC0415
+
+    for text in (CONFIRM_REPLACE_MESSAGE, NOTHING_TO_REPLACE_MESSAGE, NO_ENGAGEMENT_MESSAGE):
+        assert forbidden_in(text) == [], text
+
+
+def test_a_trial_balance_is_replaced_where_nothing_is_kept_on_the_disk(tmp_path: Path) -> None:
+    workspace = Workspace(token="t", pipeline=SamplePipeline(tmp_path))  # noqa: S106
+    client = TestClient(create_app(workspace), headers={TOKEN_HEADER: "t"})
+    assert create(client).status_code == 200
+    start(client)
+    assert replace(client).json()["engagement"] == OPEN
+    assert workspace.state is None
+    assert not (tmp_path / "private").exists()  # nothing was written anywhere

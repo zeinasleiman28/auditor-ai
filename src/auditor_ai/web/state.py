@@ -198,20 +198,14 @@ class AppState:
         self.model = batches[-1].model if batches else ""
 
 
-class UploadForm(BaseModel):
-    """What the start screen sends with the file: the per-file options of ``serve FILE``."""
+class ImportForm(BaseModel):
+    """What the page sends with the file: its name and how to read it. The client, the
+    period, the currency and the preparer are the open engagement's, never the request's
+    (ADR 0013): a field of theirs sent here is an unknown field, and the form is refused."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     file_name: Annotated[str, Field(min_length=1, max_length=1024)]
-    entity: Annotated[str, Field(min_length=1, max_length=512)]
-    period_start: date
-    period_end: date
-    currency: Annotated[str, Field(min_length=1, max_length=8)] | None = None
-    client_id: ClientId
-    reviewer: Label
-    """The same type as in the saved review: a name that file would refuse (an invisible or
-    direction-changing character pasted with it) is refused here, before the AI is asked."""
     number_format: str = ENGLISH.name
     encoding: Literal["utf-8", "cp1256"] = "utf-8"
     sheet: Annotated[str, Field(min_length=1, max_length=255)] | None = None
@@ -234,19 +228,6 @@ class UploadForm(BaseModel):
         chosen = {name: getattr(self, f"col_{name}") for name in FIELDS}
         return {name: column for name, column in chosen.items() if column is not None} or None
 
-    def ingest_options(self) -> IngestOptions:
-        """These fields as the import reads them: the one place the form becomes options."""
-        return IngestOptions(
-            currency=self.currency,
-            number_format=NUMBER_FORMATS[self.number_format],
-            encoding=self.encoding,
-            sheet=self.sheet,
-            detect_parent_accounts=self.detect_parent_accounts,
-            header_row=self.header_row,
-            columns=self.columns,
-            balance_sign=self.balance_sign,
-        )
-
     @field_validator("number_format")
     @classmethod
     def _known_format(cls, value: str) -> str:
@@ -259,6 +240,45 @@ class UploadForm(BaseModel):
         """``.csv``, ``.xlsx`` or ``.xls`` from the name's last extension, or None for any other."""
         _, _, tail = self.file_name.lower().rpartition(".")
         return EXTENSIONS.get(tail)
+
+    def for_engagement(self, engagement: OpenEngagement) -> "UploadForm":
+        """This file, imported into ``engagement``: what the pipeline reads and reviews."""
+        return UploadForm(
+            **self.model_dump(),
+            entity=engagement.entity,
+            period_start=engagement.period_start,
+            period_end=engagement.period_end,
+            currency=engagement.currency,
+            client_id=engagement.client_id,
+            reviewer=engagement.prepared_by,
+        )
+
+
+class UploadForm(ImportForm):
+    """One import as the pipeline runs it: the file's options and the engagement's details
+    (the per-file options of ``serve FILE``)."""
+
+    entity: Annotated[str, Field(min_length=1, max_length=512)]
+    period_start: date
+    period_end: date
+    currency: Annotated[str, Field(min_length=1, max_length=8)] | None = None
+    client_id: ClientId
+    reviewer: Label
+    """The same type as in the saved review: a name that file would refuse (an invisible or
+    direction-changing character pasted with it) is refused here, before the AI is asked."""
+
+    def ingest_options(self) -> IngestOptions:
+        """These fields as the import reads them: the one place the form becomes options."""
+        return IngestOptions(
+            currency=self.currency,
+            number_format=NUMBER_FORMATS[self.number_format],
+            encoding=self.encoding,
+            sheet=self.sheet,
+            detect_parent_accounts=self.detect_parent_accounts,
+            header_row=self.header_row,
+            columns=self.columns,
+            balance_sign=self.balance_sign,
+        )
 
 
 class PreviewForm(BaseModel):
@@ -559,6 +579,30 @@ class Workspace:
             if self.pipeline is None or self.engagement is None or busy or signed or unsaved:
                 return False
             self.phase, self.state, self.engagement, self.pending = Phase.EMPTY, None, None, None
+            self.done = self.total = 0
+            self.message, self.problems, self.notice, self.file_name = "", (), "", ""
+            return True
+
+    def replace_trial_balance(self) -> bool:
+        """Throw away the review of the trial balance in hand, with every decision made on
+        it, and keep the engagement open with its details, ready for another file. Only
+        before the sign-off, and only for an engagement opened from Home. The caller has
+        asked the accountant first. False when there is nothing to replace this way."""
+        state = self.state
+        if state is None:
+            return False
+        with state.lock, self.lock:  # no decision may land while the review is thrown away
+            replaceable = self.phase is Phase.READY and self.state is state
+            if self.pipeline is None or self.engagement is None or not replaceable:
+                return False
+            if state.signed is not None:
+                return False
+            if self.engagements is not None:  # a review of the previous version had no file
+                self.engagements.save(self.engagement)
+            state.saves_to = None  # a request still holding this review writes nothing more
+            if self.saves_to is not None:
+                self.saves_to.discard()
+            self.phase, self.state, self.pending = Phase.EMPTY, None, None
             self.done = self.total = 0
             self.message, self.problems, self.notice, self.file_name = "", (), "", ""
             return True

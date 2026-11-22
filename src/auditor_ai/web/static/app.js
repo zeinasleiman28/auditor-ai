@@ -39,6 +39,13 @@
     "again from its desktop shortcut.";
   const QUEUE_GUIDE = "Check each account's statement line: approve what is right, change what is not.";
   const IMPORT_GUIDE = "Import this period's trial balance: choose the file your accounting program exported, then check it.";
+  // An engagement with no trial balance yet: what each other section says, with one button to Data.
+  const NEEDS_IMPORT = {
+    "nav-overview": ["Overview", "Import the trial balance first. The overview of this engagement is shown once its accounts are read."],
+    "nav-issues": ["Issues", "Import the trial balance first. The checks before sign-off are run on its accounts."],
+    "nav-ask": ["Queries", "Import the trial balance first. Questions are answered from its figures."],
+    "nav-release": ["Financial statements", "Import the trial balance first. The statements are built from its accounts."],
+  };
 
   // ---------- key ----------
   const token = (new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "").trim();
@@ -194,6 +201,8 @@
     document.title = `Review: ${e.entity}`;
     $("ai-banner").innerHTML = aiBannerHtml(e);
     $("ai-banner").classList.toggle("hidden", !e.ai_message);
+    // Before the sign-off, an engagement opened from Home can take another file.
+    $("tb-replace").classList.toggle("hidden", e.signed || !e.saved_as_you_go);
   }
 
   function initials(name) {
@@ -206,7 +215,6 @@
     const e = S.open;
     S.ready = false;
     showScreen(null);
-    document.body.classList.add("no-tb");
     $("eng-entity").textContent = e.entity;
     $("eng-period").textContent = `${e.period_start} to ${e.period_end}`;
     $("eng-ccy").innerHTML = `<span>${esc(e.currency)}</span>`;
@@ -220,6 +228,17 @@
     $("nav-badge").classList.add("hidden"); // nothing to check before a file is imported
     $("sb-left").textContent = "No trial balance imported yet";
     $("sb-right").textContent = "";
+  }
+
+  function showNeedsImport(navId) {
+    // A section of an engagement with no trial balance: one sentence and the way to Data.
+    // No empty table and no error.
+    const [title, text] = NEEDS_IMPORT[navId];
+    openView("empty");
+    markNav(navId);
+    $("empty-title").textContent = title;
+    $("empty-text").textContent = text;
+    $("guide").textContent = "Nothing to show here yet: this engagement has no trial balance.";
   }
 
   function showFileBox() {
@@ -600,6 +619,7 @@
     $("ask-view").classList.toggle("hidden", name !== "ask");
     $("overview-view").classList.toggle("hidden", name !== "overview");
     $("import-view").classList.toggle("hidden", name !== "import");
+    $("empty-view").classList.toggle("hidden", name !== "empty");
   }
 
   async function showRelease() {
@@ -933,8 +953,16 @@
     if (t.id === "help-button") return toggleHelp($("help").classList.contains("hidden"));
     if (t.id === "help-close") return toggleHelp(false);
     if (t.id === "select-all") return toggleSelectAll();
-    // An engagement with no trial balance yet: Data is where the file is imported.
+    // An engagement with no trial balance yet: Data is where the file is imported, and
+    // every other section says to import it first.
     if (!S.ready && t.id === "nav-queue") return showEngagement();
+    if (!S.ready && NEEDS_IMPORT[t.id]) return showNeedsImport(t.id);
+    if (t.id === "empty-go") return showEngagement();
+    if (t.id === "tb-replace") return showScreen("replace");
+    if (t.id === "replace-keep") return showScreen(null);
+    // The review of the current file is thrown away on the server; the page loads again
+    // from nothing, on the import panel of the same engagement.
+    if (t.id === "replace-yes") { await api("POST", "/api/trial-balance/replace", { confirm: true }); return location.reload(); }
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-release") return showRelease();
     if (t.id === "nav-issues") return showIssues();
@@ -1075,9 +1103,10 @@
   }
 
   function showScreen(which) {
-    // "home", "start", "working", "failed", "unfinished", "setup", "confirm", or null for the
-    // engagement itself. The two dialogs ("start", "unfinished") open over Home.
-    for (const id of ["start", "working", "failed", "unfinished", "setup", "confirm"]) $(id).classList.toggle("hidden", id !== which);
+    // "home", "start", "working", "failed", "unfinished", "setup", "confirm", "replace", or
+    // null for the engagement itself. Two dialogs ("start", "unfinished") open over Home;
+    // "replace" opens over the engagement.
+    for (const id of ["start", "working", "failed", "unfinished", "setup", "confirm", "replace"]) $(id).classList.toggle("hidden", id !== which);
     $("home").classList.toggle("hidden", !["home", "start", "unfinished"].includes(which));
   }
 
@@ -1219,7 +1248,6 @@
     } else if (status.phase === "ready") {
       showScreen(null);
       S.ready = true;
-      document.body.classList.remove("no-tb");
       if (S.view === "import") { openView("queue"); markNav("nav-queue"); $("guide").textContent = QUEUE_GUIDE; }
       await loadQueue();
     } else if (status.phase === "working") {
@@ -1252,15 +1280,9 @@
   }
 
   function formFields() {
-    // The client, the period, the currency and the preparer are the open engagement's.
-    const e = S.open;
+    // Only how the file is read. The client, the period, the currency and the preparer are
+    // the open engagement's: the server takes them from it, never from here.
     const fields = {
-      entity: e.entity,
-      client_id: e.client_id,
-      period_start: e.period_start,
-      period_end: e.period_end,
-      currency: e.currency,
-      reviewer: e.prepared_by,
       number_format: $("f-format").value,
       encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
       detect_parent_accounts: $("f-parents").checked ? "true" : "false",
@@ -1420,7 +1442,7 @@
 
   function showConfirm() {
     const I = S.importing;
-    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, I.fields.currency);
+    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, S.open.currency);
     showScreen("confirm");
   }
 

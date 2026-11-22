@@ -152,7 +152,7 @@ def test_the_engagement_dialog_has_every_detail_and_the_import_panel_has_the_fil
     assert re.search(r'btn-accent" id="eng-create" type="submit">Create engagement<', dialog)
     assert "f-file" not in dialog  # no file is asked for before the engagement exists
     assert 'id="eng-problem" role="alert"' in dialog  # a refusal is said beside what was typed
-    panel = html[html.index('id="import-view"') : html.index('id="ask-view"')]
+    panel = html[html.index('id="import-view"') : html.index('id="empty-view"')]
     for field in ("f-file", "f-format", "f-cp1256", "f-parents"):
         assert f'id="{field}"' in panel, field
     assert re.search(r'<input[^>]*id="f-file"[^>]*accept="\.csv,\.xlsx,\.xls"', panel)
@@ -1408,3 +1408,80 @@ console.log(JSON.stringify({{
     assert out["offer"].count("btn-accent") == 1
     assert "No trial balance was imported in it, so no decision is lost." in out["asking"]
     assert "will be lost" not in out["asking"]
+
+
+# --- The trial balance is imported inside the engagement (the Caseware flow, step 3) -----------
+
+
+def test_the_file_travels_with_how_to_read_it_and_never_with_the_engagements_details() -> None:
+    fields = js_function("formFields")
+    for option in ("number_format", "encoding", "detect_parent_accounts"):
+        assert option in fields, option
+    for detail in ("entity", "client_id", "period_start", "period_end", "currency", "reviewer"):
+        assert f"{detail}:" not in fields, detail  # the server takes them from the engagement
+    assert "S.open" not in fields
+    sent = js_function("importFields")
+    for detail in ("entity", "client_id", "period_", "reviewer"):
+        assert detail not in sent, detail
+
+
+def test_each_section_of_an_engagement_with_no_trial_balance_says_to_import_it_first(
+    tmp_path: Path,
+) -> None:
+    js = read("app.js")
+    table = re.search(r"\n  const NEEDS_IMPORT = \{\n(?:.*\n)*?  \};\n", js)
+    assert table is not None
+    script = f"""
+{table.group(0)}
+console.log(JSON.stringify(NEEDS_IMPORT));
+"""
+    said = run_node(tmp_path, script)
+    assert sorted(said) == ["nav-ask", "nav-issues", "nav-overview", "nav-release"]
+    assert [said[nav][0] for nav in ("nav-overview", "nav-issues", "nav-ask", "nav-release")] == [
+        "Overview",
+        "Issues",
+        "Queries",
+        "Financial statements",
+    ]
+    for _, sentence in said.values():
+        assert sentence.startswith("Import the trial balance first. ")
+        assert sentence.count(".") == 2  # that, and why: one short line
+    assert "if (!S.ready && NEEDS_IMPORT[t.id]) return showNeedsImport(t.id);" in js
+    assert js.index("return showNeedsImport(t.id);") < js.index(
+        'if (t.id === "nav-release") return showRelease();'
+    )  # asked before any section would fetch a review that does not exist
+    shown = js_function("showNeedsImport")
+    assert 'openView("empty");' in shown
+    assert "api(" not in shown  # no request, so no error and no empty table
+    html = read("index.html")
+    part = html[html.index('id="empty-view"') : html.index('id="ask-view"')]
+    assert part.count("<button") == 1
+    assert re.search(r'btn-accent" id="empty-go" type="button">Go to Data<', part)
+    assert "<table" not in part
+    assert 'if (t.id === "empty-go") return showEngagement();' in js
+    assert "no-tb" not in read("app.css")  # no section is hidden: each one says what to do
+
+
+def test_replace_the_trial_balance_is_in_data_and_asks_once_saying_what_is_lost() -> None:
+    html = read("index.html")
+    toolbar = html[html.index('<div class="toolbar">') : html.index('<main class="main"')]
+    assert re.search(
+        r'<button class="btn hidden" id="tb-replace" type="button">Replace the trial balance<',
+        toolbar,
+    )
+    header = js_function("renderHeader")  # only before the sign-off, only with a Home
+    assert '$("tb-replace").classList.toggle("hidden", e.signed || !e.saved_as_you_go);' in header
+    asked = html[html.index('id="replace"') : html.index('id="setup"')]
+    assert "<h1>Replace the trial balance?</h1>" in asked
+    assert "Every decision made on the current file is lost" in asked
+    assert "The engagement keeps its client and its period" in asked
+    assert "btn-accent" not in asked  # no primary button on a destructive question
+    assert re.search(r'id="replace-keep" type="button">No, keep this file<', asked)
+    assert re.search(r'btn-danger-outline" id="replace-yes" type="button">Yes, replace it<', asked)
+    js = read("app.js")
+    assert 'if (t.id === "tb-replace") return showScreen("replace");' in js
+    assert 'if (t.id === "replace-keep") return showScreen(null);' in js
+    assert 'api("POST", "/api/trial-balance/replace", { confirm: true })' in js
+    assert '"replace"]) $(id).classList.toggle("hidden", id !== which);' in js_function(
+        "showScreen"
+    )

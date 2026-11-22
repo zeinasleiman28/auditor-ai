@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from test_web_app import make_session, make_state
 from test_web_ui_words import forbidden_in
-from test_web_upload import FIELDS, OCTETS, FakePipeline, wait_for
+from test_web_upload import FIELDS, OCTETS, FakePipeline, open_engagement, wait_for
 
 from auditor_ai.config import get_settings
 from auditor_ai.domain import TrialBalance
@@ -71,6 +71,7 @@ def client(workspace: Workspace) -> TestClient:
 
 
 def preview(client: TestClient, path: Path, **fields: str) -> Any:
+    open_engagement(client)  # a file is looked at inside the open engagement
     params = {"file_name": path.name, **fields}
     return client.post(
         "/api/upload/preview", params=params, content=path.read_bytes(), headers=OCTETS
@@ -78,7 +79,8 @@ def preview(client: TestClient, path: Path, **fields: str) -> Any:
 
 
 def upload(client: TestClient, path: Path, **fields: str) -> Any:
-    params = {**FIELDS, "file_name": path.name, **fields}
+    open_engagement(client)
+    params = {"file_name": path.name, **fields}
     return client.post("/api/upload", params=params, content=path.read_bytes(), headers=OCTETS)
 
 

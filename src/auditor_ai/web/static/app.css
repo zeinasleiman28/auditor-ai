@@ -501,7 +501,8 @@ body.on-release .toolbar{visibility:hidden;overflow:hidden;padding:0;border:0}
 .setup-details label .note{font-weight:400}
 .topbar .home-link{height:50px;padding:0 12px;color:var(--navy-fg);font-size:14px;font-weight:500}
 .topbar .home-link:hover{background:var(--navy-2)}
-body.no-tb .nav button:not(#nav-queue){display:none}
+.empty-text{margin:0 0 20px;max-width:620px;color:var(--fg-2);font-size:14px;line-height:1.55}
+#empty-view .btn{height:38px;padding:0 20px;font-size:14px}
 #import-view .drop{max-width:760px;padding:26px 16px;border:1px dashed var(--teal);border-radius:12px;background:var(--teal-bg)}
 #import-view .drop:hover,#import-view .drop.over,#import-view .drop:focus-within{outline:2px solid var(--teal);outline-offset:2px}
 #import-view .drop .link{color:var(--teal);font-weight:700}

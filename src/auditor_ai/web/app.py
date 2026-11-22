@@ -79,11 +79,11 @@ from auditor_ai.web.state import (
     REFUSED_MESSAGE,
     YOY_GATE,
     AppState,
+    ImportForm,
     NotSavedError,
     Phase,
     PreviewForm,
     StatusOut,
-    UploadForm,
     Workspace,
     continue_engagement,
     display_name,
@@ -370,7 +370,20 @@ class RefusalError(Exception):
 
 
 def _not_open_message() -> str:
-    return "No trial balance is open yet. Choose a file on the start screen."
+    return "No trial balance is imported in this engagement yet. Open Data and import it first."
+
+
+NO_ENGAGEMENT_MESSAGE = (
+    "No engagement is open, so there is nowhere to import this file. Go to Home, choose New "
+    "engagement, then import the trial balance inside it."
+)
+NOTHING_TO_REPLACE_MESSAGE = (
+    "There is no trial balance to replace here. A trial balance can be replaced only before "
+    "the sign-off, in an engagement opened from Home."
+)
+CONFIRM_REPLACE_MESSAGE = (
+    "The trial balance is replaced only after you confirm. Nothing was changed."
+)
 
 
 SIGNED_MESSAGE = "These statements are already signed off. Nothing was changed."
@@ -419,14 +432,14 @@ def _one_by_one(codes: list[str]) -> RefusalError:
 
 def _already_open_message() -> str:
     return (
-        f"A trial balance is already open. Close this window and start "
-        f"{get_settings().app_name} again to review another file."
+        "A trial balance is already open in this engagement. To use another file, open Data "
+        "and choose Replace the trial balance."
     )
 
 
 def _form_from[F: BaseModel](query: Any, model: type[F]) -> F:
-    """The screen's fields as an ``UploadForm`` or a ``PreviewForm``; a 422 names fields,
-    never values."""
+    """The screen's fields as an ``ImportForm``, a ``PreviewForm`` or the engagement dialog;
+    a 422 names fields, never values."""
     try:
         return model.model_validate(dict(query))
     except ValidationError as exc:
@@ -645,20 +658,27 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
 
     @api.post("/upload")
     async def upload(request: Request) -> StatusOut:
-        """The trial balance from the start screen: raw bytes in the body, the per-file options
-        of ``serve FILE`` as query parameters. One upload per run; a refused file leaves the
-        start screen open for another."""
-        form = _form_from(request.query_params, UploadForm)
-        extension = _file_type(form.extension, request)
+        """The trial balance, imported inside the open engagement (ADR 0013): raw bytes in
+        the body, the file's options as query parameters. The client, the period, the
+        currency and the preparer are the engagement's; nothing in the request names them.
+        A refused file leaves the import panel open for another."""
+        sent = _form_from(request.query_params, ImportForm)
+        extension = _file_type(sent.extension, request)
         if workspace.phase is Phase.WORKING:
             raise RefusalError(
                 409,
                 "a trial balance is being prepared",
                 "The file you chose is still being prepared. Wait for it to finish.",
             )
-        if workspace.unfinished() is not None:  # the start screen offers continue or discard
+        if workspace.unfinished() is not None:  # Home offers continue or discard
             raise RefusalError(409, "an unfinished review is saved", UNFINISHED_MESSAGE)
-        if not workspace.claim(display_name(form.file_name)):
+        if workspace.phase is Phase.READY or workspace.pipeline is None:
+            raise RefusalError(409, "a trial balance is already open", _already_open_message())
+        engagement = workspace.engagement
+        if engagement is None:
+            raise RefusalError(409, "no engagement is open", NO_ENGAGEMENT_MESSAGE)
+        form = sent.for_engagement(engagement)
+        if not workspace.claim(display_name(form.file_name)):  # pragma: no cover (a race)
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
         cap = reader.MAX_FILE_BYTES
         data = await _read_capped(request, cap)
@@ -678,11 +698,14 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         """What the chosen file holds, before anything is imported: every worksheet, the
         row that looks like the column titles, the columns recognised and the first rows.
         The same checks as the upload (type, size, the safe reader); nothing is kept,
-        nothing is decided, and the workspace is not touched. Only from the start screen."""
+        nothing is decided, and the workspace is not touched. Only inside an open engagement
+        with no trial balance yet, which is where a file is imported."""
         form = _form_from(request.query_params, PreviewForm)
         extension = _file_type(form.extension, request)
         if workspace.pipeline is None or workspace.phase not in (Phase.EMPTY, Phase.FAILED):
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
+        if workspace.engagement is None:
+            raise RefusalError(409, "no engagement is open", NO_ENGAGEMENT_MESSAGE)
         cap = reader.MAX_FILE_BYTES
         data = await _read_capped(request, cap)
         if data is None:
@@ -696,6 +719,18 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         except Exception as exc:
             log_failure("preview_failed", exc, with_traceback=True)
             raise RefusalError(500, "reading the file failed", FAILED_MESSAGE) from exc
+
+    @api.post("/trial-balance/replace")
+    def replace_trial_balance(body: ConfirmIn) -> StatusOut:
+        """ "Replace the trial balance" in Data, before the sign-off: the review of the file
+        in hand is thrown away with every decision made on it, and the engagement goes back
+        to its import panel with its details kept. The page asks once before it sends the
+        confirmation."""
+        if not body.confirm:
+            raise RefusalError(422, "confirm must be true", CONFIRM_REPLACE_MESSAGE)
+        if not workspace.replace_trial_balance():
+            raise RefusalError(409, "no trial balance to replace", NOTHING_TO_REPLACE_MESSAGE)
+        return workspace.status()
 
     @api.post("/upload/continue-without-last-period")
     def continue_without_last_period() -> StatusOut:

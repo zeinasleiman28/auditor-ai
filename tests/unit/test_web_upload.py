@@ -5,6 +5,7 @@ A ``FakePipeline`` stands in for the command line's pipeline: ``read`` is the re
 (so the file checks are the real ones) and ``review`` returns a canned ``AppState``."""
 
 import asyncio
+import contextlib
 import io
 import json
 import re
@@ -41,6 +42,9 @@ FIELDS = {
     "client_id": "sample_sal",
     "reviewer": "Zeina",
 }
+FILE_FIELDS = {"file_name": "tb_small_usd.csv"}
+"""What travels with the file. The rest of ``FIELDS`` is the open engagement's (ADR 0013)."""
+ENGAGEMENT_KEYS = ("entity", "period_start", "period_end", "currency", "client_id", "reviewer")
 OCTETS = {"Content-Type": "application/octet-stream"}
 SENTINEL_NAME = "SENTINELFILE"
 
@@ -112,8 +116,36 @@ def client(workspace: Workspace) -> TestClient:
     return TestClient(create_app(workspace), headers={TOKEN_HEADER: workspace.token})
 
 
+def open_engagement(client: TestClient, **details: str) -> None:
+    """Open the sample engagement (``FIELDS``, with ``details`` changed) unless one is open
+    or waiting, or this run has no Home: the trial balance is imported inside it."""
+    status = client.get("/api/status").json()
+    if status["engagement"] is not None or status["saved"] is not None or not status["has_home"]:
+        return
+    chosen = {**FIELDS, **details}
+    opened = client.post(
+        "/api/engagement/open",
+        json={
+            "client_code": chosen["client_id"],
+            "entity": chosen["entity"],
+            "period_start": chosen["period_start"],
+            "period_end": chosen["period_end"],
+            "currency": chosen["currency"],
+            "prepared_by": chosen["reviewer"],
+        },
+    )
+    assert opened.status_code == 200, opened.text
+
+
 def upload(client: TestClient, data: bytes, **fields: str) -> Any:
-    return client.post("/api/upload", params={**FIELDS, **fields}, content=data, headers=OCTETS)
+    """Import ``data`` inside the open engagement, opening the sample one first if needed.
+    A field that is the engagement's (the client, the period, ...) goes to the engagement."""
+    details = {key: fields.pop(key) for key in ENGAGEMENT_KEYS if key in fields}
+    with contextlib.suppress(AssertionError):  # refused: the import below then says so
+        open_engagement(client, **details)
+    return client.post(
+        "/api/upload", params={**FILE_FIELDS, **fields}, content=data, headers=OCTETS
+    )
 
 
 def wait_for(client: TestClient, phase: str, timeout: float = 10.0) -> dict[str, Any]:
@@ -203,13 +235,14 @@ def test_every_review_route_is_409_with_a_plain_message_before_a_trial_balance(
             "/api/history",
             "/api/home",
             "/api/engagement/",
+            "/api/trial-balance/",
         )
         if path in workspace_routes or path.startswith(start_screen):
             continue  # the workspace's own routes: they are for the start screen
         reply = client.request(method, path, json=body)
         assert reply.status_code == 409, (path, reply.text)
         assert reply.json()["detail"] == "no trial balance is open"
-        assert "start screen" in reply.json()["message"]
+        assert "Open Data and import it first." in reply.json()["message"]
 
 
 def test_upload_is_409_once_a_trial_balance_is_open(canned: AppState) -> None:
@@ -295,8 +328,9 @@ def test_a_wrong_extension_is_refused_before_anything_is_written(
 
 
 def test_a_wrong_content_type_is_refused(client: TestClient, pipeline: FakePipeline) -> None:
+    open_engagement(client)
     reply = client.post(
-        "/api/upload", params=FIELDS, content=b"a,b", headers={"Content-Type": "text/csv"}
+        "/api/upload", params=FILE_FIELDS, content=b"a,b", headers={"Content-Type": "text/csv"}
     )
     assert reply.status_code == 415
     assert reply.json()["detail"] == "unsupported media type"
@@ -306,23 +340,96 @@ def test_a_wrong_content_type_is_refused(client: TestClient, pipeline: FakePipel
 def test_a_bad_form_names_the_field_and_never_the_value(
     client: TestClient, pipeline: FakePipeline
 ) -> None:
-    missing = client.post(
-        "/api/upload",
-        params={k: v for k, v in FIELDS.items() if k != "entity"},
-        content=b"",
-        headers=OCTETS,
-    )
+    open_engagement(client)
+    missing = client.post("/api/upload", params={}, content=b"", headers=OCTETS)
     assert missing.status_code == 422
-    assert "entity" in missing.json()["detail"]
-    bad_client = upload(client, b"", client_id="Bad Client/..")
-    assert bad_client.status_code == 422
-    assert "client_id" in bad_client.json()["detail"]
-    assert "Bad Client" not in bad_client.text
+    assert "file_name" in missing.json()["detail"]
+    bad_format = upload(client, b"", number_format="SENTINEL 1'234")
+    assert bad_format.status_code == 422
+    assert "number_format" in bad_format.json()["detail"]
+    assert "SENTINEL" not in bad_format.text
     extra = client.post(
-        "/api/upload", params={**FIELDS, "mappings": "x.yaml"}, content=b"", headers=OCTETS
+        "/api/upload", params={**FILE_FIELDS, "mappings": "x.yaml"}, content=b"", headers=OCTETS
     )
     assert extra.status_code == 422
     assert pipeline.paths == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("entity", "Another Client SARL"),
+        ("client_id", "another-client"),
+        ("period_start", "2024-01-01"),
+        ("period_end", "2024-12-31"),
+        ("currency", "LBP"),
+        ("reviewer", "Somebody Else"),
+    ],
+)
+def test_the_import_never_takes_the_engagements_details_from_the_request(
+    client: TestClient, pipeline: FakePipeline, field: str, value: str
+) -> None:
+    """ADR 0013: the client, the period, the currency and the preparer are the open
+    engagement's. Sent with the file they are an unknown field, and the file is refused."""
+    open_engagement(client)
+    reply = client.post(
+        "/api/upload",
+        params={**FILE_FIELDS, field: value},
+        content=SMALL.read_bytes(),
+        headers=OCTETS,
+    )
+    assert reply.status_code == 422
+    assert reply.json()["detail"] == f"invalid form: {field}"
+    assert value not in reply.text
+    assert pipeline.paths == []  # nothing was written, nothing was read
+
+
+def test_the_import_reads_its_client_and_period_from_the_open_engagement(
+    client: TestClient, pipeline: FakePipeline
+) -> None:
+    open_engagement(
+        client,
+        entity="Cedar Stores SARL",
+        client_id="cedar",
+        period_start="2024-07-01",
+        period_end="2025-06-30",
+        currency="USD",
+        reviewer="Maya",
+    )
+    assert upload(client, SMALL.read_bytes()).status_code == 200
+    wait_for(client, "ready")
+    (form,) = pipeline.forms
+    assert (form.entity, form.client_id, form.reviewer, form.currency) == (
+        "Cedar Stores SARL",
+        "cedar",
+        "Maya",
+        "USD",
+    )
+    assert (form.period_start.isoformat(), form.period_end.isoformat()) == (
+        "2024-07-01",
+        "2025-06-30",
+    )
+    assert form.file_name == "tb_small_usd.csv"
+
+
+def test_an_import_with_no_engagement_open_is_refused_in_plain_words(
+    client: TestClient, pipeline: FakePipeline
+) -> None:
+    refused = client.post(
+        "/api/upload", params=FILE_FIELDS, content=SMALL.read_bytes(), headers=OCTETS
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == "no engagement is open"
+    assert refused.json()["message"] == (
+        "No engagement is open, so there is nowhere to import this file. Go to Home, choose "
+        "New engagement, then import the trial balance inside it."
+    )
+    looked = client.post(
+        "/api/upload/preview", params=FILE_FIELDS, content=SMALL.read_bytes(), headers=OCTETS
+    )
+    assert (looked.status_code, looked.json()["detail"]) == (409, "no engagement is open")
+    assert pipeline.paths == []
+    assert client.get("/api/status").json()["phase"] == "empty"  # nothing was started
 
 
 @pytest.mark.parametrize(
@@ -407,7 +514,7 @@ def test_a_zip_bomb_is_refused(
 
 def asgi_post(app: Any, token: str, chunks: list[bytes], content_length: int) -> tuple[int, Any]:
     """POST /api/upload straight into the ASGI app with a Content-Length that lies."""
-    query = "&".join(f"{k}={v}" for k, v in FIELDS.items()).replace(" ", "%20")
+    query = "&".join(f"{k}={v}" for k, v in FILE_FIELDS.items()).replace(" ", "%20")
     scope = {
         "type": "http",
         "asgi": {"version": "3.0"},
@@ -448,6 +555,7 @@ def test_the_body_stops_at_the_cap_whatever_content_length_says(
 ) -> None:
     monkeypatch.setattr(reader_module, "MAX_FILE_BYTES", 1000)
     app = create_app(workspace)
+    open_engagement(TestClient(app, headers={TOKEN_HEADER: workspace.token}))
     chunks = [b"x" * 400, b"x" * 400, b"x" * 201, b"never read"]
     status, body = asgi_post(app, workspace.token, chunks, content_length=10)
     assert status == 413

@@ -35,6 +35,7 @@
 <div class="toolbar">
   <div class="tabs" id="tabs"></div>
   <div class="tools">
+    <button class="btn hidden" id="tb-replace" type="button">Replace the trial balance</button>
     <label class="filter-input"><input id="filter" type="search" placeholder="Find an account by code or name" autocomplete="off"><kbd>/</kbd></label>
   </div>
 </div>
@@ -86,6 +87,13 @@
         </details>
         <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Check the file <span aria-hidden="true">&#8594;</span></button></div>
       </form>
+    </div>
+  </section>
+  <section class="overview hidden" id="empty-view">
+    <div class="ask-main">
+      <h2 id="empty-title"></h2>
+      <p class="empty-text" id="empty-text"></p>
+      <button class="btn btn-accent" id="empty-go" type="button">Go to Data</button>
     </div>
   </section>
   <section class="ask hidden" id="ask-view">
@@ -195,6 +203,14 @@
 
 <div class="start dialog hidden" id="unfinished">
   <div class="card" id="unfinished-card"></div>
+</div>
+
+<div class="start dialog hidden" id="replace">
+  <div class="card">
+    <h1>Replace the trial balance?</h1>
+    <p class="lead">Every decision made on the current file is lost: each approval, each changed line and each note. The engagement keeps its client and its period, and you then import the other file.</p>
+    <div class="actions"><button class="btn" id="replace-keep" type="button">No, keep this file</button><button class="btn btn-danger-outline" id="replace-yes" type="button">Yes, replace it</button></div>
+  </div>
 </div>
 
 <div class="start hidden" id="setup">

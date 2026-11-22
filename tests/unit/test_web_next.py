@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from test_web_app import ROUTES, approve_everything, make_session, make_state
 from test_web_continue import opened, start
-from test_web_upload import FIELDS, OCTETS, upload, wait_for
+from test_web_upload import FILE_FIELDS, OCTETS, upload, wait_for
 
 from auditor_ai.domain import TrialBalance
 from auditor_ai.taxonomy import Taxonomy
@@ -19,6 +19,8 @@ from auditor_ai.web.app import TOKEN_HEADER, create_app
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
 SMALL = FIXTURES / "tb_small_usd.csv"
 SENTINEL = "SENTINELACCOUNT"
+NEXT_PERIOD = {"period_start": "2026-01-01", "period_end": "2026-12-31"}
+"""The engagement after the signed one: the period just signed is refused for a new one."""
 
 
 def first_file() -> bytes:
@@ -83,7 +85,8 @@ def test_a_new_trial_balance_starts_after_the_sign_off_and_nothing_of_the_old_on
     again = client.post("/api/new")  # nothing is open: nothing to leave
     assert again.status_code == 409
     # The next file opens on the same running program, and still knows nothing of the first.
-    start(client)
+    assert upload(client, SMALL.read_bytes(), **NEXT_PERIOD).status_code == 200
+    wait_for(client, "ready")
     for path in ("/api/status", "/api/engagement", "/api/queue", "/api/events", "/api/release"):
         reply = client.get(path)
         assert reply.status_code == 200, path
@@ -107,7 +110,8 @@ def test_the_temporary_copy_of_each_upload_is_gone(tmp_path: Path) -> None:
     wait_for(client, "ready")
     sign_off(client)
     assert client.post("/api/new").status_code == 200
-    start(client)
+    assert upload(client, SMALL.read_bytes(), **NEXT_PERIOD).status_code == 200
+    wait_for(client, "ready")
     assert len(seen) == 2
     for path in seen:
         assert not path.parent.exists()
@@ -116,8 +120,12 @@ def test_the_temporary_copy_of_each_upload_is_gone(tmp_path: Path) -> None:
 def test_still_one_review_at_a_time(tmp_path: Path) -> None:
     _, client = opened(tmp_path)
     start(client)
-    second = client.post("/api/upload", params=FIELDS, content=SMALL.read_bytes(), headers=OCTETS)
+    second = client.post(
+        "/api/upload", params=FILE_FIELDS, content=SMALL.read_bytes(), headers=OCTETS
+    )
     assert second.status_code == 409  # as before: an upload while a review is open
+    assert second.json()["detail"] == "a trial balance is already open"
+    assert "Replace the trial balance" in second.json()["message"]  # the one way to change it
 
 
 def test_a_review_started_with_the_file_argument_has_no_next_one(
