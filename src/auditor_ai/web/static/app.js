@@ -50,7 +50,22 @@
   };
 
   // ---------- key ----------
-  const token = (new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "").trim();
+  // The key comes in the address fragment. It is kept for this tab only, so a page opened again
+  // without the fragment (the address typed over, a bookmark) still works; a key in the fragment
+  // always wins over a kept one, and a tab with neither shows the blocker.
+  const KEY_NAME = "auditor-ai-run-key";
+  function keptKey() {
+    try { return (sessionStorage.getItem(KEY_NAME) || "").trim(); } catch (err) { return ""; }
+  }
+  function keepKey(value) {
+    try { sessionStorage.setItem(KEY_NAME, value); return true; } catch (err) { return false; }
+  }
+  const fragmentKey = (new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "").trim();
+  const token = fragmentKey || keptKey();
+  // The fragment leaves the address only once the key is kept, or a reload would lose it.
+  if (fragmentKey && keepKey(fragmentKey)) {
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (err) { /* keep the address as it is */ }
+  }
   if (!token) {
     $("blocker").classList.remove("hidden");
     return;

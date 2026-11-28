@@ -261,6 +261,28 @@ file also holds client data in the clear: outside the private folder it is the f
 protect, as a Caseware file was. A signature with a key the firm keeps, and encryption of the
 file, are on the roadmap.
 
+## Restarting over an older copy, and the run key in the tab
+
+The AI launcher (`local_start`) stops an older copy that holds the port. A program that stops
+other programs is a risk, so it is narrow: the process must run this project's `.venv`
+python (compared with the path derived from the package's own location) and the command line
+must be `-m auditor_ai.local_start`; the listener's parent is checked the same way because the
+venv python starts the real interpreter. Anything else on the port is left alone. `netstat`,
+PowerShell and `taskkill` run with fixed arguments, no shell, no window and a 10 s timeout; an
+answer that cannot be read or decoded stops nothing. The port is read again just before the
+stop; a window of milliseconds remains in which a process id could be reused, which is accepted
+because the match also needs the project's python and the launcher's command line. Run once on
+23 Nov 2026 against a real leftover launcher pair: it was found, stopped with its tree, the port
+freed and the notice printed. The old copy writes its engagement and progress files
+atomically (temp file and `os.replace`), so a forced stop leaves no half-written file; an AI
+review in progress is lost and the launcher says so. The server still binds loopback only and
+nothing about its key changed.
+
+The page keeps the run key in `sessionStorage`, which belongs to one tab of one origin; scripts
+of other origins cannot read it, and the page's CSP allows no inline script. The key leaves the
+address bar after it is read. A key stored by an earlier run only produces the "window is out
+of date" message (401). Tests: `tests/unit/test_local_start.py`, `tests/browser/test_run_key.py`.
+
 ## Existing controls
 
 - Pydantic validation at boundaries; immutable models; unknown fields rejected.
