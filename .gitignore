@@ -53,3 +53,7 @@ Claude outputs/
 
 # --- graphify code map (local, rebuild with `graphify update .`) ---
 graphify-out/
+
+# --- EGM-Lite working files (personal) ---
+egm_lite_checklist.md
+egm_lite_alternatives.md
