@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # is off by default and the cloud adapter refuses to start without it.
     cloud_llm_enabled: bool = False
     """Allow the Anthropic adapter to run. Off: only fake clients in tests and evals."""
+    assistant_cloud_allowed: bool = False
+    """Allow the questions-about-the-figures assistant to use the cloud adapter. The assistant
+    reads amounts, which the mapping agent never does, so the cloud switch alone is not enough
+    for it. Off by default; for synthetic data only, like every cloud use."""
     llm_model: str = "claude-opus-5-5"
     llm_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
@@ -66,8 +70,15 @@ class Settings(BaseSettings):
     """The local server. Only loopback and RFC 1918 hosts are accepted (``netguard``)."""
     local_llm_model: str | None = None
     """The model tag to ask for (``ollama list``). No default: fail closed."""
-    local_llm_timeout_seconds: float = Field(default=300.0, gt=0)
-    """Per request. One request per batch, no retry: a slow model is not billed in time twice."""
+    local_llm_timeout_seconds: float = Field(default=900.0, gt=0)
+    """Per request. One request per batch, no retry: a slow model is not billed in time twice.
+    900 s: on a CPU the 7B model's slower recorded run took 237 s at the 95th percentile for a
+    request of 10 accounts, and the slowest request ever recorded took 462 s
+    (``docs/eval-results.md``); the earlier 300 s cut such requests off."""
+    local_llm_batch_size: int = Field(default=10, ge=1, le=200)
+    """Accounts per request for the local model, used when ``llm_batch_size`` was not set
+    (``agent_batch_size``). 10 is the size of every recorded local run; 40 accounts in one
+    request take about 500 s on a CPU at the recorded 12.4 s per account."""
     local_llm_api: Literal["openai", "ollama"] = "openai"
     """Wire shape: OpenAI ``/chat/completions`` with ``response_format``, or Ollama's
     native ``/api/chat`` with ``format``. Which one a model honours is a finding per model."""
@@ -78,10 +89,33 @@ class Settings(BaseSettings):
     # confirms them (docs/roadmap.md, open domain questions).
     auto_pass_confidence: float = Field(default=0.90, ge=0.0, le=1.0)
     """A mapping below this confidence always goes to the accountant."""
+    fairly_sure_confidence: float = Field(default=0.70, ge=0.0, le=1.0)
+    """PLACEHOLDER, to confirm with the firm. The page shows a score as one of three words:
+    "Sure" at or above ``auto_pass_confidence``, "Fairly sure" at or above this, "Unsure"
+    below (increment 6). Must not exceed ``auto_pass_confidence``."""
     material_share: Decimal = Field(default=Decimal("0.05"), gt=0, le=1)
     """A balance at or above this share of total debits always goes to the accountant."""
     yoy_change_threshold: Decimal = Field(default=Decimal("0.25"), gt=0)
     """A line moving more than this share vs prior year needs acknowledgement."""
+
+    @property
+    def agent_batch_size(self) -> int:
+        """Accounts per request for the configured backend: ``llm_batch_size`` when it was set
+        (in the environment, in ``.env`` or in code); otherwise ``local_llm_batch_size`` for the
+        local model and the general default for every other backend. The evaluation reads
+        ``llm_batch_size`` itself, so its recorded numbers do not depend on this choice."""
+        if self.llm_backend == "local" and "llm_batch_size" not in self.model_fields_set:
+            return self.local_llm_batch_size
+        return self.llm_batch_size
+
+    @model_validator(mode="after")
+    def _fairly_sure_below_sure(self) -> "Settings":
+        if self.fairly_sure_confidence > self.auto_pass_confidence:
+            raise ValueError(
+                "fairly_sure_confidence must not exceed auto_pass_confidence: the three words "
+                "are ordered"
+            )
+        return self
 
 
 @lru_cache(maxsize=1)

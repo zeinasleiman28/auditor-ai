@@ -9,6 +9,7 @@ from collections.abc import Iterable, Sequence
 from typing import Protocol
 
 from auditor_ai.domain import MappingDecision, TrialBalance
+from auditor_ai.mapping.saved import BalanceSide, ClientMappings
 
 
 class MappingProposer(Protocol):
@@ -17,6 +18,29 @@ class MappingProposer(Protocol):
     def propose(self, tb: TrialBalance) -> Sequence[MappingDecision]:
         """Return proposals for some or all of the TB's accounts."""
         ...
+
+
+def zero_balance_codes(tb: TrialBalance, saved: ClientMappings | None = None) -> list[str]:
+    """Accounts that are zero in every currency and had no balance last period: they change no
+    figure, so they are set aside (no model call, no decision), in TB order.
+
+    "Zero" is the gates' test: debit equals credit on every row of the code. Last period's
+    balance is read from the client's saved mappings (the side each account had when it was
+    signed); an account with a balance then still goes through mapping."""
+    live = {r.account_code for r in tb.rows if r.debit != r.credit}
+    had_balance = (
+        set()
+        if saved is None
+        else {e.account_code for e in saved.entries if e.balance_side is not BalanceSide.ZERO}
+    )
+    seen: set[str] = set()
+    codes = []
+    for row in tb.rows:
+        code = row.account_code
+        if code not in seen and code not in live and code not in had_balance:
+            seen.add(code)
+            codes.append(code)
+    return codes
 
 
 def unproposed_codes(tb: TrialBalance, decisions: Iterable[MappingDecision]) -> list[str]:

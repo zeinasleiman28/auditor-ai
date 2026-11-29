@@ -26,6 +26,8 @@ alone is enough: every command below then works with no `.env` present (the agen
 off until `AUDITOR_AI_LLM_BACKEND` is set). Verified from a fresh clone on 9 Nov 2026
 (`docs/increments/finish-log.md`).
 
+Optional dev tool: [graphify](https://github.com/Graphify-Labs/graphify) builds a local code map for coding agents (`uv tool install graphifyy`, then `graphify update .`); nothing in the project needs it. If you re-run `graphify install --project --platform codex`, delete the `.codex/hooks.json` it writes: its hook does nothing and fails where graphify is not installed.
+
 ## Checks
 
 | Command | What it does |
@@ -92,6 +94,15 @@ mappings, the statements and the sign-off record exactly as the terminal
 `review` does, exports the workbook when `--export` was given, and locks the
 session. Stop the server with Ctrl+C; one process serves one trial balance for
 one reviewer.
+
+Without a file (`uv run auditor-ai serve`, which is what the desktop launchers under
+`scripts/` run) the browser opens on **Home** instead: the firm's clients and signed
+periods. **New engagement** creates a client's period once, the trial balance is imported
+inside the open engagement, and after the sign-off **Start next period** opens the following
+year ([ADR 0013](docs/adr/0013-an-engagement-is-opened-first.md)). A signed period can be
+saved as one file and opened on another computer
+([ADR 0014](docs/adr/0014-the-engagement-file.md)). The steps are in
+[docs/demo.md](docs/demo.md).
 
 ## Run with a local model
 

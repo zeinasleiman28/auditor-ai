@@ -33,8 +33,8 @@ def test_backend_local_builds_the_local_client_from_settings() -> None:
             local_llm_api="ollama",
         )
     )
-    assert client == LocalClient(
-        "http://192.168.1.20:11434/v1", "qwen2.5:7b-instruct", 300.0, 8000, "ollama"
+    assert client == LocalClient(  # 900 s: the local default since increment 7 (was 300)
+        "http://192.168.1.20:11434/v1", "qwen2.5:7b-instruct", 900.0, 8000, "ollama"
     )
 
 

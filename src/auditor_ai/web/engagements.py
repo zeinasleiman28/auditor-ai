@@ -1,0 +1,271 @@
+"""The open engagement: created once on Home, before any file is imported (ADR 0013).
+
+An engagement is one client and one period. It is created from the "New engagement" dialog
+and written to one small file under the private data folder::
+
+    <private_data_dir>/open-engagement.json
+
+so it is still open after the program is closed and started again, with or without a trial
+balance. The trial balance is imported inside it; the review of that trial balance keeps its
+own file (``review-in-progress.json``, unchanged), which an earlier version of the program
+wrote without this one: such a review still opens, and its engagement is read from the review
+itself (``from_review``).
+
+The name typed under "Prepared by" is remembered on this computer in a second small file
+(``prepared-by.txt``, the name only) and filled in the next time.
+
+Both files hold client data or a person's name: they live only under the gitignored private
+folder, nothing here logs, and every message is a sentence for the accountant that echoes
+only what the accountant typed or what Home already shows.
+"""
+
+import os
+import re
+import tempfile
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Annotated, Final, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+
+from auditor_ai.config import Settings, get_settings
+from auditor_ai.domain.money import Currency
+from auditor_ai.domain.text import Label
+from auditor_ai.mapping.saved import ClientId
+from auditor_ai.review import ReleaseStore, ReleaseStoreError
+from auditor_ai.review.progress import SavedReview
+
+FORMAT_VERSION: Final = 1
+FILE_NAME = "open-engagement.json"
+PREPARER_FILE = "prepared-by.txt"
+CLIENT_CODE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+"""The form a stored client code keeps (the same rule as the saved mappings)."""
+_label: TypeAdapter[str] = TypeAdapter(Label)
+
+BAD_CODE = (
+    "The client code can hold lowercase letters, digits, hyphens and underscores only, must "
+    "start with a letter or a digit, and can be 64 characters at most."
+)
+BAD_PERIOD = "The period must start before it ends. Check the two dates."
+BAD_CURRENCY = (
+    "This currency is not one the program knows. Enter its three-letter code, for example "
+    "USD or LBP."
+)
+UNKNOWN_CLIENT = (
+    "This client is no longer among the clients on this computer. Reload the page and "
+    "choose the client again."
+)
+
+
+class EngagementFileError(ValueError):
+    """The file of the open engagement is missing or cannot be read."""
+
+
+class EngagementRefusedError(ValueError):
+    """An engagement that cannot be created as entered: ``message`` says why, in a sentence
+    for the accountant, and ``detail`` is the short constant the tests know."""
+
+    def __init__(self, detail: str, message: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.message = message
+
+
+class OpenEngagement(BaseModel):
+    """One client and one period, as the accountant entered them once."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    format_version: Literal[1] = FORMAT_VERSION
+    client_id: ClientId
+    entity: Label
+    period_start: date
+    period_end: date
+    currency: Currency
+    prepared_by: Label
+
+    @classmethod
+    def from_review(cls, saved: SavedReview, currency: str | None = None) -> "OpenEngagement":
+        """The engagement of a review in progress, read from the review itself: what an
+        in-progress file of the earlier version holds. ``currency`` is the one entered for
+        the engagement when that is known; otherwise the trial balance's own (the first in
+        alphabetical order when it has several)."""
+        tb = saved.tb
+        return cls(
+            client_id=saved.client_id,
+            entity=tb.entity,
+            period_start=tb.period_start,
+            period_end=tb.period_end,
+            currency=currency or min(row.currency for row in tb.rows),
+            prepared_by=saved.reviewer,
+        )
+
+    def same_engagement(self, other: "OpenEngagement") -> bool:
+        """Whether both are the same client and period."""
+        return (self.client_id, self.period_start, self.period_end) == (
+            other.client_id,
+            other.period_start,
+            other.period_end,
+        )
+
+
+class NewEngagementIn(BaseModel):
+    """What the "New engagement" dialog sends."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    known_client: Annotated[str, Field(max_length=64)] | None = None
+    """The code of a client signed off before, as chosen from the list; None for a new one."""
+    client_code: Annotated[str, Field(max_length=200)] = ""
+    """The code typed for a new client; ignored for a known one, whose code never changes."""
+    entity: Label
+    period_start: date
+    period_end: date
+    currency: Annotated[str, Field(min_length=1, max_length=8)]
+    prepared_by: Label
+
+
+def next_period(last_end: date) -> tuple[date, date]:
+    """The period that follows a signed one: from the day after it ended to one year later
+    (the day before the same date a year on, so a period ending at a month end still does)."""
+    start = last_end + timedelta(days=1)
+    try:
+        a_year_on = start.replace(year=start.year + 1)
+    except ValueError:  # 29 February has no same date next year
+        a_year_on = start.replace(year=start.year + 1, day=28) + timedelta(days=1)
+    return start, a_year_on - timedelta(days=1)
+
+
+def long_date(day: date) -> str:
+    """``2025-12-31`` as "31 December 2025", the way the page writes dates."""
+    return f"{day.day} {day:%B} {day.year}"
+
+
+def _same_name(one: str, other: str) -> bool:
+    return " ".join(one.split()).casefold() == " ".join(other.split()).casefold()
+
+
+def _name_of(releases: ReleaseStore, client_id: str) -> str:
+    """The name on the client's latest signed statements; empty when they cannot be read."""
+    for period in reversed(releases.periods(client_id)):
+        try:
+            return releases.load(client_id, period).statements.entity
+        except ReleaseStoreError:
+            continue
+    return ""
+
+
+def _client_of(body: NewEngagementIn, releases: ReleaseStore | None) -> str:
+    """The stored code of the engagement's client. A known client keeps its code whatever
+    was typed. A new client's code is lowercased first, must keep the stored form, and must
+    not belong to a client with another name: a code retyped for another client would hand
+    that client's choices of last period to this one."""
+    known = releases.clients() if releases is not None else []
+    if body.known_client is not None:
+        if body.known_client not in known:
+            raise EngagementRefusedError("unknown client", UNKNOWN_CLIENT)
+        return body.known_client
+    code = body.client_code.strip().lower()
+    if not CLIENT_CODE.fullmatch(code):
+        raise EngagementRefusedError("invalid client code", BAD_CODE)
+    if releases is not None and code in known:
+        name = _name_of(releases, code)
+        if not _same_name(name, body.entity):
+            owner = name or "a client whose saved files cannot be read"
+            raise EngagementRefusedError(
+                "the client code belongs to another client",
+                f'The code "{code}" already belongs to {owner}. Choose that client from the '
+                "list, or use another code.",
+            )
+    return code
+
+
+def new_engagement(body: NewEngagementIn, releases: ReleaseStore | None) -> OpenEngagement:
+    """The engagement the dialog asks for, once every rule holds; otherwise
+    ``EngagementRefusedError`` with the sentence to show. Nothing is written here."""
+    client_id = _client_of(body, releases)
+    if body.period_start >= body.period_end:
+        raise EngagementRefusedError("the period does not start before it ends", BAD_PERIOD)
+    if releases is not None and body.period_end in releases.periods(client_id):
+        raise EngagementRefusedError(
+            "the period is already signed off",
+            f"The period ending {long_date(body.period_end)} is already signed off for this "
+            "client. Open it from Home to read it, or choose another period.",
+        )
+    try:
+        return OpenEngagement(
+            client_id=client_id,
+            entity=body.entity,
+            period_start=body.period_start,
+            period_end=body.period_end,
+            currency=body.currency.strip().upper(),
+            prepared_by=body.prepared_by,
+        )
+    except ValidationError as exc:  # only the currency can still be wrong here
+        raise EngagementRefusedError("invalid currency", BAD_CURRENCY) from exc
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write beside the final name, flush to the disk, then move into place in one step."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+@dataclass(frozen=True)
+class EngagementStore:
+    """The one file of the open engagement, and the remembered "Prepared by" name."""
+
+    folder: Path
+
+    @classmethod
+    def from_settings(cls, settings: Settings | None = None) -> "EngagementStore":
+        return cls(folder=(settings or get_settings()).private_data_dir)
+
+    @property
+    def path(self) -> Path:
+        return self.folder / FILE_NAME
+
+    def exists(self) -> bool:
+        return self.path.is_file()
+
+    def save(self, engagement: OpenEngagement) -> None:
+        _write_atomic(self.path, engagement.model_dump_json(indent=1) + "\n")
+
+    def load(self) -> OpenEngagement:
+        """The open engagement, validated as a whole, or ``EngagementFileError``."""
+        try:
+            return OpenEngagement.model_validate_json(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:  # unreadable, not text, or not valid
+            raise EngagementFileError("the open engagement cannot be read") from exc
+
+    def discard(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+    def set_aside(self, now: datetime) -> Path:
+        """Move a file that cannot be read out of the way, inside the same private folder."""
+        kept = self.path.with_name(f"{self.path.stem}.unreadable-{now:%Y%m%dT%H%M%S}.json")
+        os.replace(self.path, kept)
+        return kept
+
+    def remember_preparer(self, name: str) -> None:
+        """Keep the name typed under "Prepared by" for next time: the name only."""
+        _write_atomic(self.folder / PREPARER_FILE, name + "\n")
+
+    def preparer(self) -> str:
+        """The remembered name, or empty: a file that is missing, unreadable or not a plain
+        name fills nothing in."""
+        try:
+            text = (self.folder / PREPARER_FILE).read_text(encoding="utf-8").strip()
+            return _label.validate_python(text)
+        except (OSError, ValueError):
+            return ""

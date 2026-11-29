@@ -299,15 +299,26 @@ class MappingStore:
         return self.root / valid
 
     def path_for(self, client_id: str, period_end: date) -> Path:
-        return self.client_dir(client_id) / f"{period_end.isoformat()}.yaml"
+        folder = self.client_dir(client_id)
+        bundle = self.root.parent / "releases" / folder.name / period_end.isoformat()
+        if bundle.is_dir():
+            return bundle / "mappings.yaml"
+        return folder / f"{period_end.isoformat()}.yaml"
 
     def periods(self, client_id: str) -> list[date]:
         """Period ends saved for the client, oldest first. Any stray file is an error."""
         folder = self.client_dir(client_id)
-        if not folder.is_dir():
-            return []
-        found = []
-        for path in sorted(folder.iterdir()):
+        releases = self.root.parent / "releases" / folder.name
+        found = (
+            [
+                date.fromisoformat(p.name)
+                for p in releases.iterdir()
+                if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name)
+            ]
+            if releases.is_dir()
+            else []
+        )
+        for path in folder.iterdir() if folder.is_dir() else ():
             try:
                 if not _PERIOD_FILE.match(path.name):
                     raise ValueError("not a period file")
@@ -317,7 +328,7 @@ class MappingStore:
                     f"{path}: unexpected file in a client's mappings folder "
                     "(expected <YYYY-MM-DD>.yaml)"
                 ) from exc
-        return found
+        return sorted(set(found))
 
     def load(self, client_id: str, period_end: date) -> ClientMappings:
         """Read one period's set and check it belongs where it was found."""

@@ -5,6 +5,23 @@ stopping at the first. Every conversion, skipped row, hidden row or column and
 formula result used is recorded as a note for the reviewer. Notes contain
 amounts and account names, so they are returned, never logged.
 
+Which worksheet (workbooks only):
+
+* A named sheet is read. With no name, the only sheet holding data is read. With
+  several, the one sheet with a recognisable header row is read, whatever its
+  position, and a note lists the sheets that were not read. Two candidates, or
+  none, is an error that names them: a sheet is never chosen between equals.
+* A hidden worksheet that is read gets a note saying so.
+
+Which columns:
+
+* By default the header row is found by its titles (``headers.find_header``).
+* ``IngestOptions.columns`` with ``header_row`` is the reviewer's own choice of
+  columns (the import screen); it is validated and recorded as a note.
+* Amounts come from a debit and a credit column, or from one signed balance
+  column. The second needs ``balance_sign`` (is a positive amount a debit or a
+  credit?): it is never guessed, and the balanced check then validates it.
+
 Row handling:
 
 * Rows above the header and blank rows are skipped, with a note.
@@ -29,20 +46,23 @@ Row handling:
   (ZWNJ, ZWJ, LRM, RLM, ALM), is a row error.
   Over-long names are rejected, never truncated.
 * A negative debit is moved to the credit column (and vice versa), with a note.
+* An account row with no amount at all is read as zero; one note lists such rows.
 * The currency comes from a currency column or the ``currency`` option. If
   both are present, every row must agree with the option.
 
 Error messages (``IngestError``, printed on the operator's stderr) name the row,
 the column and the kind of problem, never an account code, a name or an amount.
+``IngestError.sheet`` names the worksheet the rows are in.
 Notes carry values: they are the reviewer's report, printed with it.
 """
 
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from openpyxl.utils import get_column_letter
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -51,16 +71,31 @@ from auditor_ai.domain import TrialBalance, TrialBalanceRow
 from auditor_ai.domain.money import minor_unit
 from auditor_ai.domain.text import ALLOWED_FORMAT_CHARS, BIDI_CONTROLS, char_label
 from auditor_ai.ingest.amounts import ENGLISH, AmountError, NumberFormat, parse_amount
-from auditor_ai.ingest.headers import HeaderError, HeaderMap, find_header, normalize_header
+from auditor_ai.ingest.headers import (
+    BALANCE_FIELD,
+    CODE_AND_NAME,
+    FIELD_LABELS,
+    FIELDS,
+    HeaderError,
+    HeaderMap,
+    find_header,
+    layout_problem,
+    normalize_header,
+)
+from auditor_ai.ingest.layout import layout_key
 from auditor_ai.ingest.reader import (
     CSV_DELIMITERS,
+    XLS_SUFFIX,
     RawRow,
     RawSheet,
     ReadError,
     check_file,
     decode_csv,
+    pick_sheet,
     read_csv,
-    read_excel,
+    read_excel_sheets,
+    read_xls_sheets,
+    sheets_with_data,
 )
 
 MAX_REPORTED_ERRORS = 50
@@ -84,6 +119,9 @@ SUBTOTAL_WORDS = frozenset(
 DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
 STRIPPED_INVISIBLES = frozenset("\u200b\u2060\ufeff\u00ad")
 """Zero-width space, word joiner, zero-width no-break space, soft hyphen: stripped with a note."""
+BalanceSign = Literal["debit_positive", "credit_positive"]
+"""In a one-balance-column file: which side a positive amount is on."""
+BALANCE_SIGNS: tuple[BalanceSign, ...] = ("debit_positive", "credit_positive")
 
 
 class IngestNote(BaseModel):
@@ -103,18 +141,25 @@ class IngestResult(BaseModel):
 
     trial_balance: TrialBalance
     notes: tuple[IngestNote, ...]
+    layout_key: str | None = None
+    """A hash of the rows from the first to the column titles (``layout.layout_key``): what a
+    confirmed layout is remembered under for this client's next import."""
 
 
 class IngestError(ValueError):
     """The file cannot become a trial balance. ``errors`` lists every problem found."""
 
-    def __init__(self, errors: Sequence[str]) -> None:
+    def __init__(self, errors: Sequence[str], sheet: str | None = None) -> None:
         self.errors = tuple(errors)
+        self.sheet = sheet
+        """The worksheet the problems are in; None for a CSV file or a problem with the
+        whole workbook."""
         shown = "\n".join(self.errors[:MAX_REPORTED_ERRORS])
         more = len(self.errors) - MAX_REPORTED_ERRORS
         suffix = f"\n... and {more} more" if more > 0 else ""
+        where = f" (sheet {sheet!r})" if sheet else ""
         super().__init__(
-            f"{len(self.errors)} problem(s) in the trial balance file:\n{shown}{suffix}"
+            f"{len(self.errors)} problem(s) in the trial balance file{where}:\n{shown}{suffix}"
         )
 
 
@@ -128,9 +173,17 @@ class IngestOptions:
     encoding: str = "utf-8"
     """CSV only: "utf-8" (default) or "cp1256"."""
     sheet: str | None = None
-    """Excel only: the sheet to read; required if several sheets hold data."""
+    """Excel only: the sheet to read; required when which sheet holds the trial balance is
+    not clear from the headers."""
     detect_parent_accounts: bool = True
     """Treat a code that starts other codes (5 for 512) as a summary of them."""
+    header_row: int | None = None
+    """The row of the column titles, as numbered in Excel; given together with ``columns``."""
+    columns: Mapping[str, int] | None = None
+    """The reviewer's choice of columns: field (``headers.FIELDS``) to 0-based column. With
+    it, the titles are not interpreted at all."""
+    balance_sign: BalanceSign | None = None
+    """Required when amounts come from one balance column, refused otherwise."""
 
 
 class _CellError(ValueError):
@@ -154,6 +207,7 @@ class _State:
     first_seen: dict[tuple[str, str], int] = field(default_factory=dict)
     totals: list[_Totals] = field(default_factory=list)
     blank_rows: list[int] = field(default_factory=list)
+    no_amount_rows: list[int] = field(default_factory=list)
 
     def note(self, row: int | None, message: str) -> None:
         self.notes.append(IngestNote(row=row, message=message))
@@ -168,45 +222,179 @@ class _State:
 # --- Reading and finding the header -------------------------------------------
 
 
-def _read_csv_with_header(path: Path, encoding: str) -> tuple[RawSheet, HeaderMap, str]:
-    """Try each allowed delimiter; exactly one must yield a header row."""
+def _read_csv_with_header(path: Path, encoding: str) -> tuple[RawSheet, HeaderMap | None, str]:
+    """Try each allowed delimiter; exactly one must yield a header row. A delimiter whose
+    titles name a field twice (opening and closing "Debit") is a candidate too, as a worksheet
+    is: its header is None, and only the reviewer's columns can read it."""
     text = decode_csv(path, encoding)
-    found: list[tuple[RawSheet, HeaderMap, str]] = []
+    found: list[tuple[RawSheet, HeaderMap | None, str]] = []
     problems: list[Exception] = []
     for delimiter in CSV_DELIMITERS:
         try:
             sheet = read_csv(text, delimiter)
             found.append((sheet, find_header([r.cells for r in sheet.rows]), delimiter))
-        except (ReadError, HeaderError) as exc:
+        except HeaderError as exc:
+            problems.append(exc)
+            if "ambiguous" in str(exc):
+                found.append((sheet, None, delimiter))
+        except ReadError as exc:
             problems.append(exc)
     if len(found) == 1:
         return found[0]
     if found:
         names = ", ".join(DELIMITER_NAMES[d] for _, _, d in found)
         raise ReadError(f"a header row is found with more than one delimiter ({names})")
-    ambiguous = [p for p in problems if "ambiguous" in str(p)]
-    if ambiguous:
-        raise ambiguous[0]
     raise HeaderError(
         "no header row found with a comma, semicolon or tab delimiter: need columns for "
         "account code, account name, debit and credit (English, French or Arabic headers)"
     )
 
 
-def _read(path: Path, options: IngestOptions) -> tuple[RawSheet, HeaderMap, list[IngestNote]]:
-    notes: list[IngestNote] = []
-    if check_file(path) == ".csv":
+def _the_trial_balance_sheet(with_data: Sequence[RawSheet]) -> tuple[RawSheet, HeaderMap | None]:
+    """Among several worksheets holding data, the one whose header row is recognised. Two
+    such sheets, or none, is an error naming them: the reviewer names the sheet."""
+    found: list[tuple[RawSheet, HeaderMap | None]] = []
+    for sheet in with_data:
+        if sheet.too_large is not None:
+            continue
+        try:
+            found.append((sheet, find_header([r.cells for r in sheet.rows])))
+        except HeaderError as exc:
+            if "ambiguous" in str(exc):  # its titles are a trial balance's: a candidate
+                found.append((sheet, None))
+    if len(found) == 1:
+        return found[0]
+    if found:
+        names = ", ".join(sheet.name for sheet, _ in found)
+        raise ReadError(
+            f"workbook has {len(found)} sheets that look like a trial balance ({names}); "
+            "name the sheet to read"
+        )
+    names = ", ".join(sheet.name for sheet in with_data)
+    raise ReadError(
+        f"workbook has {len(with_data)} sheets with data ({names}) and none has a header row "
+        "with account code, account name, debit and credit; name the sheet to read"
+    )
+
+
+def _sheet_notes(chosen: RawSheet, sheets: Sequence[RawSheet]) -> list[IngestNote]:
+    """What the reviewer must know about the choice: the sheets not read, a hidden sheet read."""
+    notes = []
+    others = [
+        f"{s.name!r}"
+        + (" (empty)" if not sheets_with_data([s]) else "")
+        + (" (hidden)" if s.hidden else "")
+        for s in sheets
+        if s is not chosen
+    ]
+    if others:
+        message = f"sheet {chosen.name!r} read; sheets not read: {', '.join(others)}"
+        notes.append(IngestNote(row=None, message=message))
+    if chosen.hidden:
+        message = f"sheet {chosen.name!r} is hidden in the workbook"
+        notes.append(IngestNote(row=None, message=message))
+    return notes
+
+
+def _open(
+    path: Path, options: IngestOptions
+) -> tuple[RawSheet, HeaderMap | None, list[IngestNote]]:
+    """The rows to read, the header when finding the rows already found it, and the notes."""
+    suffix = check_file(path)
+    if suffix == ".csv":
         sheet, header, delimiter = _read_csv_with_header(path, options.encoding)
-        notes.append(IngestNote(row=None, message=f"CSV delimiter: {DELIMITER_NAMES[delimiter]}"))
+        note = IngestNote(row=None, message=f"CSV delimiter: {DELIMITER_NAMES[delimiter]}")
+        return sheet, header, [note]
+    sheets = read_xls_sheets(path) if suffix == XLS_SUFFIX else read_excel_sheets(path)
+    with_data = sheets_with_data(sheets)
+    found: HeaderMap | None = None
+    if options.sheet is not None or len(with_data) <= 1:
+        sheet = pick_sheet(sheets, options.sheet)
     else:
-        sheet = read_excel(path, options.sheet)
-        header = find_header([r.cells for r in sheet.rows])
-        notes += [
+        sheet, found = _the_trial_balance_sheet(with_data)
+    notes = _sheet_notes(sheet, sheets)
+    if not sheet.formulas_reported:
+        notes.append(
             IngestNote(
-                row=None, message=f"column {get_column_letter(c + 1)} is hidden in the workbook"
+                row=None,
+                message="old .xls file: formula results cannot be told apart from typed "
+                "values, so they are used without a note per cell",
             )
-            for c in sheet.hidden_columns
-        ]
+        )
+    notes += [
+        IngestNote(row=None, message=f"column {get_column_letter(c + 1)} is hidden in the workbook")
+        for c in sheet.hidden_columns
+    ]
+    return sheet, found, notes
+
+
+def _chosen_header(sheet: RawSheet, options: IngestOptions) -> tuple[HeaderMap, IngestNote]:
+    """The reviewer's own columns, checked: every field known, a whole layout, each column
+    inside the sheet. The titles are quoted in no message; the note names the columns."""
+    columns, row = options.columns, options.header_row
+    if columns is None or row is None:
+        raise HeaderError("the header row and the columns are chosen together: give both")
+    index = next((i for i, r in enumerate(sheet.rows) if r.number == row), None)
+    if index is None:
+        raise HeaderError(f"header row {row} is not in the file")
+    unknown = sorted(set(columns) - set(FIELDS))
+    if unknown:
+        raise HeaderError(f"unknown column field(s): {', '.join(unknown)}")
+    problem = layout_problem(columns)
+    if problem is not None:
+        raise HeaderError(problem)
+    width = max(len(r.cells) for r in sheet.rows)
+    outside = [FIELD_LABELS[f] for f in FIELDS if f in columns and not 0 <= columns[f] < width]
+    if outside:
+        raise HeaderError(f"the column chosen is outside the file for: {', '.join(outside)}")
+    chosen = ", ".join(
+        f"{FIELD_LABELS[f]} = {get_column_letter(columns[f] + 1)}" for f in FIELDS if f in columns
+    )
+    note = IngestNote(row=row, message=f"columns chosen by the reviewer: {chosen}")
+    return HeaderMap(row_index=index, columns=dict(columns)), note
+
+
+def _header(
+    sheet: RawSheet, found: HeaderMap | None, options: IngestOptions
+) -> tuple[HeaderMap, list[IngestNote]]:
+    """The header to read with, and what the reviewer must know about it."""
+    notes: list[IngestNote] = []
+    if options.columns is not None or options.header_row is not None:
+        header, note = _chosen_header(sheet, options)
+        notes.append(note)
+    else:
+        header = found or find_header([r.cells for r in sheet.rows])
+    one_balance = BALANCE_FIELD in header.columns
+    if one_balance and options.balance_sign not in BALANCE_SIGNS:
+        raise HeaderError(
+            "amounts are in one balance column: say whether a positive amount is a debit or "
+            "a credit"
+        )
+    if not one_balance and options.balance_sign is not None:
+        raise HeaderError(
+            "a sign for a balance column was given, but the amounts are in debit and credit columns"
+        )
+    if one_balance:
+        letter = get_column_letter(header.columns[BALANCE_FIELD] + 1)
+        positive, negative = (
+            ("debit", "credit") if options.balance_sign == "debit_positive" else ("credit", "debit")
+        )
+        notes.append(
+            IngestNote(
+                row=None,
+                message=f"amounts read from one balance column ({letter}): a positive amount "
+                f"is a {positive}, a negative amount a {negative}",
+            )
+        )
+    if _one_column(header):
+        letter = get_column_letter(header.columns["code"] + 1)
+        notes.append(
+            IngestNote(
+                row=None,
+                message=f"account code and name read from one column ({letter}): the code is "
+                "the number before the first space, the name the rest",
+            )
+        )
     header_row = sheet.rows[header.row_index].number
     if header_row > 1:
         notes.append(
@@ -215,7 +403,7 @@ def _read(path: Path, options: IngestOptions) -> tuple[RawSheet, HeaderMap, list
                 message=f"header found on row {header_row}; the rows above it were skipped",
             )
         )
-    return sheet, header, notes
+    return header, notes
 
 
 # --- Cells ----------------------------------------------------------------------
@@ -347,22 +535,70 @@ def _signed_columns(
     return new_debit, new_credit
 
 
+def _from_balance(balance: Decimal, sign: BalanceSign | None) -> tuple[Decimal, Decimal]:
+    """One signed balance as (debit, credit): the amount on its side, zero on the other."""
+    signed = balance if sign == "debit_positive" else -balance
+    zero = Decimal(0)
+    return (signed, zero) if signed > 0 else (zero, -signed if signed < 0 else zero)
+
+
+def _amounts(state: _State, raw: RawRow, places: int) -> tuple[Decimal, Decimal]:
+    """The row's (debit, credit), from the two columns or from the one balance column."""
+    n = raw.number
+    if BALANCE_FIELD in state.header.columns:
+        cell = state.cell(raw, BALANCE_FIELD)
+        if _is_blank(cell):
+            state.no_amount_rows.append(n)
+        balance = _amount(cell, "balance", places, state, n)
+        return _from_balance(balance, state.options.balance_sign)
+    debit_cell, credit_cell = state.cell(raw, "debit"), state.cell(raw, "credit")
+    if _is_blank(debit_cell) and _is_blank(credit_cell):
+        state.no_amount_rows.append(n)
+    debit = _amount(debit_cell, "debit", places, state, n)
+    credit = _amount(credit_cell, "credit", places, state, n)
+    return _signed_columns(debit, credit, state, n)
+
+
+def _one_column(header: HeaderMap) -> bool:
+    """The code and the name are chosen in the same column: each cell holds both."""
+    return "code" in header.columns and header.columns.get("name") == header.columns["code"]
+
+
+def _code_and_name_cells(state: _State, raw: RawRow) -> tuple[object, object]:
+    """The row's code and name cells; split from one cell when they share a column."""
+    code, name = state.cell(raw, "code"), state.cell(raw, "name")
+    if not _one_column(state.header) or _is_blank(code):
+        return code, name
+    match = CODE_AND_NAME.match(code) if isinstance(code, str) else None
+    if match is None:
+        raise _CellError(
+            "the account code and name are read from one column, but this cell does not "
+            "start with a code followed by a name"
+        )
+    return match.group(1), match.group(2)
+
+
 def _parse_row(state: _State, raw: RawRow) -> None:
     n = raw.number
     problems = _formula_checks(state, raw)
     parsed: dict[str, object] = {}
+    try:
+        cells = dict(zip(("code", "name"), _code_and_name_cells(state, raw), strict=True))
+    except _CellError as exc:
+        problems.append(str(exc))
+        cells = {}
     for name, reader in (("account_code", _account_code), ("account_name", _account_name)):
         source = "code" if name == "account_code" else "name"
+        if not cells:
+            break
         try:
-            parsed[name] = reader(state.cell(raw, source), state, n)
+            parsed[name] = reader(cells[source], state, n)
         except _CellError as exc:
             problems.append(str(exc))
     try:
         currency = _currency(state.cell(raw, "currency"), state, n)
         places = minor_unit(currency)
-        debit = _amount(state.cell(raw, "debit"), "debit", places, state, n)
-        credit = _amount(state.cell(raw, "credit"), "credit", places, state, n)
-        parsed["debit"], parsed["credit"] = _signed_columns(debit, credit, state, n)
+        parsed["debit"], parsed["credit"] = _amounts(state, raw, places)
         parsed["currency"] = currency
     except ValueError as exc:  # _CellError, or an unsupported currency
         problems.append(str(exc))
@@ -464,7 +700,11 @@ def _check_totals(state: _State) -> None:
         return
     sum_debit = sum((r.debit for r in state.rows), Decimal(0))
     sum_credit = sum((r.credit for r in state.rows), Decimal(0))
-    if (debit, credit) != (sum_debit, sum_credit):
+    expected = (sum_debit, sum_credit)
+    if BALANCE_FIELD in state.header.columns:  # one figure: the net, in the file's own sign
+        net = sum_debit - sum_credit
+        expected = (net if state.options.balance_sign == "debit_positive" else -net, Decimal(0))
+    if (debit, credit) != expected:
         state.errors.append(
             f"row {totals.row}: totals row does not equal the sum of the account rows "
             "(truncated export?)"
@@ -473,14 +713,20 @@ def _check_totals(state: _State) -> None:
     state.note(totals.row, "totals row skipped; it matches the sum of the account rows")
 
 
+def _totals(state: _State, raw: RawRow) -> _Totals:
+    """The totals row's figures. In a one-balance-column file there is one: the net of the
+    account rows, kept in the debit slot and compared with that net by ``_check_totals``."""
+    if BALANCE_FIELD in state.header.columns:
+        return _Totals(raw.number, state.cell(raw, BALANCE_FIELD), None)
+    return _Totals(raw.number, state.cell(raw, "debit"), state.cell(raw, "credit"))
+
+
 def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
     for raw in rows:
         if all(_is_blank(cell) for cell in raw.cells):
             state.blank_rows.append(raw.number)
         elif _is_totals_row(state, raw):
-            state.totals.append(
-                _Totals(raw.number, state.cell(raw, "debit"), state.cell(raw, "credit"))
-            )
+            state.totals.append(_totals(state, raw))
         elif _subtotal_label(state, raw) is not None:
             state.errors.append(
                 f"row {raw.number}: looks like a subtotal row; subtotal rows are not "
@@ -490,6 +736,9 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
             _parse_row(state, raw)
     if state.blank_rows:
         state.note(None, f"blank rows skipped: {', '.join(map(str, state.blank_rows))}")
+    if state.no_amount_rows:
+        rows_listed = ", ".join(map(str, state.no_amount_rows))
+        state.note(None, f"rows with no amount, read as zero: {rows_listed}")
     if not state.rows and not state.errors:
         state.errors.append("no account rows found below the header")
     if state.rows:
@@ -529,17 +778,23 @@ def load_trial_balance(
     """Read a CSV or Excel trial balance. Raises ``IngestError`` listing every problem."""
     opts = options or IngestOptions()
     try:
-        sheet, header, notes = _read(Path(path), opts)
+        sheet, found, notes = _open(Path(path), opts)
     except (ReadError, HeaderError) as exc:
         raise IngestError([str(exc)]) from exc
-    state = _State(header=header, options=opts, notes=notes)
+    name = sheet.name or None
+    try:
+        header, header_notes = _header(sheet, found, opts)
+    except HeaderError as exc:
+        raise IngestError([str(exc)], sheet=name) from exc
+    state = _State(header=header, options=opts, notes=notes + header_notes)
     _parse_rows(state, sheet.rows[header.row_index + 1 :])
     if state.errors:
-        raise IngestError(state.errors)
+        raise IngestError(state.errors, sheet=name)
     try:
         tb = TrialBalance(
             entity=entity, period_start=period_start, period_end=period_end, rows=tuple(state.rows)
         )
     except ValidationError as exc:
         raise IngestError([e["msg"] for e in exc.errors()]) from exc
-    return IngestResult(trial_balance=tb, notes=tuple(state.notes))
+    key = layout_key([r.cells for r in sheet.rows], header.row_index)
+    return IngestResult(trial_balance=tb, notes=tuple(state.notes), layout_key=key)

@@ -17,6 +17,8 @@ APPROVED_RUNTIME = frozenset(
         # Increment 5 (approved 29 Oct 2026): the local review server.
         "fastapi",
         "uvicorn",
+        # Increment 8 (approved 21 Nov 2026): reading old .xls trial balances.
+        "xlrd",
     }
 )
 

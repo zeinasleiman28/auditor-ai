@@ -8,7 +8,7 @@ that has no decision and is not dormant; dormant accounts are excluded exactly a
 ``ReviewSession.items`` excludes them.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -16,6 +16,17 @@ from enum import StrEnum
 from auditor_ai.mapping import RULE_PREFIX, ChartRules
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review import ReviewSession
+from auditor_ai.web.wording import (
+    CHANGED_SINCE_LAST_PERIOD,
+    SAME_AS_LAST_PERIOD,
+    UNSURE,
+    Certainty,
+    explanation,
+    plain_reason,
+    plain_violation,
+    suggested_by,
+    why_not_automatic,
+)
 
 
 class QueueStatus(StrEnum):
@@ -54,6 +65,25 @@ class QueueRow:
     hard_flags: int
     rationale: str | None
     abstain_reason: str | None
+    certainty: str | None = None
+    """"Sure", "Fairly sure" or "Unsure" from the score (``wording.Certainty``); None without
+    a suggestion. The page shows the word, never the score."""
+    reasons: tuple[str, ...] = ()
+    """The flags as plain sentences, in the flags' order."""
+    why_not_automatic: str | None = None
+    """One line for a sure suggestion that still waits for the accountant."""
+    suggested_by: str = ""
+    explanation: str | None = None
+    """The AI's own words, last year's approval, or the reviewer's note."""
+    pinned: bool = False
+    """Needs an individual decision (UI rule 4): no suggestion, the AI unsure, a rule broken, a
+    balance that changed side since last year. Excluded from group and bulk approval."""
+    line_order: int | None = None
+    """The suggested line's position in the taxonomy, for grouping the queue by line."""
+    period_mark: str | None = None
+    """For an account that had a line last period and has one now: "Same as last period" or
+    "Changed since last period". None for a new account, an account with no line, and a client
+    with no saved period."""
 
 
 @dataclass(frozen=True)
@@ -63,16 +93,34 @@ class LineOption:
     line_id: str
     title: str
     violates: tuple[str, ...]
+    reason: str | None = None
+    """The first objection in plain words, for the picker."""
 
 
-def _text(amount: Decimal) -> str:
+def amount_text(amount: Decimal) -> str:
+    """A ``Decimal`` as the page shows it: its exact digits, nothing rounded."""
     return format(amount, "f")
 
 
-def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
-    """One row per non-dormant TB account, in TB order."""
+def _period_mark(line_id: str | None, last_line: str | None) -> str | None:
+    if line_id is None or last_line is None:
+        return None
+    return SAME_AS_LAST_PERIOD if line_id == last_line else CHANGED_SINCE_LAST_PERIOD
+
+
+def build_queue(
+    session: ReviewSession,
+    rules: ChartRules,
+    certainty: Certainty | None = None,
+    last_lines: Mapping[str, str] | None = None,
+) -> list[QueueRow]:
+    """One row per non-dormant TB account, in TB order, with its plain words. ``last_lines``
+    is the line each account had in the client's last signed period, by code, when known."""
+    cert = certainty or Certainty.from_settings()
+    last = last_lines or {}
     by_code = {d.account.code: d for d in session.decisions}
     lines = session.taxonomy.lines_by_id()
+    order = {line_id: i for i, line_id in enumerate(lines)}
     sides: dict[str, list[tuple[Decimal, Decimal]]] = {}
     names: dict[str, str] = {}
     amounts: dict[str, list[AmountView]] = {}
@@ -80,7 +128,7 @@ def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
         sides.setdefault(row.account_code, []).append((row.debit, row.credit))
         names.setdefault(row.account_code, row.account_name)
         amounts.setdefault(row.account_code, []).append(
-            AmountView(row.currency, _text(row.debit), _text(row.credit))
+            AmountView(row.currency, amount_text(row.debit), amount_text(row.credit))
         )
     rows = []
     for code, pairs in sides.items():
@@ -88,6 +136,12 @@ def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
         if decision is None and all(debit == credit for debit, credit in pairs):
             continue  # dormant, exactly as ReviewSession.items()
         line = lines.get(decision.target_line_id) if decision is not None else None
+        word = cert.word(decision.confidence) if decision is not None else None
+        reasons = (
+            [plain_reason(f, decision, session.taxonomy, cert) for f in decision.flags]
+            if decision is not None
+            else []
+        )
         rows.append(
             QueueRow(
                 code=code,
@@ -112,6 +166,18 @@ def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
                 ),
                 rationale=decision.rationale if decision is not None else None,
                 abstain_reason=session.abstained.get(code),
+                certainty=word,
+                reasons=tuple(r.text for r in reasons),
+                why_not_automatic=(
+                    why_not_automatic(decision, word, reasons) if decision is not None else None
+                ),
+                suggested_by=suggested_by(decision, session.reviewer),
+                explanation=explanation(decision) if decision is not None else None,
+                pinned=decision is None or word == UNSURE or any(r.pins for r in reasons),
+                line_order=(order.get(decision.target_line_id) if decision is not None else None),
+                period_mark=_period_mark(
+                    decision.target_line_id if decision is not None else None, last.get(code)
+                ),
             )
         )
     return rows
@@ -172,7 +238,9 @@ def line_options(
 ) -> list[LineOption]:
     """Every leaf line whose id or title contains ``q``, with the rules' objections."""
     lines = session.taxonomy.lines_by_id()
-    return [
-        LineOption(line_id, lines[line_id].title, tuple(rules.violations(code, line_id)))
-        for line_id in session.leaf_lines(q)
-    ]
+    options = []
+    for line_id in session.leaf_lines(q):
+        violates = tuple(rules.violations(code, line_id))
+        reason = plain_violation(violates[0]) if violates else None
+        options.append(LineOption(line_id, lines[line_id].title, violates, reason))
+    return options

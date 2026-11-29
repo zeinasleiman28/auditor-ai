@@ -1,0 +1,4 @@
+# This folder holds fabricated trial balances only: no client data.
+# The evaluation runner writes its per-account error file (evals/errors/) only for a
+# dataset folder that holds this file with exactly "synthetic: true".
+synthetic: true

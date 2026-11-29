@@ -5,9 +5,11 @@ import json
 import re
 import shutil
 import socket
+import subprocess
+import sys
 import urllib.error
 from collections.abc import Iterator
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +19,23 @@ from openpyxl import Workbook, load_workbook
 from auditor_ai import cli as cli_module
 from auditor_ai.cli import EXIT_BLOCKED, EXIT_INGEST, EXIT_READY, EXIT_USAGE, build_parser, main
 from auditor_ai.config import Settings, get_settings
-from auditor_ai.mapping import LLMError, LLMErrorKind, LLMReply, LLMRequest, LLMUsage, MappingStore
+from auditor_ai.domain import AccountRef, MappingDecision, MappingSource, MappingStatus
+from auditor_ai.ingest import load_trial_balance
+from auditor_ai.mapping import (
+    LLMError,
+    LLMErrorKind,
+    LLMReply,
+    LLMRequest,
+    LLMUsage,
+    MappingStore,
+    SavedMappingsError,
+)
 from auditor_ai.mapping import anthropic_client as adapter_module
 from auditor_ai.mapping import local_client as local_client_module
 from auditor_ai.observability import ALLOWED_KEYS
 from auditor_ai.review import ReleaseStore, read_from
 from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
+from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
 SMALL = FIXTURES / "tb_small_usd.csv"
@@ -93,6 +106,34 @@ def test_ingest_without_notes_says_so(tmp_path: Path) -> None:
     code, out, _ = run("ingest", str(path), *COMMON, "--currency", "USD")
     assert code == EXIT_READY, out
     assert "No notes" in out
+
+
+def test_ingest_reads_one_balance_column_only_when_told_its_sign(tmp_path: Path) -> None:
+    path = tmp_path / "signed.csv"
+    path.write_text("code,name,balance\n512,Bank,100\n101,Capital,-100\n", encoding="utf-8")
+    code, out, err = run("ingest", str(path), *COMMON, "--currency", "USD")
+    assert code == EXIT_INGEST
+    assert "say whether a positive amount is a debit or a credit" in err
+    code, out, err = run(
+        "ingest", str(path), *COMMON, "--currency", "USD", "--balance-sign", "credit_positive"
+    )
+    assert code == EXIT_READY, err
+    assert "USD: debits 100, credits 100" in out
+    assert "a positive amount is a credit, a negative amount a debit" in out
+
+
+def test_ingest_names_the_worksheet_of_a_workbook_problem(tmp_path: Path) -> None:
+    book = Workbook()
+    book.worksheets[0].append(["free text"])
+    sheet = book.create_sheet("TB 2025")
+    sheet.append(["Account Code", "Account Name", "Debit", "Credit"])
+    sheet.append(["512", "Bank", "100.00", ""])
+    path = tmp_path / "two-sheets.xlsx"
+    book.save(path)
+    code, _, err = run("ingest", str(path), *COMMON, "--currency", "USD")
+    assert code == EXIT_INGEST
+    assert "1 problem(s) in the trial balance file (sheet 'TB 2025'):" in err
+    assert "does not balance: USD" in err
 
 
 def test_ingest_errors_go_to_stderr_with_exit_2() -> None:
@@ -245,6 +286,56 @@ def review(answers: list[str], *argv: str) -> tuple[int, str, str]:
 
 
 REVIEW_ARGS = ("review", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal")
+
+
+@pytest.mark.parametrize("interrupt_after", ["mappings.yaml", ".statements.json", ".signoff.yaml"])
+def test_interrupted_signoff_can_restart_and_publish_once(
+    private_dir: Path, truth_file: Path, interrupt_after: str
+) -> None:
+    """Kill the writer after a real file write. No finally block can clean up for it."""
+    child = """
+import os, sys
+from auditor_ai import cli
+from auditor_ai.config import Settings
+from auditor_ai.review import store
+Settings.model_config["env_file"] = None
+boundary = sys.argv.pop(1)
+write = store._write_atomic
+def interrupted(path, text):
+    write(path, text)
+    if path.name.endswith(boundary):
+        os._exit(76)
+store._write_atomic = interrupted
+sys.exit(cli.main())
+"""
+    args = (*REVIEW_ARGS, "--reviewer", "Zeina", "--mappings", str(truth_file))
+    stopped = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", child, interrupt_after, *args],
+        input="y\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert stopped.returncode == 76, stopped.stderr
+    store = MappingStore.from_settings()
+    releases = ReleaseStore.from_settings()
+    assert releases.periods("sample_sal") == []
+    assert store.load_latest("sample_sal") is None
+    code, out, _ = run("run", *REVIEW_ARGS[1:])
+    assert code == EXIT_BLOCKED
+    assert "No saved mappings" in out
+    code, _, err = review(["y"], *args)
+    assert code == EXIT_READY, err
+    period = date(2025, 12, 31)
+    assert releases.periods("sample_sal") == store.periods("sample_sal") == [period]
+    release = releases.load("sample_sal", period)
+    assert release.signoff.mapping_version == store.load("sample_sal", period).version
+    assert release.statements.profit == 44000
+    code, _, err = review(["y"], *args)
+    assert code == EXIT_USAGE
+    assert "never overwritten" in err
+    assert release == releases.load("sample_sal", period)
 
 
 def test_review_signs_off_saves_and_exports(
@@ -790,6 +881,9 @@ def fake_local_server(monkeypatch: pytest.MonkeyPatch) -> FakeLocalServer:
     server = FakeLocalServer()
     monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
     monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    # These tests count one request for the 19 accounts: the request size they were written
+    # for, set here now that the local default is 10 (increment 7).
+    monkeypatch.setenv("AUDITOR_AI_LLM_BATCH_SIZE", "40")
     monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
     return server
 
@@ -815,6 +909,7 @@ def test_local_server_down_leaves_every_account_unproposed(
 
     monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
     monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setenv("AUDITOR_AI_LLM_BATCH_SIZE", "40")  # one request, as this test counts
     monkeypatch.setattr(local_client_module, "_HTTP_ONLY", Down())
     code, out, err = run(
         "run", str(SMALL), *COMMON, "--currency", "USD", "--client", "sample_sal", "--agent"
@@ -864,6 +959,19 @@ SERVE_ARGS = (
     "--reviewer",
     "Zeina",
 )
+
+
+@pytest.fixture(autouse=True)
+def default_port_is_never_probed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests that keep the default port pass while the real app holds 8765 on this
+    computer. The busy-port tests use a port of their own, so they still run the real check."""
+    real = cli_module._check_port_is_free
+
+    def check(host: str, port: int) -> None:
+        if port != 8765:
+            real(host, port)
+
+    monkeypatch.setattr(cli_module, "_check_port_is_free", check)
 
 
 @pytest.fixture
@@ -1184,3 +1292,589 @@ def test_a_metrics_file_that_cannot_be_written_is_reported_not_raised(
     assert len(summary_lines(err)) == 1
     assert f"metrics: could not write {target}" in err
     assert not target.exists()
+
+
+# --- serve without a file (increment 6) ---------------------------------------------------------
+
+
+def test_serve_without_a_file_starts_an_empty_workspace(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda ws: given.append(ws) or object())
+    runner = RecordingRunner()
+    code, out, err = serve(runner, "serve", "--port", "9002")
+    assert code == EXIT_BLOCKED, err  # served, nothing signed
+    assert len(runner.calls) == 1
+    assert runner.calls[0][1]["port"] == 9002
+    (workspace,) = given
+    assert workspace.status().phase.value == "empty"
+    assert workspace.state is None
+    assert workspace.pipeline is not None
+    url = next(line for line in out.splitlines() if line.startswith("Review queue: "))
+    assert url.startswith("Review queue: http://127.0.0.1:9002/#token=")
+    assert no_real_browser == [url.removeprefix("Review queue: ")]
+    assert "Read " not in out  # no file was read
+    assert summary_lines(err) == []
+
+
+def test_an_uploaded_review_is_saved_in_the_private_folder_a_file_argument_is_not(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), "serve", "--no-browser")
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser")
+    workspace, with_file = given
+    assert workspace.saves_to.path == private_dir / "review-in-progress.json"
+    assert with_file.saves_to is None  # the command-line path is not saved as it goes
+    assert not private_dir.exists()  # nothing is written until there is a review
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--entity", "X"],
+        ["--period-start", "2025-01-01"],
+        ["--currency", "USD"],
+        ["--client", "demo"],
+        ["--reviewer", "Zeina"],
+        ["--sheet", "TB"],
+        ["--no-parent-detection"],
+        ["--number-format", "1 234,50"],
+        ["--encoding", "cp1256"],
+    ],
+)
+def test_serve_without_a_file_refuses_the_per_file_options(
+    capsys: pytest.CaptureFixture[str], extra: list[str]
+) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["serve", "--no-browser", *extra])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert extra[0] in err
+    assert "start screen" in err
+
+
+def test_serve_with_a_file_still_requires_the_per_file_options(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for omit in ("--entity", "--period-start", "--period-end", "--client", "--reviewer"):
+        argv = list(SERVE_ARGS)
+        at = argv.index(omit)
+        del argv[at : at + 2]
+        with pytest.raises(SystemExit) as exc:
+            main(argv)
+        assert exc.value.code == 2
+        assert omit in capsys.readouterr().err
+
+
+def test_serve_without_a_file_refuses_a_non_loopback_host(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    runner = RecordingRunner()
+    code, out, err = serve(runner, "serve", "--no-browser", "--host", "0.0.0.0")  # noqa: S104 (refused)
+    assert code == EXIT_USAGE
+    assert "loopback" in err
+    assert runner.calls == []
+    assert "#token=" not in out
+
+
+def test_serve_without_a_file_checks_the_backend_before_the_url(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    runner = RecordingRunner()
+    code, out, err = serve(runner, "serve", "--agent", "--no-browser")  # backend none
+    assert code == EXIT_USAGE
+    assert "the agent cannot run" in err
+    assert runner.calls == []
+    assert "#token=" not in out
+    assert "Review queue:" not in out
+
+
+def test_upload_builds_the_same_decisions_as_serve_with_the_file(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor_ai.web.state import UploadForm  # noqa: PLC0415 (the increment-6 form)
+
+    fake_backend(monkeypatch, GuessingAdapter())
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), *SERVE_ARGS, "--no-browser", "--agent")
+    serve(RecordingRunner(), "serve", "--no-browser", "--agent")
+    with_file, workspace = given
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+    seen: list[tuple[int, int]] = []
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda d, t: seen.append((d, t))
+    )
+
+    def key(state: Any) -> list[tuple[str, str, str]]:
+        return sorted(
+            (d.account.code, d.status.value, d.target_line_id) for d in state.session.decisions
+        )
+
+    assert key(uploaded) == key(with_file)
+    assert len(key(uploaded)) == 19
+    assert uploaded.token == workspace.token
+    assert uploaded.file_name == "tb_small_usd.csv"
+    assert uploaded.session.reviewer == "Zeina"
+    assert uploaded.session.client_id == "sample_sal"
+    assert uploaded.propose_summary == with_file.propose_summary
+    assert len(uploaded.notes) == len(with_file.notes) == 3
+    assert uploaded.agent_ran is True
+    assert uploaded.metrics is not None
+    assert uploaded.metrics.total_accounts == 19
+    assert seen[0] == (0, 19)
+    assert seen[-1] == (19, 19)
+
+
+def test_a_saved_review_resumes_as_the_upload_built_it(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the saved file holds is enough for the command line's pipeline to rebuild the
+    review as it opened (increment 7): no model call, no file to read again."""
+    from auditor_ai.web.state import UploadForm, snapshot  # noqa: PLC0415
+
+    fake_backend(monkeypatch, GuessingAdapter())
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), "serve", "--no-browser", "--agent")
+    (workspace,) = given
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda done, total: None
+    )
+    monkeypatch.setattr(  # resuming must not ask the model again
+        adapter_module.AnthropicClient, "from_settings", classmethod(lambda cls, s=None: 1 / 0)
+    )
+    resumed = workspace.pipeline.resume(snapshot(uploaded), token="a-new-key")  # noqa: S106
+    assert resumed.session.decisions == uploaded.session.decisions
+    assert resumed.proposals == uploaded.proposals
+    assert len(resumed.proposals) == 19
+    assert resumed.session.tb == uploaded.session.tb
+    assert (resumed.session.reviewer, resumed.session.client_id) == ("Zeina", "sample_sal")
+    assert resumed.session.abstained == uploaded.session.abstained
+    assert resumed.session.prior is None
+    assert resumed.session.rules is uploaded.session.rules
+    assert resumed.notes == uploaded.notes
+    assert len(resumed.notes) == 3
+    assert resumed.file_name == "tb_small_usd.csv"
+    assert resumed.propose_summary == uploaded.propose_summary
+    assert (resumed.agent_ran, resumed.saved_found) == (True, False)
+    assert resumed.token == "a-new-key"  # noqa: S105
+    assert resumed.metrics is None  # the run's timings are not part of the saved review
+    assert resumed.events.all() == ()  # the caller re-applies the recorded actions
+    assert resumed.export_path is None
+
+
+def upload_pipeline(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any]:
+    """``serve`` with no file: its workspace, and the form of the 2025 sample."""
+    from auditor_ai.web.state import UploadForm  # noqa: PLC0415
+
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    serve(RecordingRunner(), "serve", "--no-browser", "--port", str(free_port()))
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+    return given[0], form
+
+
+def save_last_period(lines: dict[str, str]) -> None:
+    """The client's saved mappings for 2024, as a sign-off of that period would leave them."""
+    from auditor_ai.ingest import IngestOptions  # noqa: PLC0415
+    from auditor_ai.mapping import Approval, save_final_mappings  # noqa: PLC0415
+
+    tb = load_trial_balance(
+        SMALL,
+        entity="Sample Trading SAL",
+        period_start=date(2024, 1, 1),
+        period_end=date(2024, 12, 31),
+        options=IngestOptions(currency="USD"),
+    ).trial_balance
+    names = {r.account_code: r.account_name for r in tb.rows}
+    decisions = [
+        MappingDecision(
+            account=AccountRef(code=code, name=names[code]),
+            target_line_id=line,
+            confidence=1.0,
+            rationale="signed last year",
+            source=MappingSource.HUMAN,
+            status=MappingStatus.APPROVED,
+        )
+        for code, line in lines.items()
+    ]
+    approval = Approval.model_validate({"by": "Zeina", "at": "2025-03-01T10:00:00+02:00"})
+    taxonomy = load_framework("ifrs_full")
+    # A complete release from the older, flat-file layout remains reusable.
+    mappings = save_final_mappings(decisions, tb, "sample_sal", taxonomy, approval)
+    MappingStore.from_settings().save(mappings)
+    session = cli_module.ReviewSession(tb, decisions, taxonomy, "Zeina", "sample_sal")
+    released = session.release()
+    assert released.statements is not None
+    signoff = session.sign_off(released, mappings, approval.at)
+    ReleaseStore.from_settings().save(released.statements, signoff)
+
+
+def test_an_upload_for_a_known_client_knows_last_periods_lines(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Increment 7, step 5: the review can say "Same as last period" because the pipeline
+    hands over the line each account had in the client's last saved period."""
+    from auditor_ai.web.state import snapshot  # noqa: PLC0415
+
+    truth = load_truth(FIXTURES / f"tb_small_usd{TRUTH_SUFFIX}").mappings
+    save_last_period(dict(truth))
+    workspace, form = upload_pipeline(monkeypatch)
+    assert workspace.releases.root == private_dir / "releases"
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda done, total: None
+    )
+    assert uploaded.last_lines == dict(truth)
+    assert uploaded.saved_found is True
+    assert len(uploaded.session.decisions) == 19  # every account reused from last period
+    resumed = workspace.pipeline.resume(snapshot(uploaded), token="a-new-key")  # noqa: S106
+    assert resumed.last_lines == dict(truth)
+
+
+def test_an_orphan_from_an_older_failed_signoff_is_never_reused(private_dir: Path) -> None:
+    truth = load_truth(FIXTURES / f"tb_small_usd{TRUTH_SUFFIX}").mappings
+    save_last_period(dict(truth))
+    period = date(2024, 12, 31)
+    releases = ReleaseStore.from_settings()
+    statements, signoff = releases.paths("sample_sal", period)
+    signoff.unlink()
+    statements.unlink()
+    code, out, _ = run("run", *REVIEW_ARGS[1:])
+    assert code == EXIT_BLOCKED
+    assert "No saved mappings" in out
+
+
+def test_a_first_year_client_has_no_last_period(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, form = upload_pipeline(monkeypatch)
+    result = workspace.pipeline.read(form, SMALL)
+    uploaded = workspace.pipeline.review(
+        form, result, token=workspace.token, progress=lambda done, total: None
+    )
+    assert uploaded.last_lines is None
+    assert uploaded.saved_found is False
+
+
+def test_unreadable_saved_mappings_are_the_accountants_decision_not_a_crash(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A damaged file for last period stops the upload with its own error; the accountant may
+    then ask for the review without it, and that choice survives a resume."""
+    from auditor_ai.web.events import ReviewEvent  # noqa: PLC0415
+    from auditor_ai.web.state import (  # noqa: PLC0415
+        WITHOUT_LAST_PERIOD,
+        LastPeriodUnreadableError,
+        snapshot,
+    )
+
+    damaged = private_dir / "mappings" / "sample_sal" / "2024-12-31.yaml"
+    damaged.parent.mkdir(parents=True)
+    damaged.write_text("entries: [", encoding="utf-8")
+    workspace, form = upload_pipeline(monkeypatch)
+    result = workspace.pipeline.read(form, SMALL)
+    with pytest.raises(LastPeriodUnreadableError):
+        workspace.pipeline.review(form, result, token=workspace.token, progress=lambda d, t: None)
+    seen: list[tuple[int, int]] = []
+    without = workspace.pipeline.review_without_last_period(
+        form, result, token=workspace.token, progress=lambda d, t: seen.append((d, t))
+    )
+    assert without.last_lines is None
+    assert without.saved_found is False
+    assert without.session.decisions == []  # no AI in this run: every account is still open
+    assert "could not be read and were not used" in without.propose_summary
+    assert "sample_sal" in without.propose_summary  # which client
+    assert seen[-1] == (19, 19)
+    assert without.file_name == "tb_small_usd.csv"
+    # Resumed later: the damaged file is still there and is still not read.
+    now = datetime(2026, 11, 14, 9, 0, tzinfo=UTC)
+    without.events.append(ReviewEvent(now, "Zeina", WITHOUT_LAST_PERIOD, "", None, None, None))
+    resumed = workspace.pipeline.resume(snapshot(without), token="a-new-key")  # noqa: S106
+    assert resumed.last_lines is None
+    # Without that recorded choice a resume reads last period again, and says so.
+    without.events = type(without.events)()
+    with pytest.raises(SavedMappingsError):
+        workspace.pipeline.resume(snapshot(without), token="a-new-key")  # noqa: S106
+
+
+def test_unreadable_signed_statements_of_last_period_are_not_that_choice(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Going on without last period's *choices* is offered; going on without last period's
+    signed *statements* would silently skip the year-over-year check, so it is not."""
+    from auditor_ai.review import ReleaseStoreError  # noqa: PLC0415
+    from auditor_ai.web.state import LastPeriodUnreadableError  # noqa: PLC0415
+
+    statements = private_dir / "releases" / "sample_sal" / "2024-12-31.statements.json"
+    statements.parent.mkdir(parents=True)
+    statements.write_text("{", encoding="utf-8")
+    workspace, form = upload_pipeline(monkeypatch)
+    result = workspace.pipeline.read(form, SMALL)
+    with pytest.raises(ReleaseStoreError) as refused:
+        workspace.pipeline.review(form, result, token=workspace.token, progress=lambda d, t: None)
+    assert not isinstance(refused.value, LastPeriodUnreadableError)
+
+
+def test_serve_without_a_file_prints_the_summary_line_for_the_uploaded_run(
+    private_dir: Path, no_real_browser: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from auditor_ai.web.state import UploadForm  # noqa: PLC0415 (the increment-6 form)
+
+    fake_backend(monkeypatch, GuessingAdapter())
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    form = UploadForm(
+        file_name="tb_small_usd.csv",
+        entity="Sample Trading SAL",
+        period_start=date(2025, 1, 1),
+        period_end=date(2025, 12, 31),
+        currency="USD",
+        client_id="sample_sal",
+        reviewer="Zeina",
+    )
+
+    def uploads_then_stops(app: Any, **kwargs: Any) -> None:
+        (workspace,) = given
+        assert workspace.claim(form.file_name)
+        result = workspace.pipeline.read(form, SMALL)
+        workspace.finish(
+            workspace.pipeline.review(
+                form, result, token=workspace.token, progress=workspace.progress
+            )
+        )
+
+    target = tmp_path / "metrics.json"
+    code, _, err = serve(
+        uploads_then_stops, "serve", "--no-browser", "--agent", "--metrics-out", str(target)
+    )
+    assert code == EXIT_BLOCKED  # ready, not signed
+    (line,) = summary_lines(err)
+    assert line.startswith("agent: 19 accounts, 19 proposed")
+    assert err.rstrip().splitlines()[-1].startswith("agent: ")
+    assert json.loads(target.read_text(encoding="utf-8"))["trace_id"] == line.rsplit(" ", 1)[1]
+    assert "Sample Trading" not in err
+    assert "tb_small_usd" not in err
+
+
+def test_serve_without_a_file_exits_0_when_the_uploaded_session_signed_off(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+
+    def signs_off(app: Any, **kwargs: Any) -> None:
+        state = type("State", (), {"signed": object(), "metrics": None})()
+        given[0].finish(state)
+
+    assert main(["serve", "--no-browser"], out=io.StringIO(), runner=signs_off) == EXIT_READY
+
+
+def free_port() -> int:
+    """A port nothing listens on, so a test never depends on 8765 being free."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_serve_without_a_file_exits_0_when_a_review_was_signed_before_a_new_one_started(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Increment 7: after a sign-off the workspace starts over, so the signed review is no
+    longer in it when the program stops; the count of signed reviews decides the exit code."""
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+
+    def signs_off_then_starts_over(app: Any, **kwargs: Any) -> None:
+        state = type("State", (), {"signed": object(), "metrics": None})()
+        given[0].finish(state)
+        assert given[0].start_over() is True
+        assert given[0].state is None
+
+    argv = ["serve", "--no-browser", "--port", str(free_port())]
+    assert main(argv, out=io.StringIO(), runner=signs_off_then_starts_over) == EXIT_READY
+    assert main(argv, out=io.StringIO(), runner=RecordingRunner()) == EXIT_BLOCKED  # none signed
+
+
+def test_the_launcher_path_says_the_program_is_already_open_on_a_busy_port(
+    private_dir: Path, no_real_browser: list[str]
+) -> None:
+    """Increment 7: a second double-click on the desktop shortcut. The first window still
+    holds the port, so the second says, in plain words, that the program is already open, and
+    no key is printed. The developer's line about ports and options is not shown there (the
+    self-check of step 8): the person at that window is the accountant."""
+    runner = RecordingRunner()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        code, out, err = serve(runner, "serve", "--no-browser", "--port", str(port))
+    assert code == EXIT_USAGE
+    assert runner.calls == []
+    assert "#token=" not in out
+    assert err.strip() == (
+        f"{get_settings().app_name} is already open on this computer. Use its browser window, "
+        "or close its black window and start it again."
+    )
+    # A review started with a file argument is the developer's path: no such sentence there.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        port = held.getsockname()[1]
+        code, out, err = serve(runner, *SERVE_ARGS, "--no-browser", "--port", str(port))
+    assert code == EXIT_USAGE
+    assert "already open on this computer" not in err
+    assert f"port {port} is in use" in err  # the developer's line, unchanged
+
+
+# --- First-run checks: what the start screen is told before any upload (increment 7) ---------
+
+
+class ModelList:
+    """A local server asked only which models it has; ``down`` means nothing answers."""
+
+    def __init__(self, names: list[str], *, down: bool = False) -> None:
+        self.names = names
+        self.down = down
+        self.asked: list[str] = []
+
+    def open(self, http: Any, timeout: float) -> FakeBody:
+        self.asked.append(f"{http.get_method()} {http.full_url}")
+        if self.down:
+            raise urllib.error.URLError("connection refused")
+        return FakeBody(json.dumps({"data": [{"id": name} for name in self.names]}).encode())
+
+
+def started_with_the_ai(monkeypatch: pytest.MonkeyPatch, server: ModelList) -> Any:
+    """``serve --agent`` on the local backend, as the desktop launcher starts it."""
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+    monkeypatch.setenv("AUDITOR_AI_LOCAL_LLM_MODEL", "qwen2.5:7b-instruct")
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    code, _, err = serve(
+        RecordingRunner(), "serve", "--agent", "--no-browser", "--port", str(free_port())
+    )
+    assert code == EXIT_BLOCKED, err  # it starts: a model that is down is said on the page
+    return given[0]
+
+
+def test_nothing_is_missing_when_the_ai_answers_and_the_folder_can_be_written(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList(["bge-m3", "qwen2.5:7b-instruct"])
+    workspace = started_with_the_ai(monkeypatch, server)
+    assert server.asked == []  # nothing is asked until the start screen asks
+    assert workspace.setup() == []
+    assert server.asked == ["GET http://127.0.0.1:11434/v1/models"]
+    assert private_dir.is_dir()  # the private folder is there for the first saved review
+    assert list(private_dir.iterdir()) == []  # and the check left nothing in it
+
+
+def test_an_ai_program_that_does_not_answer_is_one_problem(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = started_with_the_ai(monkeypatch, ModelList([], down=True))
+    assert workspace.setup() == ["ai_not_answering"]
+
+
+def test_a_model_that_is_not_downloaded_is_another(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = started_with_the_ai(monkeypatch, ModelList(["llama3:8b"]))
+    assert workspace.setup() == ["ai_not_installed"]
+
+
+def test_a_private_folder_that_cannot_be_written_is_said_first(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    private_dir.parent.mkdir(parents=True, exist_ok=True)
+    private_dir.write_text("a file where the folder should be", encoding="utf-8")
+    workspace = started_with_the_ai(monkeypatch, ModelList([], down=True))
+    assert workspace.setup() == ["folder_not_writable", "ai_not_answering"]
+
+
+def started_with_the_hosted_ai(
+    monkeypatch: pytest.MonkeyPatch, server: ModelList, *, key: str | None
+) -> Any:
+    """``serve --agent`` on the hosted backend; ``key`` is a made-up string, never real."""
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "anthropic")
+    monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
+    monkeypatch.delenv("AUDITOR_AI_LLM_API_KEY", raising=False)
+    if key is not None:
+        monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", key)
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    given: list[Any] = []
+    monkeypatch.setattr(cli_module, "create_app", lambda s: given.append(s) or object())
+    get_settings.cache_clear()
+    code, _, err = serve(
+        RecordingRunner(), "serve", "--agent", "--no-browser", "--port", str(free_port())
+    )
+    assert code == EXIT_BLOCKED, err
+    return given[0]
+
+
+def test_the_hosted_ai_with_no_key_is_said_on_the_start_screen_and_asks_for_no_local_program(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList([], down=True)
+    workspace = started_with_the_hosted_ai(monkeypatch, server, key=None)
+    assert workspace.setup() == ["ai_key_missing"]
+    assert server.asked == []  # the local program is not looked for
+
+
+def test_a_blank_key_is_the_same_as_no_key(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = started_with_the_hosted_ai(monkeypatch, ModelList([], down=True), key="  ")
+    assert workspace.setup() == ["ai_key_missing"]
+
+
+def test_the_hosted_ai_with_a_key_has_nothing_missing_and_asks_for_no_local_program(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList([], down=True)
+    workspace = started_with_the_hosted_ai(monkeypatch, server, key="made-up-key-not-real")
+    assert workspace.setup() == []
+    assert server.asked == []
+
+
+def test_without_the_ai_only_the_folder_is_checked(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = ModelList([], down=True)
+    monkeypatch.setattr(local_client_module, "_HTTP_ONLY", server)
+    workspace, _ = upload_pipeline(monkeypatch)  # serve with no --agent
+    assert workspace.setup() == []
+    assert server.asked == []  # no AI was asked for, so none is looked for

@@ -3,70 +3,231 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Review queue</title>
+<title>Review</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 
 <header class="topbar">
-  <div class="brand"><span class="mark">A</span><span id="brand">Review queue</span></div>
+  <div class="brand"><span class="mark">A</span><span id="brand">Review</span></div>
+  <button class="home-link hidden" id="go-home" type="button">Home</button>
   <div class="vdiv"></div>
   <div class="engagement" id="engagement">
     <b id="eng-entity">Loading</b><span class="sep">·</span><span id="eng-period"></span><span class="sep">·</span>
     <span class="ccy" id="eng-ccy"></span>
   </div>
-  <nav class="nav">
-    <button class="active" id="nav-queue" type="button">Review queue <span class="badge" id="nav-badge">0</span></button>
-    <button id="nav-release" type="button">Release <span class="dot" id="nav-dot"></span></button>
+  <nav class="nav" aria-label="Sections of this engagement">
+    <button id="nav-overview" type="button">Overview</button>
+    <button class="active" id="nav-queue" type="button">Data <span class="badge" id="nav-badge">0</span></button>
+    <button id="nav-issues" type="button">Issues <span class="badge hidden" id="nav-issues-badge">0</span></button>
+    <button id="nav-ask" type="button">Queries</button>
+    <button id="nav-release" type="button">Financial statements <span class="dot" id="nav-dot"></span></button>
   </nav>
   <div class="right">
     <span class="file" id="eng-file"></span>
     <div class="user"><span class="avatar" id="avatar">?</span><span class="name" id="reviewer"></span></div>
+    <button class="btn help-btn" id="help-button" type="button" title="Keyboard shortcuts">?</button>
   </div>
 </header>
+
+<div class="guide" id="guide">Check each account's statement line: approve what is right, change what is not.</div>
 
 <div class="toolbar">
   <div class="tabs" id="tabs"></div>
   <div class="tools">
-    <label class="filter-input"><input id="filter" type="search" placeholder="Filter by code or name" autocomplete="off"><kbd>/</kbd></label>
+    <button class="btn hidden" id="tb-replace" type="button">Replace the trial balance</button>
+    <label class="filter-input"><input id="filter" type="search" placeholder="Find an account by code or name" autocomplete="off"><kbd>/</kbd></label>
   </div>
 </div>
 
 <main class="main" id="main">
   <div class="grid-wrap" id="queue-view">
+    <div class="ai-banner hidden" id="ai-banner" role="alert"></div>
+    <div class="set-aside-note hidden" id="set-aside-note"></div>
     <div class="grid" id="grid">
       <div class="ghead">
-        <div class="cell c"><span class="chk hdr"></span></div>
-        <div class="cell">Code</div><div class="cell">Account name</div><div class="cell c">Cls</div><div class="cell c">Side</div>
-        <div class="cell r">Amount</div><div class="cell">Proposed line</div>
-        <div class="cell r">Conf</div><div class="cell c">Flags</div><div class="cell">Status</div>
+        <div class="cell c"><span class="chk hdr" id="select-all" title="Select every account shown"></span></div>
+        <div class="cell">Code</div><div class="cell">Account</div>
+        <div class="cell r">Amount</div><div class="cell">Goes to</div><div class="cell">Why this needs your check</div>
       </div>
       <div class="rows" id="rows"></div>
     </div>
     <div class="selbar hidden" id="selbar">
       <span><span class="n" id="sel-count">0</span> selected</span><span class="vsep"></span>
-      <button class="btn" id="sel-approve" type="button">Approve <kbd>A</kbd></button>
-      <button class="btn" id="sel-reject" type="button">Reject <kbd>R</kbd></button>
-      <button class="btn" id="sel-copy" type="button">Copy as TSV <kbd>⌃C</kbd></button>
-      <button class="btn" id="sel-clear" type="button">Clear <kbd>Esc</kbd></button>
+      <button class="btn" id="sel-approve" type="button">Approve selected</button>
+      <button class="btn" id="sel-reject" type="button">Reject selected</button>
+      <button class="btn" id="sel-copy" type="button">Copy rows</button>
+      <button class="btn" id="sel-clear" type="button">Clear</button>
     </div>
   </div>
   <aside class="panel detail" id="panel"></aside>
   <section class="release hidden" id="release-view"></section>
+  <section class="overview hidden" id="overview-view">
+    <div class="ask-main">
+      <h2>Overview</h2>
+      <div id="overview-body"></div>
+    </div>
+  </section>
+  <section class="overview hidden" id="import-view">
+    <div class="ask-main">
+      <h2>Import the trial balance</h2>
+      <form id="start-form" autocomplete="off">
+        <label class="drop" id="drop">
+          <input id="f-file" type="file" accept=".csv,.xlsx,.xls">
+          <span class="upload-icon" aria-hidden="true">&#8593;</span>
+          <span class="drop-text"><span class="link">Choose a file</span> or drag it here</span>
+          <span class="drop-name" id="drop-name" aria-live="polite">Excel (.xlsx or .xls) or CSV</span>
+        </label>
+        <details>
+          <summary>More options</summary>
+          <div class="fields">
+            <label>Numbers in the file are written as<select id="f-format"><option value="1,234.50">1,234.50</option><option value="1 234,50">1 234,50</option><option value="1.234,50">1.234,50</option></select></label>
+            <label class="check"><input id="f-cp1256" type="checkbox"> The CSV comes from an Arabic Windows program</label>
+            <label class="check"><input id="f-parents" type="checkbox" checked> Skip summary accounts that repeat their sub-accounts</label>
+          </div>
+        </details>
+        <div class="actions"><button class="btn btn-accent" id="start-button" type="submit">Check the file <span aria-hidden="true">&#8594;</span></button></div>
+      </form>
+    </div>
+  </section>
+  <section class="overview hidden" id="empty-view">
+    <div class="ask-main">
+      <h2 id="empty-title"></h2>
+      <p class="empty-text" id="empty-text"></p>
+      <button class="btn btn-accent" id="empty-go" type="button">Go to Data</button>
+    </div>
+  </section>
+  <section class="ask hidden" id="ask-view">
+    <div class="ask-main">
+      <h2>Ask about the figures</h2>
+      <form id="ask-form" autocomplete="off">
+        <input id="ask-input" type="text" maxlength="500" aria-label="Your question" placeholder="For example: Why did receivables increase compared with last year?">
+        <button class="btn btn-accent" id="ask-button" type="submit">Ask</button>
+      </form>
+      <div class="ask-starters" id="ask-starters"></div>
+      <div id="ask-answers"></div>
+      <div class="ask-record" id="ask-record"></div>
+    </div>
+  </section>
 </main>
 
 <footer class="statusbar">
   <div id="sb-left"></div>
-  <div class="keys"><kbd>↑</kbd><kbd>↓</kbd><span>move</span><kbd>A</kbd><span>approve</span><kbd>R</kbd><span>reject</span><kbd>E</kbd><span>edit</span><kbd>S</kbd><span>skip</span><kbd>⇧</kbd><kbd>↕</kbd><span>select</span><kbd>Esc</kbd><span>close</span></div>
   <div class="right" id="sb-right"></div>
 </footer>
 
+<div class="help hidden" id="help">
+  <div class="card">
+    <h2>Keyboard shortcuts</h2>
+    <dl>
+      <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Move to the next or previous account</dd>
+      <dt><kbd>A</kbd></dt><dd>Approve the account (or the selected accounts)</dd>
+      <dt><kbd>R</kbd></dt><dd>Reject the account (or the selected accounts)</dd>
+      <dt><kbd>E</kbd></dt><dd>Change the statement line</dd>
+      <dt><kbd>S</kbd></dt><dd>Leave the account for later</dd>
+      <dt><kbd>⇧</kbd> <kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Select several accounts</dd>
+      <dt><kbd>/</kbd></dt><dd>Find an account</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Close this, cancel a change, clear the selection</dd>
+    </dl>
+    <div class="actions"><button class="btn" id="help-close" type="button">Close</button></div>
+  </div>
+</div>
+
+<div class="offline hidden" id="offline" role="alert">
+  <span id="offline-text"></span>
+  <button class="btn" id="offline-retry" type="button">Retry</button>
+</div>
+
 <div class="toast hidden" id="toast" role="alert"></div>
+
+<div class="home hidden" id="home">
+  <header class="home-bar"><span class="mark" aria-hidden="true">A</span><span id="home-brand">Review</span></header>
+  <main class="home-main">
+    <div class="home-head">
+      <div>
+        <h1>Home</h1>
+        <p class="lead">Your firm's clients and the periods signed off on this computer. Open a client to read a signed period, or start a new engagement.</p>
+      </div>
+      <div class="home-new">
+        <button class="btn btn-accent" id="new-engagement" type="button">New engagement</button>
+        <span class="note hidden" id="new-engagement-note">Continue or discard the open engagement first.</span>
+      </div>
+    </div>
+    <p class="notice hidden" id="start-notice" role="alert"></p>
+    <section class="home-open hidden" id="home-open" aria-label="Open engagement"></section>
+    <section class="home-clients" id="home-clients" aria-label="Clients"></section>
+    <section class="home-files hidden" id="home-files" aria-labelledby="home-files-title">
+      <h2 id="home-files-title">Your firm's files</h2>
+      <p class="lead">Every signed period is kept on this computer in the folder below. Back up that folder. To take one period to another computer, open its client above and choose Save a copy; on the other computer, choose Open an engagement file.</p>
+      <div class="home-folder"><span class="path" id="home-folder"></span><button class="btn" id="copy-folder" type="button">Copy</button></div>
+      <div class="actions"><button class="btn" id="open-file" type="button">Open an engagement file</button><input class="file-input" id="open-file-input" type="file" accept=".auditorai" aria-label="Engagement file"></div>
+    </section>
+  </main>
+</div>
+
+<div class="start dialog hidden" id="start">
+  <div class="card wide setup-content">
+    <h1>New engagement</h1>
+    <p class="lead">Enter the client and the period once. The trial balance is imported inside the engagement.</p>
+    <p class="notice hidden" id="eng-problem" role="alert"></p>
+    <form id="engagement-form" autocomplete="off">
+      <section class="setup-details" aria-label="Engagement details">
+      <label class="known" id="known-row">Client<select id="f-known"></select></label>
+      <div class="fields">
+        <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
+        <label>Client code<input id="f-client" type="text" required placeholder="Short, letters and digits, the same every year"><span class="note hidden" id="f-client-note">The code of a client signed off before cannot be changed.</span></label>
+        <label>Period from<input id="f-start" type="date" required></label>
+        <label>Period to<input id="f-end" type="date" required></label>
+        <label>Currency<input id="f-currency" type="text" required maxlength="3" placeholder="USD or LBP"></label>
+        <label>Prepared by<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
+      </div>
+      </section>
+      <div class="actions"><button class="btn" id="start-cancel" type="button">Cancel</button><button class="btn btn-accent" id="eng-create" type="submit">Create engagement</button></div>
+    </form>
+  </div>
+</div>
+
+<div class="start hidden" id="confirm">
+  <div class="card wide" id="confirm-card"></div>
+</div>
+
+<div class="archive hidden" id="archive">
+  <div class="archive-page" id="archive-card"></div>
+</div>
+
+<div class="start hidden" id="working">
+  <div class="card">
+    <h1>Preparing the review</h1>
+    <p class="lead" id="working-text">Reading the file…</p>
+    <div class="pbar"><i id="working-bar"></i></div>
+    <p class="note">Keep this window open. A large file takes a few minutes.</p>
+  </div>
+</div>
+
+<div class="start hidden" id="failed">
+  <div class="card" id="failed-card"></div>
+</div>
+
+<div class="start dialog hidden" id="unfinished">
+  <div class="card" id="unfinished-card"></div>
+</div>
+
+<div class="start dialog hidden" id="replace">
+  <div class="card">
+    <h1>Replace the trial balance?</h1>
+    <p class="lead">Every decision made on the current file is lost: each approval, each changed line and each note. The engagement keeps its client and its period, and you then import the other file.</p>
+    <div class="actions"><button class="btn" id="replace-keep" type="button">No, keep this file</button><button class="btn btn-danger-outline" id="replace-yes" type="button">Yes, replace it</button></div>
+  </div>
+</div>
+
+<div class="start hidden" id="setup">
+  <div class="card" id="setup-card"></div>
+</div>
 
 <div class="blocker hidden" id="blocker">
   <div class="card">
-    <h2>No token in this address</h2>
-    <p>Open the URL printed by <code>auditor-ai serve</code>; it ends with <code>#token=…</code>.</p>
+    <h2>This page was not opened the right way</h2>
+    <p>Close it and open the review again from its desktop shortcut.</p>
   </div>
 </div>
 

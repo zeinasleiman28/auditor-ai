@@ -52,6 +52,15 @@ from auditor_ai.mapping import local_client as clients_module  # the opener live
 from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
+
+
+@pytest.fixture(autouse=True)
+def error_files_go_to_a_scratch_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command writes a per-account error file for a synthetic dataset (increment 8); a
+    test run with a fake model must never overwrite the committed one."""
+    monkeypatch.setattr(runner_module, "ERRORS_DIR", tmp_path / "errors")
+
+
 REQUEST = LLMRequest(
     "system", json.dumps({"accounts": [{"code": "512", "name": "Bank"}]}), {"type": "object"}
 )
