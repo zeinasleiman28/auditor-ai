@@ -15,13 +15,14 @@ The cells are client data: the preview goes to the reviewer's page and is never 
 """
 
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from auditor_ai.ingest.headers import HeaderError, guess_header
+from auditor_ai.ingest.headers import HeaderError
+from auditor_ai.ingest.layout import RememberedLayout, detect_layout, remembered_for
 from auditor_ai.ingest.loader import IngestError, _read_csv_with_header
 from auditor_ai.ingest.reader import (
     XLS_SUFFIX,
@@ -74,6 +75,14 @@ class SheetPreview(BaseModel):
     width: int
     """How many columns the preview shows."""
     rows: tuple[PreviewRow, ...]
+    titles: tuple[str, ...] = ()
+    """Each column's title for the column lists: with two title rows, the group title and
+    its own ("End Balance · Debit"); empty when no row looks like the titles."""
+    messages: tuple[str, ...] = ()
+    """Why a column was not pre-selected, as sentences for the accountant."""
+    remembered: RememberedLayout | None = None
+    """The layout confirmed at this client's last import of a file with the same titles:
+    the screen opens on it, still for confirmation."""
 
 
 class FilePreview(BaseModel):
@@ -98,8 +107,8 @@ def _cell_text(value: object) -> str:
     return text if len(text) <= CELL_TEXT_MAX else text[: CELL_TEXT_MAX - 1] + "…"
 
 
-def _describe(sheet: RawSheet) -> SheetPreview:
-    guess = guess_header([row.cells for row in sheet.rows])
+def _describe(sheet: RawSheet, saved: Mapping[str, RememberedLayout] | None = None) -> SheetPreview:
+    guess = detect_layout(sheet.rows)
     if sheet.too_large is not None:
         kind = SheetKind.TOO_LARGE
     elif not sheet.has_data:
@@ -128,6 +137,9 @@ def _describe(sheet: RawSheet) -> SheetPreview:
         columns=dict(guess.columns),
         width=width,
         rows=rows,
+        titles=tuple(_cell_text(t) for t in guess.titles[:width]),
+        messages=guess.messages,
+        remembered=remembered_for(sheet.rows, saved or {}, width),
     )
 
 
@@ -143,19 +155,25 @@ def _suggested(sheets: Sequence[SheetPreview]) -> str | None:
     return None
 
 
-def preview_file(path: Path | str, *, encoding: str = "utf-8") -> FilePreview:
-    """Describe a CSV or Excel file. Raises ``IngestError`` when it cannot be read at all."""
+def preview_file(
+    path: Path | str,
+    *,
+    encoding: str = "utf-8",
+    remembered: Mapping[str, RememberedLayout] | None = None,
+) -> FilePreview:
+    """Describe a CSV or Excel file. ``remembered`` is the client's confirmed layouts by
+    ``layout.layout_key``. Raises ``IngestError`` when it cannot be read at all."""
     path = Path(path)
     try:
         suffix = check_file(path)
         if suffix == ".csv":
             sheet, _, _ = _read_csv_with_header(path, encoding)
-            described = (_describe(sheet),)
+            described = (_describe(sheet, remembered),)
             return FilePreview(workbook=False, sheets=described, suggested="")
         raw = read_xls_sheets(path) if suffix == XLS_SUFFIX else read_excel_sheets(path)
     except (ReadError, HeaderError) as exc:
         raise IngestError([str(exc)]) from exc
-    sheets = tuple(_describe(sheet) for sheet in raw)
+    sheets = tuple(_describe(sheet, remembered) for sheet in raw)
     if all(sheet.kind is SheetKind.EMPTY for sheet in sheets):
         raise IngestError(["workbook contains no data"])
     return FilePreview(workbook=True, sheets=sheets, suggested=_suggested(sheets))

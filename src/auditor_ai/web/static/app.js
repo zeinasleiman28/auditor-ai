@@ -1427,15 +1427,19 @@
   }
 
   function sheetChoice(sheet) {
-    // Where the screen starts for one worksheet: what was recognised on it, to confirm or
+    // Where the screen starts for one worksheet: the layout confirmed at this client's last
+    // import of a file with the same titles, or else what was recognised on it, to confirm or
     // correct. No worksheet (null) when the accountant must choose one first.
-    const cols = sheet ? sheet.columns : {};
+    const kept = sheet && sheet.remembered ? sheet.remembered : null;
+    const cols = kept ? kept.columns : sheet ? sheet.columns : {};
+    const headerRow = kept ? kept.header_row : sheet && sheet.header_row ? sheet.header_row : null;
     return {
       sheet: sheet ? sheet.name : null,
-      headerRow: sheet && sheet.header_row ? sheet.header_row : null,
+      headerRow,
       amounts: cols.balance === undefined ? "dc" : "balance",
       cols: Object.assign({}, cols),
-      sign: null,
+      sign: kept ? kept.balance_sign : null,
+      remembered: Boolean(kept),
     };
   }
 
@@ -1450,7 +1454,9 @@
     const needed = ["code", "name"].concat(amountFields(choice));
     const missing = needed.filter((f) => choice.cols[f] === undefined);
     if (missing.length) return `Choose the column for: ${missing.map((f) => FIELD_WORDS[f]).join(", ")}.`;
-    const used = needed.concat(choice.cols.currency === undefined ? [] : ["currency"]).map((f) => choice.cols[f]);
+    // The code and the name may share one column: each cell is then a code and a name.
+    const used = needed.concat(choice.cols.currency === undefined ? [] : ["currency"])
+      .filter((f) => !(f === "name" && choice.cols.name === choice.cols.code)).map((f) => choice.cols[f]);
     if (new Set(used).size !== used.length) return "The same column is chosen twice. Each column can be used once.";
     if (choice.amounts === "balance" && !choice.sign) return "Choose whether a positive amount is a debit or a credit.";
     return "";
@@ -1483,8 +1489,10 @@
   function columnsHtml(sheet, choice, currency) {
     // The row of the column titles, how the amounts are laid out, and one list per field
     // offering every column by its letter and its title.
+    // The titles the server read for its own row (two title rows combined); for another
+    // row the accountant chose, that row's cells.
     const header = sheet.rows.find((r) => r.number === choice.headerRow);
-    const titles = header ? header.cells : [];
+    const titles = choice.headerRow === sheet.header_row && (sheet.titles || []).length ? sheet.titles : header ? header.cells : [];
     const rowOptions = sheet.rows.map((r) => `<option value="${r.number}"${r.number === choice.headerRow ? " selected" : ""}>Row ${r.number}</option>`).join("");
     const columnOptions = (field) => Array.from({ length: sheet.width }, (_, i) =>
       `<option value="${i}"${choice.cols[field] === i ? " selected" : ""}>${esc(columnLetter(i) + (titles[i] ? ` · ${titles[i]}` : ""))}</option>`).join("");
@@ -1503,13 +1511,23 @@
       `${pick("currency", `Not in the file (${currency} is used)`)}</div>${sign}`;
   }
 
+  function notesHtml(sheet, choice) {
+    // What the screen must say about its pre-filled choice: read as at the last import, or
+    // why a column was left for the accountant.
+    const lines = choice.remembered
+      ? ["Read the same way as this client's last import. Check the columns before importing."]
+      : sheet.messages || [];
+    return lines.map((m) => `<p class="cf-note" role="note">${esc(m)}</p>`).join("");
+  }
+
   function previewHtml(sheet, choice) {
     // The first rows of the worksheet exactly as they are in the file. The row of the titles
     // is marked, the rows above it are greyed (they are not read), and each chosen column
     // carries the name of what it will be read as.
     const read = {};
     for (const f of ["code", "name", "currency"].concat(amountFields(choice))) {
-      if (choice.cols[f] !== undefined) read[choice.cols[f]] = FIELD_WORDS[f];
+      const c = choice.cols[f];
+      if (c !== undefined) read[c] = read[c] ? `${read[c]} and name` : FIELD_WORDS[f];
     }
     const letters = Array.from({ length: sheet.width }, (_, i) =>
       `<th>${columnLetter(i)}${read[i] ? `<span>${esc(read[i])}</span>` : ""}</th>`).join("");
@@ -1530,7 +1548,7 @@
       "Which statement line each account goes to is checked on the next screen.</p>" +
       `<p class="cf-file">${esc(fileName)}</p>` +
       (preview.workbook ? sheetsHtml(preview, choice) : "") +
-      (sheet ? columnsHtml(sheet, choice, currency) + previewHtml(sheet, choice) : "") +
+      (sheet ? notesHtml(sheet, choice) + columnsHtml(sheet, choice, currency) + previewHtml(sheet, choice) : "") +
       (problem ? `<p class="cf-todo" role="status">${esc(problem)}</p>` : "") +
       '<div class="actions"><button class="btn" id="cf-back" type="button">Back</button>' +
       `<button class="btn btn-accent" id="cf-import" type="button"${problem ? " disabled" : ""}>Import trial balance</button></div>`;

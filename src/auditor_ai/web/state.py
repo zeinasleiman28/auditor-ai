@@ -24,7 +24,7 @@ import shutil
 import tempfile
 import threading
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -50,6 +50,7 @@ from auditor_ai.ingest import (
     preview_file,
 )
 from auditor_ai.ingest.headers import FIELDS
+from auditor_ai.ingest.layout import RememberedLayout
 from auditor_ai.ingest.reader import MAX_COLUMNS, MAX_ROWS
 from auditor_ai.mapping import ChartRules, MappingStore
 from auditor_ai.mapping.saved import ClientId
@@ -69,6 +70,7 @@ from auditor_ai.statements import ReleaseResult
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.engagements import EngagementFileError, EngagementStore, OpenEngagement
 from auditor_ai.web.events import EventLog, ReviewEvent
+from auditor_ai.web.layouts import LAYOUTS_SUBDIR, LayoutStore
 from auditor_ai.web.wording import SETUP_MESSAGES, plain_ingest_problem
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx", "xls": ".xls"}
@@ -468,6 +470,19 @@ class Workspace:
     """The engagement that is open in this run, with or without a trial balance; None on
     Home, and for a review started with the file argument."""
 
+    @property
+    def layouts(self) -> LayoutStore | None:
+        """The client import layouts confirmed earlier, beside the open engagement's file."""
+        if self.engagements is None:
+            return None
+        return LayoutStore(self.engagements.folder / LAYOUTS_SUBDIR)
+
+    def remembered_layouts(self) -> dict[str, RememberedLayout]:
+        """The open engagement's client's confirmed layouts; empty when there are none."""
+        if self.layouts is None or self.engagement is None:
+            return {}
+        return self.layouts.load(self.engagement.client_id)
+
     @classmethod
     def ready(cls, state: AppState) -> "Workspace":
         """``serve FILE``: the session exists before the server starts."""
@@ -751,7 +766,12 @@ class Workspace:
             )
 
 
-def preview_upload(extension: str, data: bytes, encoding: str) -> FilePreview:
+def preview_upload(
+    extension: str,
+    data: bytes,
+    encoding: str,
+    remembered: Mapping[str, RememberedLayout] | None = None,
+) -> FilePreview:
     """What the file holds, for the import screen: the bytes go to a private temporary file
     under a generated name, are described by the same safe reader as the import, and the
     folder is removed whatever happens. Nothing is kept and the workspace is not touched.
@@ -760,7 +780,7 @@ def preview_upload(extension: str, data: bytes, encoding: str) -> FilePreview:
     try:
         path = folder / f"upload{extension}"
         path.write_bytes(data)
-        return preview_file(path, encoding=encoding)
+        return preview_file(path, encoding=encoding, remembered=remembered)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -792,8 +812,24 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
         return False
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+    _remember_layout(workspace, form, result)
     threading.Thread(target=_review, args=(workspace, pipeline, form, result), daemon=True).start()
     return True
+
+
+def _remember_layout(workspace: Workspace, form: UploadForm, result: IngestResult) -> None:
+    """Keep the columns the accountant confirmed for this client's next import. Only a
+    choice made on the import screen is kept; a write that fails loses the pre-fill only."""
+    store, columns = workspace.layouts, form.columns
+    if store is None or columns is None or form.header_row is None or result.layout_key is None:
+        return
+    try:
+        layout = RememberedLayout(
+            header_row=form.header_row, columns=columns, balance_sign=form.balance_sign
+        )
+        store.remember(form.client_id, result.layout_key, layout)
+    except (OSError, ValueError) as exc:
+        log_failure("layout_not_saved", exc)
 
 
 def review_without_last_period(workspace: Workspace) -> bool:

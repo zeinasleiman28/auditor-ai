@@ -283,6 +283,18 @@ of other origins cannot read it, and the page's CSP allows no inline script. The
 address bar after it is read. A key stored by an earlier run only produces the "window is out
 of date" message (401). Tests: `tests/unit/test_local_start.py`, `tests/browser/test_run_key.py`.
 
+## Remembered import layouts
+
+After an import confirmed on the screen, `import-layouts/<client code>.json` under the private
+folder keeps the row of the titles, the column of each field and a balance sign, under a
+SHA-256 of the title rows with digits masked. No title, account or amount is stored. The file
+only pre-fills the next import screen: the accountant confirms every column and the import
+validates the choice as any other, so a tampered file can at worst propose wrong columns, which
+the roll-forward, totals and balance checks and the accountant's look then catch. A file that
+cannot be read, or an entry that is not a whole layout, fills nothing in; the client code is
+checked against the client-code pattern before it becomes a file name. Tests:
+`tests/unit/test_ingest_layout.py`, `tests/unit/test_web_import_layout.py`.
+
 ## Existing controls
 
 - Pydantic validation at boundaries; immutable models; unknown fields rejected.

@@ -16,10 +16,12 @@ currency column is optional in both.
 it uses. ``guess_header`` never fails: it is for the preview, where the
 reviewer sees the guess and confirms or corrects every column.
 
-TO CONFIRM WITH THE FIRM: real export layouts (opening/movement/closing
-columns?).
+Exports with two title rows (opening, movement and closing pairs) and code and name in one
+cell are recognised for the import screen by ``layout.detect_layout``; ``find_header`` still
+refuses them as ambiguous.
 """
 
+import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -146,6 +148,10 @@ HEADER_ALIASES: Mapping[str, frozenset[str]] = {
 }
 """Accepted header texts per field, already normalised."""
 
+CODE_AND_NAME = re.compile(r"^\s*(\d+)\s+(\S.*?)\s*$", re.DOTALL)
+"""One cell holding the code, then the name: "10110000 Subscribed capital". When the code
+and the name are chosen in the same column, the import splits each cell with this."""
+
 
 class HeaderError(ValueError):
     """No usable header row was found, or it is ambiguous."""
@@ -171,7 +177,8 @@ class HeaderGuess:
 
 def layout_problem(columns: Mapping[str, int]) -> str | None:
     """Why these columns do not make a trial balance, or None when they do: a code, a name,
-    and either a debit and a credit column or one balance column, each column used once."""
+    and either a debit and a credit column or one balance column, each column used once,
+    except that the code and the name may share one column (``CODE_AND_NAME``)."""
     missing = [FIELD_LABELS[field] for field in ("code", "name") if field not in columns]
     if missing:
         return f"no column is chosen for: {', '.join(missing)}"
@@ -181,7 +188,8 @@ def layout_problem(columns: Mapping[str, int]) -> str | None:
         return "choose debit and credit columns, or one balance column, not both"
     if not has_balance and len(sides) < 2:  # noqa: PLR2004 (debit and credit)
         return "choose a debit and a credit column, or one balance column"
-    if len(set(columns.values())) != len(columns):
+    used = [c for f, c in columns.items() if not (f == "name" and columns.get("code") == c)]
+    if len(set(used)) != len(used):  # one column for the code and the name is the one exception
         return "the same column is chosen for two fields"
     return None
 

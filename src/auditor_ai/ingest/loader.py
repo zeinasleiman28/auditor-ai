@@ -73,6 +73,7 @@ from auditor_ai.domain.text import ALLOWED_FORMAT_CHARS, BIDI_CONTROLS, char_lab
 from auditor_ai.ingest.amounts import ENGLISH, AmountError, NumberFormat, parse_amount
 from auditor_ai.ingest.headers import (
     BALANCE_FIELD,
+    CODE_AND_NAME,
     FIELD_LABELS,
     FIELDS,
     HeaderError,
@@ -81,6 +82,7 @@ from auditor_ai.ingest.headers import (
     layout_problem,
     normalize_header,
 )
+from auditor_ai.ingest.layout import layout_key
 from auditor_ai.ingest.reader import (
     CSV_DELIMITERS,
     XLS_SUFFIX,
@@ -139,6 +141,9 @@ class IngestResult(BaseModel):
 
     trial_balance: TrialBalance
     notes: tuple[IngestNote, ...]
+    layout_key: str | None = None
+    """A hash of the rows from the first to the column titles (``layout.layout_key``): what a
+    confirmed layout is remembered under for this client's next import."""
 
 
 class IngestError(ValueError):
@@ -217,25 +222,28 @@ class _State:
 # --- Reading and finding the header -------------------------------------------
 
 
-def _read_csv_with_header(path: Path, encoding: str) -> tuple[RawSheet, HeaderMap, str]:
-    """Try each allowed delimiter; exactly one must yield a header row."""
+def _read_csv_with_header(path: Path, encoding: str) -> tuple[RawSheet, HeaderMap | None, str]:
+    """Try each allowed delimiter; exactly one must yield a header row. A delimiter whose
+    titles name a field twice (opening and closing "Debit") is a candidate too, as a worksheet
+    is: its header is None, and only the reviewer's columns can read it."""
     text = decode_csv(path, encoding)
-    found: list[tuple[RawSheet, HeaderMap, str]] = []
+    found: list[tuple[RawSheet, HeaderMap | None, str]] = []
     problems: list[Exception] = []
     for delimiter in CSV_DELIMITERS:
         try:
             sheet = read_csv(text, delimiter)
             found.append((sheet, find_header([r.cells for r in sheet.rows]), delimiter))
-        except (ReadError, HeaderError) as exc:
+        except HeaderError as exc:
+            problems.append(exc)
+            if "ambiguous" in str(exc):
+                found.append((sheet, None, delimiter))
+        except ReadError as exc:
             problems.append(exc)
     if len(found) == 1:
         return found[0]
     if found:
         names = ", ".join(DELIMITER_NAMES[d] for _, _, d in found)
         raise ReadError(f"a header row is found with more than one delimiter ({names})")
-    ambiguous = [p for p in problems if "ambiguous" in str(p)]
-    if ambiguous:
-        raise ambiguous[0]
     raise HeaderError(
         "no header row found with a comma, semicolon or tab delimiter: need columns for "
         "account code, account name, debit and credit (English, French or Arabic headers)"
@@ -376,6 +384,15 @@ def _header(
                 row=None,
                 message=f"amounts read from one balance column ({letter}): a positive amount "
                 f"is a {positive}, a negative amount a {negative}",
+            )
+        )
+    if _one_column(header):
+        letter = get_column_letter(header.columns["code"] + 1)
+        notes.append(
+            IngestNote(
+                row=None,
+                message=f"account code and name read from one column ({letter}): the code is "
+                "the number before the first space, the name the rest",
             )
         )
     header_row = sheet.rows[header.row_index].number
@@ -542,14 +559,40 @@ def _amounts(state: _State, raw: RawRow, places: int) -> tuple[Decimal, Decimal]
     return _signed_columns(debit, credit, state, n)
 
 
+def _one_column(header: HeaderMap) -> bool:
+    """The code and the name are chosen in the same column: each cell holds both."""
+    return "code" in header.columns and header.columns.get("name") == header.columns["code"]
+
+
+def _code_and_name_cells(state: _State, raw: RawRow) -> tuple[object, object]:
+    """The row's code and name cells; split from one cell when they share a column."""
+    code, name = state.cell(raw, "code"), state.cell(raw, "name")
+    if not _one_column(state.header) or _is_blank(code):
+        return code, name
+    match = CODE_AND_NAME.match(code) if isinstance(code, str) else None
+    if match is None:
+        raise _CellError(
+            "the account code and name are read from one column, but this cell does not "
+            "start with a code followed by a name"
+        )
+    return match.group(1), match.group(2)
+
+
 def _parse_row(state: _State, raw: RawRow) -> None:
     n = raw.number
     problems = _formula_checks(state, raw)
     parsed: dict[str, object] = {}
+    try:
+        cells = dict(zip(("code", "name"), _code_and_name_cells(state, raw), strict=True))
+    except _CellError as exc:
+        problems.append(str(exc))
+        cells = {}
     for name, reader in (("account_code", _account_code), ("account_name", _account_name)):
         source = "code" if name == "account_code" else "name"
+        if not cells:
+            break
         try:
-            parsed[name] = reader(state.cell(raw, source), state, n)
+            parsed[name] = reader(cells[source], state, n)
         except _CellError as exc:
             problems.append(str(exc))
     try:
@@ -753,4 +796,5 @@ def load_trial_balance(
         )
     except ValidationError as exc:
         raise IngestError([e["msg"] for e in exc.errors()]) from exc
-    return IngestResult(trial_balance=tb, notes=tuple(state.notes))
+    key = layout_key([r.cells for r in sheet.rows], header.row_index)
+    return IngestResult(trial_balance=tb, notes=tuple(state.notes), layout_key=key)

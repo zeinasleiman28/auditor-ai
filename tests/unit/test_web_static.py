@@ -956,6 +956,7 @@ IMPORT_FUNCTIONS = (
     "importFields",
     "sheetsHtml",
     "columnsHtml",
+    "notesHtml",
     "previewHtml",
     "confirmHtml",
 )
@@ -1053,6 +1054,7 @@ console.log(JSON.stringify({
         "amounts": "dc",
         "cols": {},
         "sign": None,
+        "remembered": False,
     }
     assert result["old"]["amounts"] == "balance"
     assert result["old"]["sign"] is None  # which side is positive is never chosen for them
@@ -1562,3 +1564,61 @@ def test_open_an_engagement_file_is_on_home_and_sends_the_file_as_it_is() -> Non
     assert 'S.home = await api("GET", "/api/home");' in opening  # then listed like any period
     assert "toast(data.message, true);" in opening
     assert "throw new Error((data && data.message)" in opening  # a refusal is said in words
+
+
+TWO_ROWS_SHEET = {
+    "name": "",
+    "label": "",
+    "hidden": False,
+    "kind": "partial",
+    "header_row": 3,
+    "columns": {"code": 0, "name": 0},
+    "width": 3,
+    "rows": [
+        {"number": 1, "cells": ["Account", "End Balance", ""]},
+        {"number": 3, "cells": ["", "Debit", "Credit"]},
+        {"number": 4, "cells": ["101 Capital", "", "5"]},
+    ],
+    "titles": ["Account", "End Balance · Debit", "End Balance · Credit"],
+    "messages": ["Opening balance plus the movement does not equal <b>row 6</b>."],
+    "remembered": None,
+}
+
+
+def test_the_screen_shows_why_and_offers_the_combined_titles(tmp_path: Path) -> None:
+    script = import_script(
+        f"""
+const S2 = {json.dumps(TWO_ROWS_SHEET)};
+const csv = {{ workbook: false, sheets: [S2] }};
+const choice = sheetChoice(S2);
+const split = Object.assign(sheetChoice(S2), {{}});
+split.cols.debit = 1; split.cols.credit = 2;
+console.log(JSON.stringify([confirmHtml(csv, choice, "tb.csv", "USD"), importProblem(split),
+  importFields(csv, split)]));
+"""
+    )
+    html, problem, fields = run_node(tmp_path, script)
+    assert "row 6" in html
+    assert "<b>row 6</b>" not in html  # the message is text, never markup
+    assert "B · End Balance · Debit" in html
+    assert "Account code and name" in html
+    assert problem == ""  # the code and the name may share a column
+    assert (fields["col_code"], fields["col_name"]) == ("0", "0")
+
+
+def test_a_remembered_layout_is_where_the_screen_starts_and_says_so(tmp_path: Path) -> None:
+    kept = {"header_row": 3, "columns": {"code": 0, "name": 0, "debit": 1, "credit": 2}}
+    sheet = {**TWO_ROWS_SHEET, "remembered": {**kept, "balance_sign": None}}
+    script = import_script(
+        f"""
+const S2 = {json.dumps(sheet)};
+const choice = sheetChoice(S2);
+console.log(JSON.stringify([choice, confirmHtml({{ workbook: false, sheets: [S2] }}, choice,
+  "tb.csv", "USD")]));
+"""
+    )
+    choice, html = run_node(tmp_path, script)
+    assert choice["cols"] == kept["columns"]
+    assert choice["remembered"] is True
+    assert "Read the same way as this client's last import." in html
+    assert "does not equal" not in html  # the remembered layout replaces the guess's notes

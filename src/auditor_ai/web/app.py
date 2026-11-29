@@ -773,7 +773,10 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         if data is None:
             raise RefusalError(413, "file too large", _too_large(cap))
         try:
-            return await run_in_threadpool(preview_upload, extension, data, form.encoding)
+            remembered = workspace.remembered_layouts()
+            return await run_in_threadpool(
+                preview_upload, extension, data, form.encoding, remembered
+            )
         except IngestError as exc:
             log_failure("preview_refused", exc)
             problems = [plain_ingest_problem(p, exc.sheet) for p in exc.errors]
