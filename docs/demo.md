@@ -21,25 +21,30 @@ step 3 of part (a) before the talk starts and leave the review open.
    signed it. With nothing signed it shows one sentence and one button. Say: this is how
    Caseware opens, on the firm's files, not on an upload form.
 2. **New engagement**: choose **New client**, type the client's name (Sample Trading SAL) and
-   a short code (`sample`), the period (2024-01-01 to 2024-12-31), the currency (USD) and
-   your name under **Prepared by**. Press **Create engagement**. Say: this is typed once; the
-   code is what finds this client's choices next year, so it is checked here
-   (`docs/failure-matrix.md` rows 99 and 100).
-3. The engagement opens in **Data**, with the client and the period in the top bar. Choose
-   `data\synthetic\tb_prior_year_2024.csv` and press **Check the file**. The next screen,
-   **Check the file before importing**, shows the worksheet, the row of the column titles and
-   the first rows as they are in the file
-   (`docs/adr/0012-the-worksheet-and-the-columns-are-confirmed-before-import.md`). Press
-   **Import trial balance**. The page says `Classifying accounts, N of M` while the model
-   works.
+   a short code (`sample`), the currency (USD) and your name under **Prepared by**. Press
+   **Create engagement**. Say: this is typed once; the code is what finds this client's
+   choices next year, so it is checked here (`docs/failure-matrix.md` rows 99 and 100). No
+   date is asked: the period is read from the trial balance
+   (`docs/adr/0015-the-period-comes-from-the-trial-balance.md`).
+3. The engagement opens in **Data**, with the client in the top bar and **Period not set
+   yet**. Choose `data\synthetic\tb_prior_year_2024.csv` and press **Check the file**. The
+   next screen, **Check the file before importing**, shows the worksheet, the period, the row
+   of the column titles and the first rows as they are in the file
+   (`docs/adr/0012-the-worksheet-and-the-columns-are-confirmed-before-import.md`). Under
+   **Period** the two fields already hold 01/01/2024 and 31/12/2024, with the line **Taken
+   from the file name**. Say: plain code read it, no model; when a file does not say, the
+   cursor waits in **To** and typing `2024` is enough (no calendar opens). Press **Import
+   trial balance**. The page says `Classifying accounts, N of M` while the model works.
 4. While it works, or before importing: open **Overview**, **Issues**, **Queries** or
    **Financial statements**. Each says in one sentence to import the trial balance first.
 
 Say: the file goes to the server as raw bytes with the existing checks (10 MB, csv or xlsx,
 zip bomb, formulas never evaluated), under a generated name in a temporary folder that is
-deleted at once (`docs/adr/0009-upload-in-the-browser-and-group-approval.md`); the client and
-the period come from the open engagement, never from the request
-(`tests/unit/test_web_upload.py::test_the_import_never_takes_the_engagements_details_from_the_request`).
+deleted at once (`docs/adr/0009-upload-in-the-browser-and-group-approval.md`); the client
+comes from the open engagement, never from the request
+(`tests/unit/test_web_upload.py::test_the_import_never_takes_the_engagements_details_from_the_request`),
+and the period typed on the screen is read and checked again on the server
+(`tests/unit/test_web_period.py::test_a_period_the_server_cannot_use_is_refused_before_the_file_is_read`).
 
 ## (b) The review, a check failing on purpose, the sign-off, 2.5 min
 
@@ -74,13 +79,18 @@ back (`docs/adr/0010-one-trial-balance-at-a-time-several-per-run.md`).
 
 1. **Go to Home** (or **Home** in the top bar). The client is listed with its signed period
    and your name. **Open** shows its signed periods; each opens read-only.
-2. **Start next period** on that client: the dialog opens with the client chosen, its code
-   locked, and the period from 2025-01-01 to 2025-12-31. **Create engagement**.
-3. Import `data\synthetic\tb_current_year_2025.csv`. Say: the accounts signed last year are
+2. **Start next period** on that client: the dialog opens with the client chosen and its
+   code locked. It asks for no date and names the period expected, 1 January 2025 to
+   31 December 2025. **Create engagement**.
+3. Choose `data\synthetic\tb_prior_year_2024.csv` again and press **Check the file**. Say:
+   this is last year's file by mistake. The screen names both periods, chooses neither, and
+   the import is off (`docs/failure-matrix.md` row 118). Press **Back**.
+4. Import `data\synthetic\tb_current_year_2025.csv`: the period agrees with the one
+   expected and is already filled in. Say: the accounts signed last year are
    not sent to the AI again; they come back with last year's line, and the panel says **Same
    as last period**. Only new accounts are suggested by the AI
    (`docs/adr/0005-saved-mappings-are-files.md`).
-4. Back on Home, **Your firm's files** shows the folder where the signed periods are kept,
+5. Back on Home, **Your firm's files** shows the folder where the signed periods are kept,
    with **Copy**. Open the client and press **Save a copy** on the 2024 period: the browser
    saves `sample-2024-12-31.auditorai`, one file with that period's three files and a
    manifest. Say: this is the Caseware file the firm asked for, to back up or to carry to

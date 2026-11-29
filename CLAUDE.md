@@ -123,8 +123,14 @@ Run `uv run poe check` before declaring any change done.
   already signed), `next_period` for "Start next period", and the remembered "Prepared by"
   (`prepared-by.txt`). `Workspace.engagement` is the one open in this run; one left open by
   an earlier run waits on Home (`Workspace.waiting`). `POST /api/upload` reads an
-  `ImportForm` (the file's options only) and takes the client, the period, the currency and
-  the preparer from the open engagement, never from the request.
+  `ImportForm` (the file's options and the period confirmed on the import screen) and takes
+  the client, the currency and the preparer from the open engagement, never from the request.
+- The period (ADR 0015): `src/auditor_ai/ingest/period.py` reads it from the rows above the
+  column titles, the worksheet name and the file name, by plain code, and proposes nothing
+  when they disagree. `src/auditor_ai/web/period.py` builds what the import screen shows for
+  each worksheet (`POST /api/upload/preview`), compares it with the period an engagement
+  already has ("Start next period"), and reads and checks again the two typed fields the
+  import sends. `tests/typed_dates.json` is the one table of typed dates.
   `POST /api/trial-balance/replace` throws the review away and keeps the engagement;
   `POST /api/engagement/close` is "Home". `serve FILE` is unchanged and has no Home.
 - The engagement file (ADR 0014): `src/auditor_ai/review/package.py` packs one signed period
@@ -290,10 +296,12 @@ Apply these rules to every change under src/auditor_ai/web/ and static/.
 
 6. The trial balance is uploaded in the browser, never passed in a terminal.
    - The program opens on Home (the firm's clients and signed periods). "New engagement" asks
-     once for the client, the period, the currency and the preparer. The trial balance is then
-     imported inside the open engagement, in Data: drop or choose the file, confirm the
-     worksheet and columns, click "Check the file". The file's form never asks for the client,
-     the period or the preparer again.
+     once for the client, the currency and the preparer, and for no date. The trial balance is
+     then imported inside the open engagement, in Data: drop or choose the file, confirm the
+     worksheet, the period and the columns, click "Import trial balance". The period is read
+     from the file and shown filled in (ADR 0015); when the file does not say, the accountant
+     types it (a year alone is enough, no calendar). The file's form never asks for the
+     client or the preparer again.
    - The upload endpoint reuses the existing ingest checks unchanged (10 MB cap, csv/xlsx
      only, zip-bomb check, formulas never evaluated) and keeps the loopback-only bind, the
      per-run token and the CSP. Why: an endpoint that accepts a file is new attack surface.

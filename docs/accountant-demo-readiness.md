@@ -27,11 +27,15 @@ Use the same folder on restart to recover the review. Do not run two copies conc
 The program opens on **Home** (ADR 0013). The steps, in order:
 
 1. **New engagement**: choose **New client**, enter Sample Trading SAL, the code
-   `accountant-demo`, the period 2025-01-01 to 2025-12-31, the currency USD and your name
-   under **Prepared by**. Press **Create engagement**. These details are entered once.
-2. The engagement opens in **Data**. Choose `data\synthetic\tb_small_usd.csv` (19 fabricated
-   accounts) and press **Check the file**; on the next screen check the worksheet and the
-   columns, then press **Import trial balance**.
+   `accountant-demo`, the currency USD and your name under **Prepared by**. Press **Create
+   engagement**. These details are entered once. No date is asked (ADR 0015).
+2. The engagement opens in **Data**; the top bar says **Period not set yet**. Choose
+   `data\synthetic\tb_small_usd.csv` (19 fabricated accounts) and press **Check the file**.
+   On the next screen check the worksheet, the period and the columns: **Period** already
+   holds 01/01/2025 and 31/12/2025, **Found in the file's heading**, with each date in words
+   beside it. Then press **Import trial balance**. For a file that does not say its period,
+   type the year (`2025`) in **To**; the fields take a typed date such as `31122025` and
+   never open a calendar.
 3. Choose **No suggestion yet**. For each account choose **Change line**, select a line,
    write the accounting reason, and save. Saving a correction records an approved accountant
    decision.
@@ -63,7 +67,10 @@ Close the program midway. Relaunch with the same private-data folder: Home shows
 engagement**; choose **Continue**. Finish the mappings, open **Financial statements**, expand
 lines to inspect contributing accounts, read every required check, enter the same name as
 under Prepared by, confirm, and sign off. Download Excel. **Go to Home** then lists the client
-with its signed period, and **Start next period** opens the next engagement for it.
+with its signed period, and **Start next period** opens the next engagement for it: it asks
+for no date, and the next file is checked against the period expected. Importing the 2025
+file again there names both periods and imports nothing until one is chosen; the period
+already signed is refused.
 
 A wrong file can be replaced before the sign-off: **Replace the trial balance** in Data asks
 once and says that every decision made on the current file is lost.
