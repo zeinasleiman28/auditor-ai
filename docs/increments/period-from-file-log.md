@@ -1,7 +1,8 @@
 # Period from the file, and fast date entry: log (29 Nov 2026)
 
 Branch `feat/period-from-file`, cut from `evidence/final` at `7136672`. Not merged, no pull
-request opened. The accounting engine is unchanged.
+request opened. The accounting engine is unchanged. Two things on the branch are not from
+this work: see the section near the end.
 
 ## Steps
 
@@ -20,7 +21,8 @@ request opened. The accounting engine is unchanged.
 | `1d8ed94` | `feat(ingest): read the period from the trial balance` |
 | `eb2f6a0` | `feat(web): the period is confirmed on the check screen, not typed in the dialog` |
 | `d631570` | `docs(adr): the period comes from the trial balance` |
-| this commit | `docs: demo steps and failure rows for the period from the file` |
+| `f81f596` | `docs: demo steps and failure rows for the period from the file` |
+| the commit after it | `docs(increments): take another session's plan file out of this branch` |
 
 ## Results
 
@@ -114,6 +116,19 @@ Each is the safer of the options I saw. Say which ones you want changed.
     instead of `preview_file`. One assertion, `"Date" not in dialogValues`, became
     `"new Date" not in`: the function now calls `longDate` to word the expected period and
     still does no date arithmetic.
+
+## Two things on this branch that are not from this work
+
+Another session was working in the same folder while this ran.
+
+- `e62bee4` (`docs(evals): the assistant's scenarios live on the local model, 6 of 8`) was
+  committed by that session at 18:10, after this branch was checked out, so it landed here
+  and not on `evidence/final`. I left it alone. `evidence/final` is still at `7136672`.
+- `docs/plan.md`, a new file of that session, was picked up by my `git add docs` and went
+  into `f81f596`, which was already pushed. My mistake: I added the folder without looking
+  at what was new in it. The next commit takes the file out of the branch again and leaves
+  it on the disk, untracked, exactly as that session had it. It stays visible in the
+  history of `f81f596`, because I do not rewrite pushed commits.
 
 ## One bug found on the way
 
