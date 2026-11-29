@@ -22,6 +22,7 @@ only what the accountant typed or what Home already shows.
 import os
 import re
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ BAD_CODE = (
     "start with a letter or a digit, and can be 64 characters at most."
 )
 BAD_PERIOD = "The period must start before it ends. Check the two dates."
+HALF_PERIOD = "Something is missing or wrong in the details you entered. Check them and try again."
 BAD_CURRENCY = (
     "This currency is not one the program knows. Enter its three-letter code, for example "
     "USD or LBP."
@@ -73,15 +75,19 @@ class EngagementRefusedError(ValueError):
 
 
 class OpenEngagement(BaseModel):
-    """One client and one period, as the accountant entered them once."""
+    """One client, as the accountant entered it once, and its period. The period comes from
+    the trial balance and is confirmed at the import (ADR 0015): until then it is not set,
+    unless the engagement was started as the client's next period, which is then the period
+    the file is expected to be for. A file written by the version that asked for the period
+    in the dialog holds one and still opens."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     format_version: Literal[1] = FORMAT_VERSION
     client_id: ClientId
     entity: Label
-    period_start: date
-    period_end: date
+    period_start: date | None = None
+    period_end: date | None = None
     currency: Currency
     prepared_by: Label
 
@@ -102,12 +108,13 @@ class OpenEngagement(BaseModel):
         )
 
     def same_engagement(self, other: "OpenEngagement") -> bool:
-        """Whether both are the same client and period."""
-        return (self.client_id, self.period_start, self.period_end) == (
-            other.client_id,
-            other.period_start,
-            other.period_end,
-        )
+        """Whether both are the same client and period. An engagement whose period is not
+        set yet is the same as any of its client's."""
+        if self.client_id != other.client_id:
+            return False
+        if self.period_end is None or other.period_end is None:
+            return True
+        return (self.period_start, self.period_end) == (other.period_start, other.period_end)
 
 
 class NewEngagementIn(BaseModel):
@@ -120,8 +127,14 @@ class NewEngagementIn(BaseModel):
     client_code: Annotated[str, Field(max_length=200)] = ""
     """The code typed for a new client; ignored for a known one, whose code never changes."""
     entity: Label
-    period_start: date
-    period_end: date
+    period_start: date | None = None
+    period_end: date | None = None
+    """The dialog sends no period: it is read from the trial balance at the import. One sent
+    here, both dates together, is checked and becomes the period the file is expected to be
+    for."""
+    next_period: bool = False
+    """ "Start next period": the period expected is the one after the client's last signed
+    period, worked out here."""
     currency: Annotated[str, Field(min_length=1, max_length=8)]
     prepared_by: Label
 
@@ -181,24 +194,38 @@ def _client_of(body: NewEngagementIn, releases: ReleaseStore | None) -> str:
     return code
 
 
+def check_period(start: date, end: date, signed_ends: Sequence[date]) -> None:
+    """The two rules of a period: it starts before it ends, and its end is not already
+    signed for the client (refused here, not at the sign-off after the whole review).
+    ``EngagementRefusedError`` carries the sentence to show."""
+    if start >= end:
+        raise EngagementRefusedError("the period does not start before it ends", BAD_PERIOD)
+    if end in signed_ends:
+        raise EngagementRefusedError(
+            "the period is already signed off",
+            f"The period ending {long_date(end)} is already signed off for this "
+            "client. Open it from Home to read it, or choose another period.",
+        )
+
+
 def new_engagement(body: NewEngagementIn, releases: ReleaseStore | None) -> OpenEngagement:
     """The engagement the dialog asks for, once every rule holds; otherwise
     ``EngagementRefusedError`` with the sentence to show. Nothing is written here."""
     client_id = _client_of(body, releases)
-    if body.period_start >= body.period_end:
-        raise EngagementRefusedError("the period does not start before it ends", BAD_PERIOD)
-    if releases is not None and body.period_end in releases.periods(client_id):
-        raise EngagementRefusedError(
-            "the period is already signed off",
-            f"The period ending {long_date(body.period_end)} is already signed off for this "
-            "client. Open it from Home to read it, or choose another period.",
-        )
+    signed = releases.periods(client_id) if releases is not None else []
+    start, end = body.period_start, body.period_end
+    if body.next_period and signed and body.known_client is not None:
+        start, end = next_period(signed[-1])
+    if (start is None) != (end is None):
+        raise EngagementRefusedError("invalid form: period_start, period_end", HALF_PERIOD)
+    if start is not None and end is not None:
+        check_period(start, end, signed)
     try:
         return OpenEngagement(
             client_id=client_id,
             entity=body.entity,
-            period_start=body.period_start,
-            period_end=body.period_end,
+            period_start=start,
+            period_end=end,
             currency=body.currency.strip().upper(),
             prepared_by=body.prepared_by,
         )

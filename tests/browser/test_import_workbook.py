@@ -97,6 +97,14 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
     page.check('input[name="cf-sheet"][value="1"]')
     page.wait_for_selector("#cf-header")
     assert page.inner_text(TODO) == "Choose the row that holds the column titles."
+    # Nothing in this file says its period: the year is typed, and that is the whole year.
+    assert page.inner_text("#cf-period-note") == "Not found in the file. Type the year."
+    page.fill("#cf-to", "2025")
+    page.press("#cf-to", "Tab")
+    assert (page.input_value("#cf-from"), page.input_value("#cf-to")) == (
+        "01/01/2025",
+        "31/12/2025",
+    )
     page.select_option("#cf-header", "3")
     page.wait_for_selector('tr.hd:has-text("Label")')
     page.check('input[name="cf-amounts"][value="balance"]')

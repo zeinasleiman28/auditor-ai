@@ -117,18 +117,18 @@ def test_the_previewed_file_is_written_under_a_generated_name_and_removed(
 ) -> None:
     folders: list[Path] = []
     names: list[str] = []
-    real_mkdtemp, real_preview = state_module.tempfile.mkdtemp, state_module.preview_file
+    real_mkdtemp, real_read = state_module.tempfile.mkdtemp, state_module.raw_sheets
 
     def mkdtemp(**kwargs: Any) -> str:
         folders.append(Path(real_mkdtemp(**kwargs)))
         return str(folders[-1])
 
-    def watching(path: Path, **kwargs: Any) -> Any:
+    def watching(path: Path, encoding: str) -> Any:
         names.append(path.name)
-        return real_preview(path, **kwargs)
+        return real_read(path, encoding)
 
     monkeypatch.setattr(state_module.tempfile, "mkdtemp", mkdtemp)
-    monkeypatch.setattr(state_module, "preview_file", watching)
+    monkeypatch.setattr(state_module, "raw_sheets", watching)
     path = multi_sheet(tmp_path / f"{SENTINEL_NAME}.xlsx")
     assert preview(client, path).status_code == 200
     assert names == ["upload.xlsx"]  # never the name the browser sent
@@ -219,10 +219,10 @@ def test_a_preview_that_breaks_is_500_in_plain_words_and_logs_only_the_class(
     monkeypatch.setenv("AUDITOR_AI_LOG_LEVEL", "INFO")
     get_settings.cache_clear()
 
-    def boom(path: Path, **kwargs: Any) -> Any:
+    def boom(path: Path, encoding: str) -> Any:
         raise OSError(f"disk full while reading {SENTINEL_NAME}")
 
-    monkeypatch.setattr(state_module, "preview_file", boom)
+    monkeypatch.setattr(state_module, "raw_sheets", boom)
     reply = preview(client, multi_sheet(tmp_path / "client.xlsx"))
     assert reply.status_code == 500
     assert reply.json()["message"] == FAILED_MESSAGE

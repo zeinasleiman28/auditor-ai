@@ -30,7 +30,13 @@ from test_interrupt_and_resume import (  # noqa: E402
 )
 from test_upload_to_sign_off import UNSURE, wait_toast  # noqa: E402
 
-from conftest import FIXTURE, check_file, confirm_import, new_engagement  # noqa: E402
+from conftest import (  # noqa: E402
+    FIXTURE,
+    check_file,
+    confirm_import,
+    new_engagement,
+    sample_for,
+)
 
 pytestmark = pytest.mark.browser
 
@@ -42,13 +48,22 @@ SECTIONS = (
 )
 
 
-def import_the_sample(page: Any) -> None:
-    """In the open engagement's Data section: the file, the check of the file, the queue."""
-    check_file(page, FIXTURE)
+def import_the_sample(page: Any, file: Path = FIXTURE, year: str = "2025") -> None:
+    """In the open engagement's Data section: the file, the check of the file with the
+    period already filled in from its heading, the queue."""
+    check_file(page, file)
     page.wait_for_selector("#confirm:not(.hidden)")
     assert page.inner_text("#confirm-card h1") == "Check the file before importing"
+    assert page.inner_text("#cf-period-note") == "Found in the file's heading"
+    assert (page.input_value("#cf-from"), page.input_value("#cf-to")) == (
+        f"01/01/{year}",
+        f"31/12/{year}",
+    )
+    assert page.inner_text("#cf-to-words") == f"31 December {year}"
+    assert page.is_enabled("#cf-import")  # found: no extra click
     confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
+    assert page.inner_text("#eng-period") == f"{year}-01-01 to {year}-12-31"
 
 
 def every_other_section_says_to_import_first(page: Any) -> None:
@@ -124,9 +139,9 @@ def start_the_next_period(page: Any) -> None:
     assert page.input_value("#f-known") == CLIENT
     assert page.input_value("#f-entity") == ENTITY
     assert page.evaluate("document.getElementById('f-client').readOnly")
-    assert (page.input_value("#f-start"), page.input_value("#f-end")) == (
-        "2026-01-01",
-        "2026-12-31",
+    assert page.locator("#start input[type=date]").count() == 0  # no date is asked
+    assert page.inner_text("#eng-lead").startswith(
+        "The next period for this client: 1 January 2026 to 31 December 2026."
     )
     assert page.input_value("#f-currency") == "USD"
     assert page.input_value("#f-reviewer") == "Zeina"
@@ -152,6 +167,7 @@ def rows_are_marked_same_as_last_period(page: Any) -> None:
 def test_home_engagement_import_review_sign_off_then_the_next_period(
     page: Any,
     program: Program,  # noqa: F811 (the imported fixture)
+    tmp_path: Path,
 ) -> None:
     page.set_default_timeout(30_000)
     url = program.start()
@@ -160,6 +176,7 @@ def test_home_engagement_import_review_sign_off_then_the_next_period(
     assert page.inner_text("#home h1") == "Home"  # the first screen, with no engagement open
     assert page.is_hidden("#import-view")
     new_engagement(page, url, client=CLIENT, entity=ENTITY)
+    assert page.inner_text("#eng-period") == "Period not set yet"  # no date was asked
     every_other_section_says_to_import_first(page)
     import_the_sample(page)
     replace_the_trial_balance(page)
@@ -168,7 +185,7 @@ def test_home_engagement_import_review_sign_off_then_the_next_period(
     read_the_statements_and_sign(page)
     home_shows_the_signed_period(page)
     start_the_next_period(page)
-    import_the_sample(page)
+    import_the_sample(page, sample_for(2026, tmp_path), "2026")  # the following year's file
     rows_are_marked_same_as_last_period(page)
 
 

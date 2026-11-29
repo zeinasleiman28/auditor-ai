@@ -168,7 +168,7 @@
 <div class="start dialog hidden" id="start">
   <div class="card wide setup-content">
     <h1>New engagement</h1>
-    <p class="lead">Enter the client and the period once. The trial balance is imported inside the engagement.</p>
+    <p class="lead" id="eng-lead">Enter the client once. The period is read from the trial balance when you import it.</p>
     <p class="notice hidden" id="eng-problem" role="alert"></p>
     <form id="engagement-form" autocomplete="off">
       <section class="setup-details" aria-label="Engagement details">
@@ -176,8 +176,6 @@
       <div class="fields">
         <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
         <label>Client code<input id="f-client" type="text" required placeholder="Short, letters and digits, the same every year"><span class="note hidden" id="f-client-note">The code of a client signed off before cannot be changed.</span></label>
-        <label>Period from<input id="f-start" type="date" required></label>
-        <label>Period to<input id="f-end" type="date" required></label>
         <label>Currency<input id="f-currency" type="text" required maxlength="3" placeholder="USD or LBP"></label>
         <label>Prepared by<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
       </div>

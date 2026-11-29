@@ -233,12 +233,13 @@
 
   function showEngagement() {
     // An open engagement with no trial balance yet: the navy workspace, in Data, where the
-    // file is imported. The client and the period come from the engagement, entered once.
+    // file is imported. The client comes from the engagement, entered once; the period is
+    // not set until the file is imported.
     const e = S.open;
     S.ready = false;
     showScreen(null);
     $("eng-entity").textContent = e.entity;
-    $("eng-period").textContent = `${e.period_start} to ${e.period_end}`;
+    $("eng-period").textContent = periodWords(e);
     $("eng-ccy").innerHTML = `<span>${esc(e.currency)}</span>`;
     $("eng-file").textContent = "";
     $("reviewer").textContent = e.prepared_by;
@@ -1037,6 +1038,7 @@
     if (t.id === "go-home") { await api("POST", "/api/engagement/close"); return location.reload(); }
     if (t.dataset.homeClient) { S.openClient = S.openClient === t.dataset.homeClient ? null : t.dataset.homeClient; return renderHome(); }
     if (t.id === "cf-import") return importNow();
+    if (t.dataset.periodEnd) return choosePeriod(t.dataset.periodStart, t.dataset.periodEnd);
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();
     if (t.id === "saved-discard") return showUnfinished(true);
@@ -1218,7 +1220,7 @@
     // The engagement a closed window left open, as Home shows it above the clients: continue
     // it (the one primary button) or discard it. Discarding asks once, here in the page: a
     // browser dialog would show the address.
-    const which = `${esc(saved.entity)}, ${esc(saved.period_start)} to ${esc(saved.period_end)}`;
+    const which = `${esc(saved.entity)}, ${esc(periodWords(saved)).replace(/^P/, "p")}`;
     const empty = saved.has_trial_balance === false;
     if (asking) {
       const lost = empty ? "No trial balance was imported in it, so no decision is lost." : "The decisions made in it will be lost.";
@@ -1240,14 +1242,17 @@
     showScreen("unfinished");
   }
 
+  const DIALOG_LEAD = "Enter the client once. The period is read from the trial balance when you import it.";
+
   function dialogValues(client, preparedBy) {
     // What the New engagement dialog opens with. For a client signed off before ("Start next
-    // period"): its name, its code and its currency, and the period that follows its last
-    // signed one, as the server worked it out. Otherwise nothing but the remembered name.
-    if (!client) return { known: "", entity: "", code: "", start: "", end: "", currency: "", preparedBy };
+    // period"): its name, its code and its currency, and one sentence naming the period that
+    // follows its last signed one, as the server worked it out. Otherwise nothing but the
+    // remembered name. No date is asked here: the period is confirmed at the import.
+    if (!client) return { known: "", entity: "", code: "", currency: "", preparedBy, lead: DIALOG_LEAD };
     return {
-      known: client.client_id, entity: client.entity, code: client.client_id,
-      start: client.next_period_start, end: client.next_period_end, currency: client.currency, preparedBy,
+      known: client.client_id, entity: client.entity, code: client.client_id, currency: client.currency, preparedBy,
+      lead: `The next period for this client: ${longDate(client.next_period_start)} to ${longDate(client.next_period_end)}. It is checked against the trial balance when you import it.`,
     };
   }
 
@@ -1268,9 +1273,9 @@
     $("f-known").value = v.known;
     $("f-entity").value = v.entity;
     $("f-client").value = v.code;
-    $("f-start").value = v.start;
-    $("f-end").value = v.end;
     $("f-currency").value = v.currency;
+    $("eng-lead").textContent = v.lead;
+    S.nextFor = v.known; // "Start next period" for this client; "" for a plain new engagement
     $("f-reviewer").value = v.preparedBy;
     lockCode(Boolean(v.known));
     $("eng-problem").classList.add("hidden");
@@ -1286,8 +1291,7 @@
       known_client: known || null,
       client_code: known ? "" : $("f-client").value.trim(),
       entity: $("f-entity").value.trim(),
-      period_start: $("f-start").value,
-      period_end: $("f-end").value,
+      next_period: Boolean(known) && known === S.nextFor,
       currency: $("f-currency").value.trim().toUpperCase(),
       prepared_by: $("f-reviewer").value.trim(),
     };
@@ -1376,8 +1380,9 @@
   }
 
   function formFields() {
-    // Only how the file is read. The client, the period, the currency and the preparer are
-    // the open engagement's: the server takes them from it, never from here.
+    // Only how the file is read. The client, the currency and the preparer are the open
+    // engagement's: the server takes them from it, never from here. The period is confirmed
+    // on the next screen and sent with the import.
     const fields = {
       number_format: $("f-format").value,
       encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
@@ -1405,8 +1410,10 @@
     if (!reply.ok) { showFailed(refusal(reply.data)); return; }
     const preview = reply.data;
     const first = preview.suggested === null ? null : preview.sheets.find((s) => s.name === preview.suggested);
-    S.importing = { file, fields, preview, choice: sheetChoice(first || null) };
+    S.importing = { file, fields, preview, choice: sheetChoice(first || null), period: sheetPeriod(preview, first || null) };
     showConfirm();
+    // The file does not say its period: the cursor waits where the year is typed.
+    if (first && !S.importing.period.to) $("cf-to").focus();
   }
 
   // ---------- the import screen: the worksheet, the column titles and the columns ----------
@@ -1540,23 +1547,189 @@
       '<p class="note">Shown as they are in your file, which is not changed. Rows above the column titles are not read.</p>';
   }
 
-  function confirmHtml(preview, choice, fileName, currency) {
+  // ---------- the period on the import screen ----------
+  // The server reads the period from the file and the screen shows it filled in; it is typed
+  // here when the file does not say. Two plain text fields, no calendar: a year alone is
+  // enough. The server reads what is sent the same way and checks it again.
+  function isoDate(y, m, d, rules) {
+    // A real calendar day in a year the program accepts, as 2022-12-31; otherwise null.
+    const t = new Date(Date.UTC(y, m - 1, d));
+    if (t.getUTCFullYear() !== y || t.getUTCMonth() !== m - 1 || t.getUTCDate() !== d) return null;
+    if (y < rules.first_year || y > rules.last_year) return null;
+    return t.toISOString().slice(0, 10);
+  }
+
+  function typedDate(text, field, rules) {
+    // One typed date, day first: 31122022, 311222, 31/12/2022, 31-12-22, 31.12.2022. A year
+    // alone is its first day in From and its last day in To. null when it is not a date.
+    const s = text.trim();
+    let m = /^(\d{4})$/.exec(s);
+    if (m) return field === "from" ? isoDate(Number(m[1]), 1, 1, rules) : isoDate(Number(m[1]), 12, 31, rules);
+    m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+    if (m) return isoDate(Number(m[1]), Number(m[2]), Number(m[3]), rules);
+    m = /^(\d{2})(\d{2})(\d{4}|\d{2})$/.exec(s) || /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4}|\d{2})$/.exec(s);
+    if (!m) return null;
+    let year = Number(m[3]);
+    if (m[3].length === 2) year = 2000 + year <= rules.last_year ? 2000 + year : 1900 + year;
+    return isoDate(year, Number(m[2]), Number(m[1]), rules);
+  }
+
+  function shortDate(iso) {
+    // 2022-12-31 as 31/12/2022, the way the two fields show a date.
+    return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+  }
+
+  function defaultStart(end, signedEnds) {
+    // The start of a period typed by its end alone: the day after the client's last signed
+    // period before it, when that makes a period of one year or less; otherwise 1 January.
+    const earlier = signedEnds.filter((d) => d < end);
+    if (earlier.length) {
+      const day = new Date(`${earlier[earlier.length - 1]}T00:00:00Z`);
+      day.setUTCDate(day.getUTCDate() + 1);
+      const start = day.toISOString().slice(0, 10);
+      day.setUTCFullYear(day.getUTCFullYear() + 1);
+      if (start < end && end < day.toISOString().slice(0, 10)) return start;
+    }
+    return `${end.slice(0, 4)}-01-01`;
+  }
+
+  function sheetPeriod(preview, sheet) {
+    // What the screen opens with for one worksheet: the period the server read, as text in
+    // the two fields, the line saying where it came from, and the two periods to pick
+    // between when the file and the engagement disagree.
+    const p = sheet ? preview.periods[preview.sheets.indexOf(sheet)] : null;
+    return {
+      from: p && p.start ? shortDate(p.start) : "",
+      to: p && p.end ? shortDate(p.end) : "",
+      note: p ? p.note : "",
+      choices: p ? p.choices : [],
+      typed: false,
+    };
+  }
+
+  function badDate(which, example, rules) {
+    return `The ${which} of the period is not a date the program can use. Type the day, the month and the year, for example ${example}, with a year from ${rules.first_year} to ${rules.last_year}.`;
+  }
+
+  function periodCheck(period, rules) {
+    // The two fields as dates, and what is wrong in a sentence, if anything. A year alone
+    // in To is that whole year; an end with no start gets its start.
+    const typedFrom = period.from.trim();
+    const typedTo = period.to.trim();
+    const to = typedDate(typedTo, "to", rules);
+    let from = typedDate(typedFrom, "from", rules);
+    if (to && /^\d{4}$/.test(typedTo)) from = `${to.slice(0, 4)}-01-01`;
+    else if (to && !typedFrom) from = defaultStart(to, rules.signed_ends);
+    const out = { from, to, fromProblem: "", toProblem: "", problem: "" };
+    if (typedFrom && !from) out.fromProblem = badDate("start", "01/01/2022", rules);
+    if (typedTo && !to) out.toProblem = badDate("end", "31/12/2022", rules);
+    if (!typedTo && period.typed) out.problem = "Type the end of the period, or only its year.";
+    else if (from && to && from >= to) out.problem = "The period must start before it ends. Check the two dates.";
+    else if (to && rules.signed_ends.includes(to)) out.problem = `The period ending ${longDate(to)} is already signed off for this client. Open it from Home to read it, or choose another period.`;
+    out.ok = Boolean(from && to && !out.fromProblem && !out.toProblem && !out.problem);
+    return out;
+  }
+
+  function periodHtml(period, rules) {
+    // One row, "Period": From and To as plain text fields, each with its date in words
+    // beside it once it is one (a swapped day and month is then seen before the import).
+    const c = periodCheck(period, rules);
+    const field = (id, label, hint, value, iso, problem) =>
+      `<label>${label}<input id="cf-${id}" type="text" autocomplete="off" maxlength="40" placeholder="${hint}" value="${esc(value)}">` +
+      `<span class="cf-words" id="cf-${id}-words">${iso && !problem ? esc(longDate(iso)) : ""}</span>` +
+      `<span class="cf-bad" id="cf-${id}-problem" role="alert">${esc(problem)}</span></label>`;
+    const choices = period.choices.map((p) =>
+      `<button class="btn" type="button" data-period-start="${esc(p.start)}" data-period-end="${esc(p.end)}">Use ${esc(longDate(p.start))} to ${esc(longDate(p.end))}</button>`).join("");
+    return `<h2>Period</h2><p class="cf-from-file" id="cf-period-note" role="note">${esc(period.note)}</p>` +
+      (choices ? `<div class="cf-choice" id="cf-period-choices">${choices}</div>` : "") +
+      `<div class="fields cf-period">${field("from", "From", "dd/mm/yyyy", period.from, c.from, c.fromProblem)}` +
+      `${field("to", "To", "dd/mm/yyyy or the year", period.to, c.to, c.toProblem)}</div>` +
+      `<p class="cf-wrong" id="cf-period-problem" role="status">${esc(c.problem)}</p>`;
+  }
+
+  function patchPeriod() {
+    // The period row after a keystroke: the dates in words, what is wrong, and the import
+    // button. The fields are not redrawn, so the cursor stays where it is.
+    const I = S.importing;
+    const c = periodCheck(I.period, I.preview.period_rules);
+    for (const [id, iso, problem] of [["from", c.from, c.fromProblem], ["to", c.to, c.toProblem]]) {
+      $(`cf-${id}-words`).textContent = iso && !problem ? longDate(iso) : "";
+      $(`cf-${id}-problem`).textContent = problem;
+    }
+    $("cf-period-problem").textContent = c.problem;
+    $("cf-import").disabled = Boolean(importProblem(I.choice) || !c.ok);
+  }
+
+  function separated(digits) {
+    // 31122022 as 31/12/2022, from the fifth digit on: four digits may be a year alone.
+    return digits.length > 4 ? `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}` : digits;
+  }
+
+  function typePeriod(ev) {
+    // A keystroke in From or To. Digits typed one after the other get their separators.
+    // A date typed with its own separators (1/2/2022, 31-12-22) is left exactly as typed.
+    const input = ev.target;
+    const I = S.importing;
+    if (!I || !["cf-from", "cf-to"].includes(input.id)) return;
+    const v = input.value;
+    const digits = v.replace(/\//g, "");
+    const adding = typeof ev.inputType === "string" && ev.inputType.startsWith("insert");
+    const ours = v === digits || v === separated(digits.slice(0, -1)) + digits.slice(-1);
+    if (adding && ours && /^\d{5,8}$/.test(digits) && input.selectionStart === v.length) {
+      input.value = separated(digits);
+    }
+    I.period[input.id === "cf-from" ? "from" : "to"] = input.value;
+    I.period.typed = true;
+    patchPeriod();
+  }
+
+  function commitPeriod() {
+    // Leaving a field, or Enter: what was typed is written out in full. A year alone in To
+    // becomes the whole year; an end typed alone gets its start. True when the period can
+    // be imported as it now stands.
+    const I = S.importing;
+    if (!I || !$("cf-to")) return false;
+    const c = periodCheck(I.period, I.preview.period_rules);
+    if (c.to) I.period.to = shortDate(c.to);
+    if (c.from) I.period.from = shortDate(c.from);
+    $("cf-from").value = I.period.from;
+    $("cf-to").value = I.period.to;
+    patchPeriod();
+    return c.ok;
+  }
+
+  function choosePeriod(start, end) {
+    // One of the two periods offered when the file and the engagement disagree.
+    const I = S.importing;
+    I.period.from = shortDate(start);
+    I.period.to = shortDate(end);
+    showConfirm();
+    $("cf-import").focus();
+  }
+
+  function periodWords(e) {
+    // The period in the top bar and on Home; an engagement gets its period at the import.
+    return e.period_start && e.period_end ? `${e.period_start} to ${e.period_end}` : "Period not set yet";
+  }
+
+  function confirmHtml(preview, choice, fileName, currency, period) {
     const sheet = preview.sheets.find((s) => s.name === choice.sheet) || null;
     const problem = importProblem(choice);
+    const off = problem || !sheet || !periodCheck(period, preview.period_rules).ok;
     return "<h1>Check the file before importing</h1>" +
-      '<p class="lead">Check that the right worksheet and columns are read, then import. This only says where the figures are in your file. ' +
+      '<p class="lead">Check that the right worksheet, period and columns are read, then import. This only says where the figures are in your file. ' +
       "Which statement line each account goes to is checked on the next screen.</p>" +
       `<p class="cf-file">${esc(fileName)}</p>` +
       (preview.workbook ? sheetsHtml(preview, choice) : "") +
-      (sheet ? notesHtml(sheet, choice) + columnsHtml(sheet, choice, currency) + previewHtml(sheet, choice) : "") +
+      (sheet ? periodHtml(period, preview.period_rules) + notesHtml(sheet, choice) + columnsHtml(sheet, choice, currency) + previewHtml(sheet, choice) : "") +
       (problem ? `<p class="cf-todo" role="status">${esc(problem)}</p>` : "") +
       '<div class="actions"><button class="btn" id="cf-back" type="button">Back</button>' +
-      `<button class="btn btn-accent" id="cf-import" type="button"${problem ? " disabled" : ""}>Import trial balance</button></div>`;
+      `<button class="btn btn-accent" id="cf-import" type="button"${off ? " disabled" : ""}>Import trial balance</button></div>`;
   }
 
   function showConfirm() {
     const I = S.importing;
-    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, S.open.currency);
+    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, S.open.currency, I.period);
     showScreen("confirm");
   }
 
@@ -1566,7 +1739,11 @@
     const I = S.importing;
     if (!I) return;
     const choice = I.choice;
-    if (target.name === "cf-sheet") I.choice = sheetChoice(I.preview.sheets[Number(target.value)]);
+    if (target.id === "cf-from" || target.id === "cf-to") { commitPeriod(); return; }
+    if (target.name === "cf-sheet") {
+      I.choice = sheetChoice(I.preview.sheets[Number(target.value)]);
+      I.period = sheetPeriod(I.preview, I.preview.sheets[Number(target.value)]);
+    }
     else if (target.id === "cf-header") choice.headerRow = target.value ? Number(target.value) : null;
     else if (target.name === "cf-amounts") choice.amounts = target.value;
     else if (target.name === "cf-sign") choice.sign = target.value;
@@ -1598,9 +1775,12 @@
 
   async function importNow() {
     const I = S.importing;
-    if (!I || importProblem(I.choice)) return;
+    if (!I) return;
+    const periodOk = commitPeriod();
+    if (importProblem(I.choice) || !periodOk) return;
+    const period = { period_from: I.period.from, period_to: I.period.to };
     showWorking({ done: 0, total: 0 });
-    const reply = await sendFile(uploadRequest(I.file, Object.assign({}, I.fields, importFields(I.preview, I.choice))));
+    const reply = await sendFile(uploadRequest(I.file, Object.assign({}, I.fields, importFields(I.preview, I.choice), period)));
     if (!reply.ok) { showFailed(refusal(reply.data)); return; }
     S.importing = null;
     await refreshStatus();
@@ -1608,6 +1788,13 @@
 
   $("start-form").addEventListener("submit", guarded(startUpload));
   $("confirm-card").addEventListener("change", (ev) => changeImport(ev.target));
+  $("confirm-card").addEventListener("input", typePeriod);
+  $("confirm-card").addEventListener("keydown", guarded(async (ev) => {
+    // Enter in From or To does what the import button does, once the period is right.
+    if (ev.key !== "Enter" || !["cf-from", "cf-to"].includes(ev.target.id)) return;
+    ev.preventDefault();
+    await importNow();
+  }));
   $("engagement-form").addEventListener("submit", guarded(createEngagement));
   $("open-file-input").addEventListener("change", guarded(async (ev) => {
     const file = ev.target.files && ev.target.files[0];
@@ -1617,6 +1804,8 @@
   $("f-known").addEventListener("change", (ev) => {
     const chosen = ev.target.selectedOptions[0];
     lockCode(Boolean(chosen && chosen.value));
+    // Another client than the one "Start next period" was clicked for: a plain new engagement.
+    if (!chosen || chosen.value !== S.nextFor) { S.nextFor = ""; $("eng-lead").textContent = DIALOG_LEAD; }
     if (!chosen || !chosen.value) return; // "New client": what was typed stays as it is
     $("f-client").value = chosen.value;
     if (chosen.dataset.entity) $("f-entity").value = chosen.dataset.entity;

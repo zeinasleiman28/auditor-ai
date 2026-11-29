@@ -235,21 +235,18 @@ def new_engagement(  # noqa: PLR0913 (the details of one engagement, each named)
     *,
     client: str,
     entity: str = ENTITY,
-    start: str = "2025-01-01",
-    end: str = "2025-12-31",
     currency: str = "USD",
     reviewer: str = "Zeina",
 ) -> None:
     """Open the program on Home, create a new engagement for a new client, and wait for it
-    to open on its Data section, where the trial balance is imported."""
+    to open on its Data section, where the trial balance is imported. The dialog asks for no
+    date: the period is read from the file and confirmed with it (ADR 0015)."""
     page.goto(url)
     page.wait_for_selector("#home:not(.hidden)")
     page.click("#new-engagement")
     page.wait_for_selector("#start:not(.hidden)")
     page.fill("#f-entity", entity)
     page.fill("#f-client", client)
-    page.fill("#f-start", start)
-    page.fill("#f-end", end)
     page.fill("#f-currency", currency)  # no default currency: the accountant types it
     page.fill("#f-reviewer", reviewer)
     page.click("#eng-create")
@@ -264,11 +261,26 @@ def check_file(page: Any, file: Path | None) -> None:
     page.click("#start-button")
 
 
-def confirm_import(page: Any) -> None:
-    """The screen after Start: the file's worksheet and columns as they were recognised.
-    Import them as shown."""
+def confirm_import(page: Any, year: str = "2025") -> None:
+    """The screen after Start: the file's worksheet, period and columns as they were
+    recognised. Import them as shown; a file that does not say its period gets ``year``,
+    typed as an accountant would."""
     page.wait_for_selector("#confirm:not(.hidden)")
+    if page.locator("#cf-to").count() and page.input_value("#cf-to") == "":
+        page.click("#cf-to")
+        page.keyboard.type(year)
+        page.keyboard.press("Tab")
     page.click("#cf-import")
+
+
+def sample_for(year: int, folder: Path) -> Path:
+    """The synthetic sample as the same client's export for another year: the same accounts,
+    the heading's date changed. Written under the test's own temporary folder."""
+    text = FIXTURE.read_text(encoding="utf-8")
+    assert "31/12/2025" in text
+    path = folder / FIXTURE.name
+    path.write_text(text.replace("31/12/2025", f"31/12/{year}"), encoding="utf-8", newline="")
+    return path
 
 
 @pytest.fixture(scope="module")

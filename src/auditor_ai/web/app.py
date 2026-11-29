@@ -21,7 +21,7 @@ Nothing here logs: account codes appear in paths, so the access log is off (serv
 
 import secrets
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from importlib import resources
 from typing import Annotated, Any, Literal
 
@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from auditor_ai.config import get_settings
 from auditor_ai.export import workbook_bytes
-from auditor_ai.ingest import FilePreview, IngestError, reader
+from auditor_ai.ingest import IngestError, reader
 from auditor_ai.mapping import SavedMappingsError
 from auditor_ai.observability import log_failure
 from auditor_ai.review import (
@@ -75,6 +75,7 @@ from auditor_ai.web.history import (
     open_engagement_file,
     signed_periods,
 )
+from auditor_ai.web.period import PreviewOut, expected_period, period_for_import, today
 from auditor_ai.web.queue import (
     QueueRow,
     QueueStatus,
@@ -684,11 +685,16 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     def status() -> StatusOut:
         return workspace.status()
 
+    def signed_ends(client_id: str) -> list[date]:
+        """The client's signed period ends, oldest first: none is ever imported again."""
+        return workspace.releases.periods(client_id) if workspace.releases is not None else []
+
     @api.post("/engagement/open")
     async def open_engagement(request: Request) -> StatusOut:
-        """ "New engagement" on Home: one client and one period, entered once and checked
-        here (the client's code, the dates, a period already signed), then kept on the disk
-        before any file is imported (ADR 0013). Still one engagement at a time."""
+        """ "New engagement" on Home: one client, entered once and checked here (the
+        client's code), then kept on the disk before any file is imported (ADR 0013). No
+        period is asked: it comes from the trial balance (ADR 0015); "Start next period"
+        stores the period expected. Still one engagement at a time."""
         try:
             sent = await request.json()
         except ValueError:
@@ -721,8 +727,9 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     @api.post("/upload")
     async def upload(request: Request) -> StatusOut:
         """The trial balance, imported inside the open engagement (ADR 0013): raw bytes in
-        the body, the file's options as query parameters. The client, the period, the
-        currency and the preparer are the engagement's; nothing in the request names them.
+        the body, the file's options as query parameters. The client, the currency and the
+        preparer are the engagement's; nothing in the request names them. The period is the
+        one confirmed on the import screen, read and checked again here (ADR 0015).
         A refused file leaves the import panel open for another."""
         sent = _form_from(request.query_params, ImportForm)
         extension = _file_type(sent.extension, request)
@@ -739,7 +746,18 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         engagement = workspace.engagement
         if engagement is None:
             raise RefusalError(409, "no engagement is open", NO_ENGAGEMENT_MESSAGE)
-        form = sent.for_engagement(engagement)
+        try:
+            period = await run_in_threadpool(
+                period_for_import,
+                sent.period_from,
+                sent.period_to,
+                expected=expected_period(engagement),
+                signed_ends=signed_ends(engagement.client_id),
+                now=today(),
+            )
+        except EngagementRefusedError as exc:
+            raise RefusalError(422, exc.detail, exc.message) from exc
+        form = sent.for_engagement(engagement, period)
         if not workspace.claim(display_name(form.file_name)):  # pragma: no cover (a race)
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
         cap = reader.MAX_FILE_BYTES
@@ -756,7 +774,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         return status
 
     @api.post("/upload/preview")
-    async def upload_preview(request: Request) -> FilePreview:
+    async def upload_preview(request: Request) -> PreviewOut:
         """What the chosen file holds, before anything is imported: every worksheet, the
         row that looks like the column titles, the columns recognised and the first rows.
         The same checks as the upload (type, size, the safe reader); nothing is kept,
@@ -766,7 +784,8 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         extension = _file_type(form.extension, request)
         if workspace.pipeline is None or workspace.phase not in (Phase.EMPTY, Phase.FAILED):
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
-        if workspace.engagement is None:
+        engagement = workspace.engagement
+        if engagement is None:
             raise RefusalError(409, "no engagement is open", NO_ENGAGEMENT_MESSAGE)
         cap = reader.MAX_FILE_BYTES
         data = await _read_capped(request, cap)
@@ -775,7 +794,14 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         try:
             remembered = workspace.remembered_layouts()
             return await run_in_threadpool(
-                preview_upload, extension, data, form.encoding, remembered
+                preview_upload,
+                extension,
+                data,
+                form.encoding,
+                remembered,
+                file_name=form.file_name,
+                expected=expected_period(engagement),
+                signed_ends=signed_ends(engagement.client_id),
             )
         except IngestError as exc:
             log_failure("preview_refused", exc)

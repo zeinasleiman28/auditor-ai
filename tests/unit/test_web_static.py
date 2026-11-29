@@ -142,11 +142,16 @@ def test_the_empty_state_shows_the_plain_message_never_the_raw_reason() -> None:
 
 def test_the_engagement_dialog_has_every_detail_and_the_import_panel_has_the_file() -> None:
     """The engagement is entered once in the dialog; the file is chosen inside the engagement,
-    in the Data section (ADR 0013). Each has one primary button."""
+    in the Data section (ADR 0013). Each has one primary button. The dialog asks for no date:
+    the period comes from the trial balance (ADR 0015)."""
     html = read("index.html")
     dialog = html[html.index('id="start"') : html.index('id="confirm"')]
-    for field in ("f-known", "f-entity", "f-client", "f-start", "f-end", "f-currency"):
+    for field in ("f-known", "f-entity", "f-client", "f-currency"):
         assert f'id="{field}"' in dialog, field
+    for gone in ("f-start", "f-end", "Period from", "Period to", 'type="date"'):
+        assert gone not in html, gone
+    assert dialog.count("<input") == 4  # the name, the code, the currency and the preparer
+    assert "The period is read from the trial balance when you import it." in dialog
     assert re.search(r"<label>Prepared by<input id=\"f-reviewer\"[^>]*required", dialog)
     assert dialog.count("btn-accent") == 1  # one primary button on the screen
     assert re.search(r'btn-accent" id="eng-create" type="submit">Create engagement<', dialog)
@@ -215,6 +220,7 @@ def test_the_unfinished_review_card_offers_continue_or_discard_and_asks_once(
     Since the Caseware flow the offer is the open engagement on Home, above the clients."""
     script = f"""
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("periodWords")}
 {js_function("unfinishedHtml")}
 const saved = {{ entity: "A <b> SAL", period_start: "2025-01-01", period_end: "2025-12-31" }};
 console.log(JSON.stringify({{
@@ -958,8 +964,18 @@ IMPORT_FUNCTIONS = (
     "columnsHtml",
     "notesHtml",
     "previewHtml",
+    "longDate",
+    "isoDate",
+    "typedDate",
+    "shortDate",
+    "defaultStart",
+    "sheetPeriod",
+    "badDate",
+    "periodCheck",
+    "periodHtml",
     "confirmHtml",
 )
+NO_PERIOD = {"start": None, "end": None, "note": "Not found in the file. Type the year."}
 ESC = """
 const esc = (s) => String(s == null ? "" : s)
   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -967,6 +983,18 @@ const esc = (s) => String(s == null ? "" : s)
 PREVIEW = {
     "workbook": True,
     "suggested": "TB 2025",
+    "periods": [
+        {**NO_PERIOD, "choices": []},
+        {
+            "start": "2025-01-01",
+            "end": "2025-12-31",
+            "note": "Taken from the worksheet name",
+            "choices": [],
+        },
+        {**NO_PERIOD, "choices": []},
+        {**NO_PERIOD, "choices": []},
+    ],
+    "period_rules": {"signed_ends": ["2024-12-31"], "first_year": 1990, "last_year": 2027},
     "sheets": [
         {
             "name": "Cover",
@@ -1020,6 +1048,8 @@ def import_script(body: str) -> str:
     js = read("app.js")
     words = re.findall(r"\n  const (?:FIELD_WORDS|KIND_WORDS) = \{[^\n]*\};", js)
     assert len(words) == 2
+    words += re.findall(r"\n  const MONTHS = \[[^\]]*\];", js)
+    assert len(words) == 3
     functions = "".join(js_function(name) for name in IMPORT_FUNCTIONS)
     return f"{ESC}{''.join(words)}{functions}\nconst P = {json.dumps(PREVIEW)};\n{body}"
 
@@ -1136,9 +1166,9 @@ def test_the_import_screen_lists_the_worksheets_the_columns_and_the_first_rows(
     script = import_script(
         """
 console.log(JSON.stringify([
-  confirmHtml(P, sheetChoice(P.sheets[1]), "client <1>.xlsx", "USD"),
-  confirmHtml(P, sheetChoice(null), "client.xlsx", "USD"),
-  confirmHtml(P, sheetChoice(P.sheets[3]), "client.xlsx", "LBP"),
+  confirmHtml(P, sheetChoice(P.sheets[1]), "client <1>.xlsx", "USD", sheetPeriod(P, P.sheets[1])),
+  confirmHtml(P, sheetChoice(null), "client.xlsx", "USD", sheetPeriod(P, null)),
+  confirmHtml(P, sheetChoice(P.sheets[3]), "client.xlsx", "LBP", sheetPeriod(P, P.sheets[3])),
 ]));
 """
     )
@@ -1315,9 +1345,17 @@ def test_home_keeps_one_primary_button_while_an_engagement_is_open() -> None:
 
 
 def test_the_dialog_opens_with_the_clients_details_for_start_next_period(tmp_path: Path) -> None:
-    """A client signed off before: its name, its code and its currency, and the period the
-    server worked out. A new engagement: nothing but the remembered name."""
+    """A client signed off before: its name, its code and its currency, and one sentence
+    naming the period the server worked out. A new engagement: nothing but the remembered
+    name. Neither asks for a date."""
+    js = read("app.js")
+    lead = re.search(r"\n  const DIALOG_LEAD = [^\n]*;", js)
+    months = re.search(r"\n  const MONTHS = \[[^\]]*\];", js)
+    assert lead is not None
+    assert months is not None
     script = f"""
+{months.group(0)}{lead.group(0)}
+{js_function("longDate")}
 {js_function("dialogValues")}
 const client = {{ client_id: "cedar", entity: "Cedar SAL", currency: "LBP",
   latest_period_end: "2025-12-31", next_period_start: "2026-01-01",
@@ -1331,22 +1369,24 @@ console.log(JSON.stringify({{
         "known": "",
         "entity": "",
         "code": "",
-        "start": "",
-        "end": "",
         "currency": "",
         "preparedBy": "Zeina",
+        "lead": "Enter the client once. The period is read from the trial balance when you "
+        "import it.",
     }
     assert out["next"] == {
         "known": "cedar",
         "entity": "Cedar SAL",
         "code": "cedar",
-        "start": "2026-01-01",
-        "end": "2026-12-31",
         "currency": "LBP",
         "preparedBy": "Zeina",
+        "lead": "The next period for this client: 1 January 2026 to 31 December 2026. It is "
+        "checked against the trial balance when you import it.",
     }
-    assert "Date" not in js_function("dialogValues")  # the dates are the server's, as sent
-    js = read("app.js")
+    assert "new Date" not in js_function("dialogValues")  # the dates are the server's, as sent
+    sending = js_function("createEngagement")
+    assert "next_period: Boolean(known) && known === S.nextFor," in sending
+    assert "period_start" not in sending  # no date leaves the dialog
     assert "if (t.dataset.nextClient) return openDialog(t.dataset.nextClient);" in js
     opening = js_function("openDialog")
     assert "lockCode(Boolean(v.known));" in opening
@@ -1378,8 +1418,9 @@ def test_an_engagement_with_no_trial_balance_opens_on_data_with_the_import_panel
     shown = js_function("showEngagement")
     assert 'openView("import");' in shown
     assert 'markNav("nav-queue");' in shown  # the Data section
-    for part in ('$("eng-entity").textContent = e.entity;', "e.period_start", "e.currency"):
+    for part in ('$("eng-entity").textContent = e.entity;', "periodWords(e)", "e.currency"):
         assert part in shown, part  # the client and the period in the top bar
+    assert "e.period_start" in js_function("periodWords")
     assert "IMPORT_GUIDE" in shown
     js = read("app.js")
     assert 'if (!S.ready && t.id === "nav-queue") return showEngagement();' in js
@@ -1399,6 +1440,7 @@ def test_an_engagement_with_no_trial_balance_opens_on_data_with_the_import_panel
 def test_an_engagement_left_before_any_import_says_so_on_home(tmp_path: Path) -> None:
     script = f"""
 const esc = (s) => String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+{js_function("periodWords")}
 {js_function("unfinishedHtml")}
 const saved = {{ entity: "Cedar SAL", period_start: "2026-01-01", period_end: "2026-12-31",
   has_trial_balance: false }};
@@ -1589,12 +1631,12 @@ def test_the_screen_shows_why_and_offers_the_combined_titles(tmp_path: Path) -> 
     script = import_script(
         f"""
 const S2 = {json.dumps(TWO_ROWS_SHEET)};
-const csv = {{ workbook: false, sheets: [S2] }};
+const csv = {{ workbook: false, sheets: [S2], period_rules: P.period_rules }};
 const choice = sheetChoice(S2);
 const split = Object.assign(sheetChoice(S2), {{}});
 split.cols.debit = 1; split.cols.credit = 2;
-console.log(JSON.stringify([confirmHtml(csv, choice, "tb.csv", "USD"), importProblem(split),
-  importFields(csv, split)]));
+console.log(JSON.stringify([confirmHtml(csv, choice, "tb.csv", "USD", sheetPeriod(csv, null)),
+  importProblem(split), importFields(csv, split)]));
 """
     )
     html, problem, fields = run_node(tmp_path, script)
@@ -1613,8 +1655,9 @@ def test_a_remembered_layout_is_where_the_screen_starts_and_says_so(tmp_path: Pa
         f"""
 const S2 = {json.dumps(sheet)};
 const choice = sheetChoice(S2);
-console.log(JSON.stringify([choice, confirmHtml({{ workbook: false, sheets: [S2] }}, choice,
-  "tb.csv", "USD")]));
+const csv = {{ workbook: false, sheets: [S2], period_rules: P.period_rules }};
+console.log(JSON.stringify([choice, confirmHtml(csv, choice, "tb.csv", "USD",
+  sheetPeriod(csv, null))]));
 """
     )
     choice, html = run_node(tmp_path, script)

@@ -317,10 +317,12 @@ def start_the_next_trial_balance(page: Any) -> None:
     # be a new client, and last period's choices would be lost.
     assert page.evaluate("document.getElementById('f-client').readOnly")
     assert page.is_visible("#f-client-note")
-    assert page.input_value("#f-start") == ""  # choosing a client fills no period
+    assert page.locator("#start input[type=date]").count() == 0  # no date is asked here
+    assert page.inner_text("#eng-lead").startswith("Enter the client once.")
     shot(page, "13-new-engagement-known-client")
-    # "Start next period" opens the same dialog with the client chosen and the period set
-    # from the day after the last signed period end to one year later.
+    # "Start next period" opens the same dialog with the client chosen. It asks for no date
+    # and names the period expected: from the day after the last signed period end to one
+    # year later.
     page.click("#start-cancel")
     page.wait_for_selector("#start", state="hidden")
     page.click(f'#home button[data-next-client="{CLIENT}"]')
@@ -329,21 +331,35 @@ def start_the_next_trial_balance(page: Any) -> None:
     assert page.input_value("#f-entity") == ENTITY
     assert page.input_value("#f-client") == CLIENT
     assert page.evaluate("document.getElementById('f-client').readOnly")
-    assert (page.input_value("#f-start"), page.input_value("#f-end")) == (
-        "2026-01-01",
-        "2026-12-31",
+    assert page.inner_text("#eng-lead").startswith(
+        "The next period for this client: 1 January 2026 to 31 December 2026."
     )
+    assert page.locator("#start input[type=date]").count() == 0
     assert page.input_value("#f-currency") == "USD"
     assert page.input_value("#f-reviewer") == "Zeina"
     shot(page, "13b-start-next-period")
-    # The period already signed is refused here, in the dialog, not at sign-off.
-    page.fill("#f-start", "2025-01-01")
-    page.fill("#f-end", "2025-12-31")
+    last_years_file_again_is_refused_where_the_period_is_confirmed(page)
+
+
+def last_years_file_again_is_refused_where_the_period_is_confirmed(page: Any) -> None:
+    """The period already signed is refused on the screen that checks the file, not at
+    sign-off: last year's file again is named as such, and choosing its period says it is
+    signed and keeps the import off."""
     page.click("#eng-create")
-    page.wait_for_selector("#eng-problem:not(.hidden)")
-    assert page.inner_text("#eng-problem").startswith(
+    page.wait_for_selector("#import-view:not(.hidden)")
+    check_file(page, FIXTURE)
+    page.wait_for_selector("#confirm:not(.hidden)")
+    assert page.inner_text("#cf-period-note") == (
+        "This engagement is for 1 January 2026 to 31 December 2026, but the file says "
+        "1 January 2025 to 31 December 2025. Choose the period this file is for."
+    )
+    assert page.is_disabled("#cf-import")
+    page.click('#cf-period-choices button[data-period-end="2025-12-31"]')
+    page.wait_for_selector("#cf-period-problem:not(:empty)")
+    assert page.inner_text("#cf-period-problem").startswith(
         "The period ending 31 December 2025 is already signed off for this client."
     )
+    assert page.is_disabled("#cf-import")
 
 
 def test_the_pilot_path_survives_the_program_being_closed_in_the_middle(
@@ -397,13 +413,13 @@ def test_an_engagement_with_no_trial_balance_is_still_open_after_a_restart(
     page.goto(program.start())
     page.wait_for_selector("#home-open:not(.hidden)")
     card = page.inner_text("#home-open")
-    assert f"{ENTITY}, 2025-01-01 to 2025-12-31" in card
+    assert f"{ENTITY}, period not set yet" in card  # no date was asked in the dialog
     assert "No trial balance has been imported in it yet." in card
     assert page.inner_text("#home .btn-accent") == "Continue"
     page.click("#saved-continue")
     page.wait_for_selector("#import-view:not(.hidden)")
     assert page.inner_text("#eng-entity") == ENTITY
-    assert page.inner_text("#eng-period") == "2025-01-01 to 2025-12-31"
+    assert page.inner_text("#eng-period") == "Period not set yet"
     # Home, from the open engagement: it is left as it is and waits there.
     page.click("#go-home")
     page.wait_for_selector("#home-open:not(.hidden)")

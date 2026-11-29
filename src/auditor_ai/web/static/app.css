@@ -345,6 +345,13 @@ code{font-family:var(--mono);font-size:11.5px}
 .pv tr.sk td{color:var(--faint)}
 .cf-todo{margin:14px 0 0;color:var(--amber);font-size:13px}
 .cf-note{margin:10px 0 0;font-size:13px}
+.cf-wrong{margin:10px 0 0;color:var(--amber);font-size:13px}
+.cf-wrong:empty{display:none}
+.cf-from-file{margin:10px 0 0;font-size:13px;color:var(--fg-2)}
+.cf-period{grid-template-columns:repeat(2,minmax(0,240px));margin-top:10px}
+.cf-words{min-height:16px;color:var(--muted);font-size:12px}
+.cf-bad{color:var(--red);font-size:12px;line-height:1.4}
+.cf-bad:empty{display:none}
 
 /* ---------- help and the connection banner ---------- */
 .help{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(16,24,40,.35);z-index:28}
