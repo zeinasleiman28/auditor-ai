@@ -43,7 +43,7 @@ run, on ``AgentResult.metrics``. Counts and ids only; no account reaches them.
 import json
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -346,7 +346,7 @@ class AgentProposer:
             client,
             taxonomy,
             rules,
-            s.llm_batch_size,
+            s.agent_batch_size,
             s.llm_max_output_tokens,
             prompt,
             backend=s.llm_backend,
@@ -356,10 +356,17 @@ class AgentProposer:
         """Proposals for every account of the TB (the ``MappingProposer`` contract)."""
         return self.propose_accounts(tb).decisions
 
-    def propose_accounts(self, tb: TrialBalance, codes: Sequence[str] | None = None) -> AgentResult:
+    def propose_accounts(
+        self,
+        tb: TrialBalance,
+        codes: Sequence[str] | None = None,
+        on_batch: Callable[[int, int], None] | None = None,
+    ) -> AgentResult:
         """Proposals for ``codes`` (default: every code), in batches, with failures reported.
 
-        Each code is proposed once even when it appears in several currencies.
+        Each code is proposed once even when it appears in several currencies. ``on_batch``,
+        when given, is called after every batch, failed or not, with the accounts done so far
+        and the total: what a progress screen shows (increment 6). Counts only.
         """
         accounts = self._accounts(tb, codes)
         system = system_prompt(self.taxonomy, self.rules, self.prompt)
@@ -399,6 +406,7 @@ class AgentProposer:
                         model=getattr(self.client, "model", ""),
                     )
                 )
+                self._report(on_batch, start + len(batch), len(accounts))
                 continue
             latency = time.perf_counter() - started
             usage += reply.usage  # recorded before the answer is read, once per reply
@@ -417,6 +425,7 @@ class AgentProposer:
                         model=reply.model,
                     )
                 )
+                self._report(on_batch, start + len(batch), len(accounts))
                 continue
             decisions += proposed
             abstained += declined
@@ -433,6 +442,7 @@ class AgentProposer:
                     abstained=len(declined),
                 )
             )
+            self._report(on_batch, start + len(batch), len(accounts))
         return AgentResult(
             tuple(decisions),
             tuple(failures),
@@ -442,6 +452,11 @@ class AgentProposer:
             tuple(metrics),
             trace_id,
         )
+
+    @staticmethod
+    def _report(on_batch: Callable[[int, int], None] | None, done: int, total: int) -> None:
+        if on_batch is not None:
+            on_batch(done, total)
 
     def _measure(  # noqa: PLR0913 (one record, every field named)
         self,

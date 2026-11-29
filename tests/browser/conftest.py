@@ -8,17 +8,21 @@ Two servers, both on a free loopback port, both stopped at the end of the module
   (the shape ``tests/unit/test_web_app.py`` uses: 18 proposals, one auto-passed, one to a
   wrong line, one account unproposed), so "needs review" is full without a model.
 
-Files written by a sign-off go under ``data/private/`` (gitignored) for the synthetic client
-``browser-demo`` only, and are removed again at teardown.
+Every server writes under a temporary private folder (``AUDITOR_AI_PRIVATE_DATA_DIR``), never
+under the repository's ``data/private/``; the folder is removed at teardown.
 """
 
+import gc
 import io
+import os
 import secrets
 import shutil
 import socket
+import tempfile
 import threading
 import time
 import urllib.request
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
@@ -29,6 +33,7 @@ import pytest
 import uvicorn
 
 from auditor_ai import cli
+from auditor_ai.config import get_settings
 from auditor_ai.domain import AccountRef, MappingDecision, MappingSource
 from auditor_ai.ingest import IngestNote, IngestOptions, load_trial_balance
 from auditor_ai.mapping import FIRST_SIGHT_FLAG, ChartRules, MappingStore
@@ -43,7 +48,6 @@ playwright_api = pytest.importorskip("playwright.sync_api")
 
 REPO = Path(__file__).parents[2]
 FIXTURE = REPO / "data" / "synthetic" / "tb_small_usd.csv"
-PRIVATE = REPO / "data" / "private"
 CLIENT = "browser-demo"
 ENTITY = "Sample Trading SAL"
 PERIOD = (date(2025, 1, 1), date(2025, 12, 31))
@@ -84,6 +88,13 @@ class ServerThread:
             self.server.should_exit = True
         if self.thread is not None:
             self.thread.join(timeout=15)
+        # The browser's connections are still open when the server is told to stop, and on
+        # Windows their transports are then closed by the garbage collector with a
+        # ResourceWarning. Collect them here: left for later, the warning lands in whichever
+        # test happens to run next and fails it (22 Nov 2026, failure-matrix row 110).
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc.collect()
 
 
 def free_port() -> int:
@@ -104,14 +115,24 @@ def wait_until_up(port: int, timeout: float = 20.0) -> None:
     raise RuntimeError(f"the server on port {port} did not answer")
 
 
-def remove_client_files() -> None:
-    for sub in ("mappings", "releases"):
-        shutil.rmtree(PRIVATE / sub / CLIENT, ignore_errors=True)
+@pytest.fixture(scope="module")
+def private_dir() -> Iterator[Path]:
+    """A temporary private folder for every server of the module (never ``data/private``)."""
+    folder = Path(tempfile.mkdtemp(prefix="auditor-ai-browser-"))
+    previous = os.environ.get("AUDITOR_AI_PRIVATE_DATA_DIR")
+    os.environ["AUDITOR_AI_PRIVATE_DATA_DIR"] = str(folder)
+    get_settings.cache_clear()
+    yield folder
+    if previous is None:
+        os.environ.pop("AUDITOR_AI_PRIVATE_DATA_DIR", None)
+    else:
+        os.environ["AUDITOR_AI_PRIVATE_DATA_DIR"] = previous
+    get_settings.cache_clear()
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 @pytest.fixture(scope="module")
-def cli_server() -> Iterator[Served]:
-    remove_client_files()
+def cli_server(private_dir: Path) -> Iterator[Served]:
     port = free_port()
     thread = ServerThread()
     out, err = io.StringIO(), io.StringIO()
@@ -140,10 +161,9 @@ def cli_server() -> Iterator[Served]:
     url = line.removeprefix("Review queue: ")
     yield Served(url=url, token=url.partition("#token=")[2], port=port, state=None)
     thread.stop()
-    remove_client_files()
 
 
-def seeded_state(token: str) -> AppState:
+def seeded_state(token: str, private: Path) -> AppState:
     ifrs = load_framework("ifrs_full")
     rules = ChartRules.load(ifrs)
     tb = load_trial_balance(
@@ -180,8 +200,8 @@ def seeded_state(token: str) -> AppState:
         session=session,
         rules=rules,
         taxonomy=ifrs,
-        store=MappingStore(PRIVATE / "mappings"),
-        releases=ReleaseStore(PRIVATE / "releases"),
+        store=MappingStore(private / "mappings"),
+        releases=ReleaseStore(private / "releases"),
         events=EventLog(),
         token=token,
         file_name=FIXTURE.name,
@@ -194,11 +214,10 @@ def seeded_state(token: str) -> AppState:
 
 
 @pytest.fixture(scope="module")
-def seeded_server() -> Iterator[Served]:
-    remove_client_files()
+def seeded_server(private_dir: Path) -> Iterator[Served]:
     port = free_port()
     token = secrets.token_urlsafe(32)
-    state = seeded_state(token)
+    state = seeded_state(token, private_dir)
     thread = ServerThread()
     thread.start(
         lambda: thread.runner(
@@ -208,7 +227,48 @@ def seeded_server() -> Iterator[Served]:
     wait_until_up(port)
     yield Served(url=f"http://127.0.0.1:{port}/#token={token}", token=token, port=port, state=state)
     thread.stop()
-    remove_client_files()
+
+
+def new_engagement(  # noqa: PLR0913 (the details of one engagement, each named)
+    page: Any,
+    url: str,
+    *,
+    client: str,
+    entity: str = ENTITY,
+    start: str = "2025-01-01",
+    end: str = "2025-12-31",
+    currency: str = "USD",
+    reviewer: str = "Zeina",
+) -> None:
+    """Open the program on Home, create a new engagement for a new client, and wait for it
+    to open on its Data section, where the trial balance is imported."""
+    page.goto(url)
+    page.wait_for_selector("#home:not(.hidden)")
+    page.click("#new-engagement")
+    page.wait_for_selector("#start:not(.hidden)")
+    page.fill("#f-entity", entity)
+    page.fill("#f-client", client)
+    page.fill("#f-start", start)
+    page.fill("#f-end", end)
+    page.fill("#f-currency", currency)  # no default currency: the accountant types it
+    page.fill("#f-reviewer", reviewer)
+    page.click("#eng-create")
+    page.wait_for_selector("#import-view:not(.hidden)")
+
+
+def check_file(page: Any, file: Path | None) -> None:
+    """In the open engagement's Data section: choose the trial balance file (None: leave the
+    box empty) and send it to be looked at."""
+    if file is not None:
+        page.set_input_files("#f-file", str(file))
+    page.click("#start-button")
+
+
+def confirm_import(page: Any) -> None:
+    """The screen after Start: the file's worksheet and columns as they were recognised.
+    Import them as shown."""
+    page.wait_for_selector("#confirm:not(.hidden)")
+    page.click("#cf-import")
 
 
 @pytest.fixture(scope="module")

@@ -1,0 +1,14 @@
+# Files graphify must never read. It also honours .gitignore.
+# Client data and secrets: never part of the code map.
+data/
+evals/results/
+.env
+.env.*
+out/
+Claude outputs/
+# Caches and tool folders
+.venv/
+.hypothesis/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

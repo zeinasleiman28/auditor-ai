@@ -284,3 +284,79 @@ def test_empty_queue_reason_is_none_once_anything_was_proposed(
     rows = build_queue(session, rules)
     assert empty_queue_reason(rows, agent_ran=False, saved_found=False) is None
     assert empty_queue_reason([], agent_ran=False, saved_found=False) is None  # no accounts
+
+
+# --- Plain words on every row (increment 6) ------------------------------------------------------
+
+
+def test_rows_carry_the_certainty_word_the_reasons_and_who_suggested(
+    session: ReviewSession, rules: ChartRules
+) -> None:
+    rows = {r.code: r for r in build_queue(session, rules)}
+    assert rows["411"].certainty == "Fairly sure"  # 0.8: below auto-pass, at or above 0.70
+    assert rows["411"].reasons == ("New account", "AI fairly sure", "Large balance")
+    assert rows["411"].suggested_by == "Suggested by AI"
+    assert rows["411"].explanation == "agent guess"
+    assert rows["411"].why_not_automatic is None  # only a sure suggestion needs that line
+    assert "Breaks a rule: a class 7 (revenue) account cannot go to Cash and cash equivalents" in (
+        rows["701"].reasons
+    )
+    assert rows["701"].hard_flags == 1
+    assert rows["531"].certainty is None
+    assert rows["531"].reasons == ()
+    assert rows["531"].suggested_by == "No suggestion yet"
+    assert rows["531"].explanation is None
+    session.apply("411", ReviewAction.APPROVE)
+    approved = {r.code: r for r in build_queue(session, rules)}["411"]
+    assert approved.explanation == "agent guess"  # the audit suffix is not shown as the AI's words
+    assert approved.suggested_by == "Suggested by AI"
+    session.correct("701", "pl.revenue", "sales, not cash")
+    corrected = {r.code: r for r in build_queue(session, rules)}["701"]
+    assert corrected.suggested_by == "Decided by Zeina"
+    assert corrected.explanation == "Note: sales, not cash"
+    assert corrected.reasons == ()
+
+
+def test_a_sure_suggestion_that_waits_says_why(
+    sample_tb: TrialBalance, ifrs: Taxonomy, rules: ChartRules
+) -> None:
+    names = {r.account_code: r.account_name for r in sample_tb.rows}
+    sure = agent("758", names["758"], "pl.other_income", 0.95)  # small: not a large balance
+    session = ReviewSession(sample_tb, triage_all(sample_tb, [sure], rules), ifrs, "Zeina", "s")
+    (queue_row,) = [r for r in build_queue(session, rules) if r.code == "758"]
+    assert queue_row.certainty == "Sure"
+    assert queue_row.status is QueueStatus.NEEDS_REVIEW
+    assert queue_row.why_not_automatic == (
+        "Sure, but every new account is checked once before its line is reused next year"
+    )
+
+
+def test_rows_say_whether_last_periods_line_is_kept_or_changed(
+    session: ReviewSession, rules: ChartRules, sample_truth: dict[str, str]
+) -> None:
+    """Increment 7, step 5: for a client signed off before, each account that had a line last
+    period says whether it still has it. A new account, and an account with no line now, say
+    nothing here (they already say "New account" or "No suggestion yet")."""
+    assert all(r.period_mark is None for r in build_queue(session, rules))  # a first-year client
+    last = {code: line for code, line in sample_truth.items() if code != "622"}  # 622 is new
+    rows = {r.code: r for r in build_queue(session, rules, last_lines=last)}
+    assert rows["411"].period_mark == "Same as last period"
+    assert rows["701"].period_mark == "Changed since last period"  # suggested to cash this time
+    assert rows["622"].period_mark is None  # no line last period: a new account
+    assert rows["531"].period_mark is None  # a line last period, none suggested now
+    marks = [r.period_mark for r in rows.values()]
+    assert marks.count("Same as last period") == 16
+    assert marks.count("Changed since last period") == 1
+    # The accountant moves 411 away from last period's line: the mark follows the decision.
+    session.correct("411", "sofp.other_current_financial_assets", "reclassified this year")
+    after = {r.code: r for r in build_queue(session, rules, last_lines=last)}
+    assert after["411"].period_mark == "Changed since last period"
+
+
+def test_line_options_carry_a_plain_reason(session: ReviewSession, rules: ChartRules) -> None:
+    options = {o.line_id: o for o in line_options(session, rules, "701")}
+    assert (
+        options["sofp.cash_and_cash_equivalents"].reason
+        == "Not allowed for a class 7 (revenue) account"
+    )
+    assert options["pl.revenue"].reason is None

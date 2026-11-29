@@ -1,0 +1,10 @@
+Account,Initial Balance,,From 01/01/2025 to 31/12/2025,,End Balance,
+,,,,,,
+,Debit,Credit,Debit,Credit,Debit,Credit
+10110000 Subscribed capital,,100000.00,,,,100000.00
+21300000 Buildings,60000.00,,10000.00,,70000.00,
+41110000 Clients - زبائن,15000.00,,40000.00,37000.00,18000.00,
+51210000 Banque Libano-Française,25000.00,,50000.00,48000.00,27000.00,
+60110000 Purchases of goods,,,30000.00,,30000.00,
+70110000 Ventes de marchandises,,,,45000.00,,45000.00
+Total,100000.00,100000.00,130000.00,130000.00,145000.00,145000.00

@@ -52,6 +52,15 @@ from auditor_ai.mapping import local_client as clients_module  # the opener live
 from auditor_ai.taxonomy import load_framework
 
 FIXTURES = Path(__file__).parents[2] / "data" / "synthetic"
+
+
+@pytest.fixture(autouse=True)
+def error_files_go_to_a_scratch_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The command writes a per-account error file for a synthetic dataset (increment 8); a
+    test run with a fake model must never overwrite the committed one."""
+    monkeypatch.setattr(runner_module, "ERRORS_DIR", tmp_path / "errors")
+
+
 REQUEST = LLMRequest(
     "system", json.dumps({"accounts": [{"code": "512", "name": "Bank"}]}), {"type": "object"}
 )
@@ -187,6 +196,10 @@ def test_cost_from_prices() -> None:
         cache_write_tokens=0,
     )
     assert cost_usd("claude-opus-5-5", usage) == Decimal("6.10")
+    # Fable 5.2 at 8 / 40 / 0.20 / 10 per million: the same usage, priced from its own row.
+    assert PRICES_PER_MILLION["claude-fable-5-2"].input == Decimal("8")
+    assert PRICES_PER_MILLION["claude-fable-5-2"].output == Decimal("40")
+    assert cost_usd("claude-fable-5-2", usage) == Decimal("12.10")  # 8 + 4 + 0.10
     assert cost_usd("oracle", usage) == Decimal("0")
     assert cost_usd("unknown-model", usage) is None
 

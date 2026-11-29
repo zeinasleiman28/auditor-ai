@@ -103,7 +103,40 @@ Run `uv run poe check` before declaring any change done.
   and evals only; off unless `AUDITOR_AI_CLOUD_LLM_ENABLED=true` and
   `AUDITOR_AI_LLM_BACKEND=anthropic`) (implemented).
 - `src/auditor_ai/statements/`: builder, release gates, release pipeline (implemented).
+- `src/auditor_ai/assistant/`: questions about one engagement's figures (ADR 0011).
+  `tools.py` the five read-only lookups (all arithmetic is here, in `Decimal`), `grounding.py`
+  the check that every figure in an answer was looked up, `coordinator.py` the three
+  specialists, the routing, the handoff and the action log, `engagement.py` the frozen
+  snapshot they read. Nothing in it writes; `ACCOUNTANT_ONLY` names what stays with the
+  accountant. `web/asking.py` is its page side (`POST /api/ask`, `GET /api/ask/record`).
+  `poe eval-assistant` runs the ten scenarios of `evals/assistant.py` (implemented).
+- `src/auditor_ai/web/history.py`: the firm's signed periods and one of them read back from
+  the release store (`GET /api/history`, `GET /api/history/{client}/{period_end}`), read-only,
+  with or without an open review; drawn by the same statement renderer as the open review.
+  Also Home's listing (`GET /api/home`: clients newest activity first, the folder of the
+  firm's files) and the two sides of the engagement file (below).
+- The engagement flow (ADR 0013): the page opens on **Home**, an engagement is created once
+  (`POST /api/engagement/open`), and the trial balance is imported inside it.
+  `src/auditor_ai/web/engagements.py` holds the open engagement (`open-engagement.json` in the
+  private folder), its rules (a known client keeps its code; a new code is lowercased and
+  refused when it belongs to another client; the period starts before it ends and is not
+  already signed), `next_period` for "Start next period", and the remembered "Prepared by"
+  (`prepared-by.txt`). `Workspace.engagement` is the one open in this run; one left open by
+  an earlier run waits on Home (`Workspace.waiting`). `POST /api/upload` reads an
+  `ImportForm` (the file's options only) and takes the client, the period, the currency and
+  the preparer from the open engagement, never from the request.
+  `POST /api/trial-balance/replace` throws the review away and keeps the engagement;
+  `POST /api/engagement/close` is "Home". `serve FILE` is unchanged and has no Home.
+- The engagement file (ADR 0014): `src/auditor_ai/review/package.py` packs one signed period
+  as `<client code>-<period end>.auditorai` (the three files of the release folder and a
+  manifest) and checks one that comes in (`unpack`, then `verify`, six checks in order;
+  nothing is written under the private folder before the last one). `ReleaseStore.files` and
+  `ReleaseStore.adopt` are the store's two additions; the store stays append-only.
+  `GET /api/history/{client}/{period_end}/file` is "Save a copy",
+  `POST /api/engagement-file` is "Open an engagement file".
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
+  `preview.py` describes every worksheet for the import screen (`POST /api/upload/preview`);
+  the accountant confirms the worksheet and the columns before `POST /api/upload` (ADR 0012).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
 - `src/auditor_ai/web/`: the browser review queue over `ReviewSession` (ADR 0007): `queue.py`
   view models (amounts as strings), `events.py` in-memory audit log, `app.py` the FastAPI
@@ -153,7 +186,8 @@ Run `uv run poe check` before declaring any change done.
 
 - The LLM never sees amounts either: the payload per account is exactly
   `{code, name, balance_side, currency}`.
-- Approved dependencies so far: `fastapi`, `uvicorn` (runtime), `httpx`, `playwright` (dev).
+- Approved dependencies so far: `fastapi`, `uvicorn`, `xlrd` (runtime), `httpx`, `playwright`,
+  `types-xlrd` (dev).
   Anything else still needs Zeina's decision.
 - Nothing under `data/private/`, `evals/results/` or `.env` is ever committed,
   read into a prompt, or logged.
@@ -177,9 +211,16 @@ Run `uv run poe check` before declaring any change done.
   `main`, and green CI before merging. Branch protection is not enforced yet
   (it needs GitHub Pro on a private repo), so this is a convention to follow
   without exception until it is.
-- **Pushing, PRs and merging.** Claude may push a branch, open a PR and merge
-  it, but must ask Zeina first every time and wait for her yes; if she says
-  no, it stops. Merge only when every CI check is green, using a merge commit
+- **Commit small, push at once.** One commit per finished behaviour (its test
+  and its code together), as soon as `uv run poe check` is green. Push the
+  feature branch right after every commit, without asking. The message is a
+  Conventional Commit that says what changed and why in plain words
+  (`fix(web): change-line picker has no default selection`), never "wip",
+  "update" or "fixes". No empty commits and no splitting one change into
+  several commits to raise the count.
+- **PRs and merging.** Claude may open a PR and merge it, but must ask Zeina
+  first every time and wait for her yes; if she says no, it stops. Merge only
+  when every CI check is green, using a merge commit
   (`gh pr merge <n> --merge`). Claude still never pushes to `main` directly,
   and never adds an attribution line (no Co-Authored-By, no "Generated with").
 - **Dependabot PRs are never merged.** Zeina must be the only commit author.
@@ -194,6 +235,83 @@ Run `uv run poe check` before declaring any change done.
   and temporary installs, such as a binary downloaded to `/tmp`, a tool run
   through `uvx`, or a Python fetched by uv outside the project. Project
   dependencies already approved and added with `uv add` are not new installs.
+
+## UI rules: the user is an accountant, not an AI or software person
+
+The person operating the web UI is an accountant at an audit firm. They know debits, credits,
+IFRS line items and materiality. They do not know what a model, a confidence score, an agent,
+a token or a terminal is. Every screen must be usable by them with no training and no terminal.
+Apply these rules to every change under src/auditor_ai/web/ and static/.
+
+1. Words on screen are accounting words, never AI or developer words.
+   - Never show: agent, proposer, confidence, conf, triage, flag, unproposed, auto-pass,
+     threshold, token, session, increment numbers, command names, file paths, stack traces.
+   - Use instead: "Suggested by AI", "Sure / Fairly sure / Unsure", "Why this needs your check",
+     "No suggestion yet", "Accepted automatically", "Goes to (statement line)".
+   - Never show a raw decimal score (0.90). Map it to the three words above; the number stays
+     in the API and the audit trail only.
+   - No notes to the developer on screen ("arrives with increment 5b"). If a feature is not
+     built, the section is hidden.
+   - Why: a reviewer only trusts a suggestion they understand in their own terms. Unclear
+     labels lead to approving everything or rejecting everything, and both defeat the review.
+
+2. Every status says what the user must do and why.
+   - Do not repeat one chip ("Needs review") on every row; a column with the same value on
+     every row carries no information.
+   - Show the reason per row in plain words: "AI unsure", "New account" (no saved mapping),
+     "Large balance" (above materiality), "Breaks a rule: <rule in words>".
+   - If a sure suggestion was not accepted automatically, say why in one line.
+   - Each screen has one sentence at the top saying what to do here.
+
+3. Errors are written for the accountant.
+   - Say what happened, whether their work is saved, and the one action to take
+     ("Connection lost. Your work is saved. Retry").
+   - Never mention commands, servers, ports or exceptions. The technical detail goes to the
+     log (without account data), not the screen.
+
+4. Reviewing must be fast without becoming blind approval.
+   - Group rows by statement line, with one "Approve group" button per group. Why: accountants
+     read by statement line, so a misplaced account stands out inside its group.
+   - Rows the AI is unsure about, and rows that break a rule, are pinned at the top and are
+     excluded from group approval; each needs an individual decision.
+   - A header checkbox selects all visible rows. Bulk actions are visible buttons, not
+     keyboard-only.
+   - The audit trail records group approval as a different event from individual approval.
+   - Do not build "Approve all auto-passed": AUTO_PASSED is already final for the gates
+     (see the ADR).
+
+5. Minimal layout.
+   - The table has five columns: Code, Account, Amount, Goes to, Why this needs your check.
+   - No Class column and no Side column: the code and the Dr/Cr prefix already show both.
+   - Certainty is one coloured dot plus its word in the detail panel, not a number and a bar.
+   - The keyboard legend lives behind a "?" button, not in the footer.
+   - One primary button per screen. No element without a job; when unsure, leave it out.
+   - Colour is used for meaning only (unsure, rule broken, done), never decoration.
+
+6. The trial balance is uploaded in the browser, never passed in a terminal.
+   - The program opens on Home (the firm's clients and signed periods). "New engagement" asks
+     once for the client, the period, the currency and the preparer. The trial balance is then
+     imported inside the open engagement, in Data: drop or choose the file, confirm the
+     worksheet and columns, click "Check the file". The file's form never asks for the client,
+     the period or the preparer again.
+   - The upload endpoint reuses the existing ingest checks unchanged (10 MB cap, csv/xlsx
+     only, zip-bomb check, formulas never evaluated) and keeps the loopback-only bind, the
+     per-run token and the CSP. Why: an endpoint that accepts a file is new attack surface.
+   - It ships with its own tests, a threat-model section and a failure-matrix row.
+   - While the model works, show progress in words ("Classifying accounts, 12 of 19"), never
+     an empty table.
+   - Ingest errors are shown with the row number and what to fix in the file.
+
+7. The explanation shown to the user must match the data.
+   - A rationale must not name a different class, side or code than the row has. A rationale
+     that does is not shown, and the row goes to individual review.
+
+8. Check before calling UI work done.
+   - Read every string on the changed screen and ask: would an accountant who has never heard
+     of AI understand this and know what to do next? If not, rewrite it.
+   - A browser test covers the full path with no terminal step: upload, review, approve a
+     group, sign off.
+   - None of this weakens a gate, validator or existing test.
 
 ## Renaming the project
 
@@ -257,8 +375,8 @@ Now wait. Don't start.
 ### 3. Match the effort to the damage
 
 A typo, a rename, twenty lines with one obvious right answer: just do it.
-"Just do it" means write the code; committing still waits for my approval of
-the commit message.
+"Just do it" means write the code, commit it with a clear message and push
+the branch (see Git workflow); no approval needed for the commit message.
 
 A new module, a schema change, deleting things, or anything touching
 money/Decimal math, the builder, release gates, triage rules, or ingest of
@@ -274,3 +392,30 @@ something you've already decided is wrong.
 
 When done, show: `uv run poe check` passing (tests, ruff, mypy, format
 check), and a short summary of what changed and why.
+
+## Advise Zeina, never stay silent
+
+Zeina relies on Claude as her advisor for the whole project, not only as the builder of the
+current task. Why: a session that only answers the question asked lets known problems and
+better methods go unmentioned until the demo.
+
+**Before starting a task.** If a better way exists to reach the same goal than the one asked
+for, say so first, in one or two lines, then wait for her choice. "Better" means a measurable
+gain: higher accuracy, fewer steps for the accountant, less build time, lower risk.
+
+**At the end of every reply that did work.** Add a section titled "Better ways". Put in it
+anything that would make the project substantially better, from two sources:
+1. what you saw in the repo while working (a weak design, a risk, a missing test, a slow path);
+2. what you know in general, even when nothing in the repo points to it: tools, skills,
+   plugins, Claude Code features, libraries, model techniques and engineering practices that
+   are widely used and documented to give better results for this kind of work.
+
+For each item give: what is weak or missing, why it matters, the fix, the effort, your
+recommendation, and one of "checked in the repo" or "general knowledge, not checked".
+Three items at most, the most valuable first.
+
+If nothing clears the bar, write "Better ways: none this time" and name what you checked.
+Do not invent an item to fill the section: a weak suggestion costs her time.
+
+Say it, do not do it: the scope rules above still apply, so an item is built only after
+Zeina says yes.

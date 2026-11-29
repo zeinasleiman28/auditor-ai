@@ -14,6 +14,7 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "pyyaml>=6.0.3",
     "uvicorn>=0.54.0",
+    "xlrd>=2.0.2",
 ]
 
 [project.scripts]
@@ -34,6 +35,8 @@ dev = [
     "ruff>=0.16.10",
     "types-openpyxl>=3.1.5.20260827",
     "types-pyyaml>=6.0.12.20260906",
+    "types-xlrd>=2.0.0.20260518",
+    "xlwt>=1.3.0",
 ]
 
 [build-system]
@@ -57,7 +60,9 @@ format-check = { cmd = "ruff format --check .", help = "Verify formatting withou
 typecheck = { cmd = "mypy", help = "Type-check src/ with mypy --strict" }
 test = { cmd = "pytest --cov --cov-report=term-missing --cov-report=xml", help = "Run tests with coverage (fails under 95%)" }
 check = { sequence = ["lint", "format-check", "typecheck", "test"], help = "Run every check CI runs" }
+check-browser = { cmd = "pytest -m browser --no-cov", help = "Run the browser tests (real Chromium; about 2 minutes; not part of check)" }
 eval = { cmd = "auditor-ai-eval --client oracle", help = "Evaluate the harness on the synthetic set with the oracle (no model)" }
+eval-assistant = { cmd = "python -m auditor_ai.evals.assistant", help = "Run the ten assistant scenarios on their scripts (add --live for the configured model)" }
 
 # ---------------------------------------------------------------------------
 # Ruff

@@ -8,6 +8,6 @@ The authoritative figures stay in ``FinancialStatements``; an export is a copy
 for the reviewer. PDF export is planned.
 """
 
-from auditor_ai.export.excel import FORMULA_TRIGGERS, export_excel, safe_text
+from auditor_ai.export.excel import FORMULA_TRIGGERS, export_excel, safe_text, workbook_bytes
 
-__all__ = ["FORMULA_TRIGGERS", "export_excel", "safe_text"]
+__all__ = ["FORMULA_TRIGGERS", "export_excel", "safe_text", "workbook_bytes"]

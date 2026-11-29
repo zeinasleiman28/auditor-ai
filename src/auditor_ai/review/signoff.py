@@ -1,8 +1,7 @@
 """The saving half of a sign-off, shared by the terminal and the browser (increment 5).
 
 Once every gate has passed and the accountant has confirmed, exactly these things
-happen, in this order: the final mappings are saved for next period, the sign-off
-record is built, the statements and the sign-off are written to the release store,
+happen: the mappings, statements and sign-off are published together,
 and the signed workbook is exported when a path was given. Both review screens call
 this one function, so neither can write a file the other would not.
 
@@ -64,8 +63,9 @@ def finalize_sign_off(  # noqa: PLR0913 (the stores and the clock are injected; 
         session.decisions, session.tb, session.client_id, taxonomy, approval
     )
     signoff = session.sign_off(released, mappings, now)
-    mappings_path = store.save(mappings)
-    statements_path, signoff_path = releases.save(released.statements, signoff)
+    mappings_path, statements_path, signoff_path = releases.publish(
+        released.statements, signoff, mappings
+    )
     result = SignOffResult(
         mappings_version=mappings.version,
         mappings_path=mappings_path,

@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import MappingDecision, MappingSource, MappingStatus, TrialBalanceRow
+from auditor_ai.mapping.explanation import EXPLANATION_FLAG, mismatches
 from auditor_ai.mapping.rules import ChartRules
 from auditor_ai.taxonomy import Sign
 
@@ -64,6 +65,24 @@ def review_flags(
     return flags
 
 
+def explanation_flags(
+    row: TrialBalanceRow, decision: MappingDecision, rules: ChartRules
+) -> list[str]:
+    """A hard flag when the explanation names a class, side or code that is not the account's
+    (UI rule 7): the text is then hidden and the account needs an individual decision."""
+    net = row.debit - row.credit
+    side = "debit" if net > 0 else "credit" if net < 0 else "zero"
+    found = mismatches(
+        decision.rationale,
+        code=row.account_code,
+        chart_class=rules.chart_class(row.account_code),
+        side=side,
+    )
+    if not found:
+        return []
+    return [f"{RULE_PREFIX}{EXPLANATION_FLAG} ({'; '.join(found)})"]
+
+
 def triage(
     row: TrialBalanceRow,
     decision: MappingDecision,
@@ -92,6 +111,7 @@ def triage(
             f"{RULE_PREFIX}{v}" for v in rules.violations(row.account_code, decision.target_line_id)
         ]
         flags += review_flags(row, decision, total_debit, rules, policy)
+    flags += explanation_flags(row, decision, rules)
     status = MappingStatus.NEEDS_REVIEW if flags else MappingStatus.AUTO_PASSED
     # Re-validate rather than model_copy(update=...), which would skip validation.
     return MappingDecision.model_validate(

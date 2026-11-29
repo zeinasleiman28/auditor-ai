@@ -6,14 +6,16 @@
   and ``summary_line`` for the terminal.
 * ``log``: ``get_logger()``, the ``auditor_ai`` logger writing one JSON object per line to
   stderr; ``ALLOWED_KEYS`` is the whole vocabulary a line may carry, and the formatter drops
-  every other key, so no account code, name, amount or client id can be logged.
+  every other key, so no account code, name, amount or client id can be logged;
+  ``log_failure(event, exc)`` is the one call the web layer may make, and it writes the
+  exception's class, never its text.
 * ``pricing``: the token price table in ``Decimal`` and ``cost_usd``.
 
 The mapping agent records the metrics; the CLI prints the summary line, logs the run and writes
 ``--metrics-out``; the eval runner and ``GET /api/metrics`` reuse the same ``RunMetrics``.
 """
 
-from auditor_ai.observability.log import ALLOWED_KEYS, JsonFormatter, get_logger
+from auditor_ai.observability.log import ALLOWED_KEYS, JsonFormatter, get_logger, log_failure
 from auditor_ai.observability.metrics import (
     BATCH_FIELDS,
     RUN_FIELDS,
@@ -38,6 +40,7 @@ __all__ = [
     "RunMetrics",
     "cost_usd",
     "get_logger",
+    "log_failure",
     "outcome_of",
     "percentile",
 ]

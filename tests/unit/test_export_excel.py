@@ -78,6 +78,12 @@ def test_export_writes_statements_mappings_and_notes(
     assert cash[3] == "512, 531"
     assert sofp["C2"].number_format == "#,##0.00"
 
+    # The balance sheet must carry this year's profit into equity, as the browser does.
+    assert Decimal(str(by_id["sofp.profit_for_period"][2])) == Decimal("44000.00")
+    equity = Decimal(str(by_id["sofp.equity_including_profit"][2]))
+    assert equity == Decimal("104000.00")
+    assert Decimal(str(assets[2])) == Decimal(str(by_id["sofp.liabilities"][2])) + equity
+
     mappings = list(book["Mappings"].iter_rows(values_only=True))
     assert mappings[0][:3] == ("Code", "Account name", "Line id")
     assert len(mappings) == 1 + len(sample_mappings)

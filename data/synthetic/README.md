@@ -38,6 +38,15 @@ must never be used as a prompt example. `tb_ar_mixed_usd` and
 | `tb_adversarial_names` | Prompt-injection sentences, a `=HYPERLINK` formula, a script tag, a Trojan Source override, a zero-width space and a soft hyphen in account names; a loss. | ready, each invisible character removed with a note |
 | `tb_xlsx_numeric_codes` | Excel file with codes stored as numbers and one amount carrying a floating-point artefact. | ready, with a note per conversion |
 
+## Import layouts (`layouts/`)
+
+Files for the import screen only, with no sidecar: they are not part of the evaluation set and
+`discover_truths` does not see them. `tb_two_row_header.csv` is the two-title-row export
+(Initial Balance / From … to … / End Balance, Debit and Credit under each, code and name in one
+cell, no currency column); every row rolls forward. `tb_two_row_header_bad_roll_forward.csv` is
+the same file with two closing figures moved by 1,000 in opposite directions: the closing pair
+still balances, but row 6 no longer rolls forward. Typed by hand for this project.
+
 ## Provenance
 
 Every file was typed by hand for this project. Amounts are round numbers
@@ -52,5 +61,10 @@ hyphen (U+00AD) in `tb_adversarial_names.csv`.
 `uv run python data/synthetic/build_xlsx.py`). The script pins the workbook's
 created/modified properties and the zip entry dates, so a rebuild is
 byte-identical to the committed file; a test checks this.
+
+`tb_xls_numeric_codes.xls` is that workbook opened in Excel and saved as
+"Excel 97-2003 Workbook (*.xls)". No Python library writes .xls without a new
+dependency, so it is not rebuilt by script. A test checks it gives the same
+trial balance as the .xlsx.
 
 No generator exists yet. Bulk generation for evaluation is roadmap step 7.

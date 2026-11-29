@@ -2,10 +2,14 @@
 
 import io
 import zipfile
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import openpyxl.xml
 import pytest
+import xlrd
+import xlrd.sheet
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
 
@@ -16,6 +20,7 @@ from auditor_ai.ingest.reader import (
     decode_csv,
     read_csv,
     read_excel,
+    read_xls,
 )
 
 HEADER = ["Code", "Name", "Debit", "Credit"]
@@ -64,10 +69,33 @@ def test_missing_file_is_an_error(tmp_path: Path) -> None:
         check_file(tmp_path / "absent.csv")
 
 
-def test_old_xls_is_refused_with_advice(tmp_path: Path) -> None:
-    (tmp_path / "tb.xls").write_bytes(b"x")
-    with pytest.raises(ReadError, match=r"save as .xlsx"):
-        check_file(tmp_path / "tb.xls")
+def test_old_xls_passes_the_file_check(tmp_path: Path) -> None:
+    (tmp_path / "tb.XLS").write_bytes(b"x")
+    assert check_file(tmp_path / "tb.XLS") == ".xls"
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"PK\x03\x04rest", r"is an \.xlsx workbook; rename it to \.xlsx"),
+        (b"\xef\xbb\xbf  <html><body>", r"web page or XML export.*save as \.xlsx"),
+        (b"Code,Name,Debit,Credit", r"not an Excel 97-2003 workbook.*save as \.xlsx"),
+        (b"", r"not an Excel 97-2003 workbook"),
+    ],
+)
+def test_a_file_only_named_xls_is_refused_with_what_it_really_is(
+    tmp_path: Path, content: bytes, message: str
+) -> None:
+    (tmp_path / "tb.xls").write_bytes(content)
+    with pytest.raises(ReadError, match=message):
+        read_xls(tmp_path / "tb.xls")
+
+
+def test_a_broken_old_workbook_is_refused_by_exception_type_only(tmp_path: Path) -> None:
+    """The real header, then garbage: the parser fails and no file text reaches the message."""
+    (tmp_path / "tb.xls").write_bytes(reader.OLE_MAGIC + b"Secret Account Name" * 40)
+    with pytest.raises(ReadError, match=r"^could not read workbook \(\w+\)$"):
+        read_xls(tmp_path / "tb.xls")
 
 
 @pytest.mark.parametrize("name", ["tb.pdf", "tb"])
@@ -292,3 +320,105 @@ def test_zip_without_workbook_parts_is_an_error(tmp_path: Path) -> None:
         archive.writestr("hello.txt", "not a workbook")
     with pytest.raises(ReadError, match="could not read workbook"):
         read_excel(path)
+
+
+# --- Old Excel (.xls) ---------------------------------------------------------------------
+
+OLD_XLS = Path(__file__).parents[2] / "data" / "synthetic" / "tb_xls_numeric_codes.xls"
+
+
+def test_a_real_old_workbook_is_read_with_whole_numbers_as_xlsx_gives_them() -> None:
+    sheet = read_xls(OLD_XLS)
+    assert sheet.formulas_reported is False
+    assert sheet.hidden_columns == ()
+    codes = [row.cells[0] for row in sheet.rows if isinstance(row.cells[0], int)]
+    assert codes == [101, 213, 411, 512, 601, 701]
+    assert any(18000.3 < c < 18000.31 for row in sheet.rows for c in row.cells if type(c) is float)
+
+
+def test_a_named_sheet_of_an_old_workbook_must_exist() -> None:
+    with pytest.raises(ReadError, match=r"sheet 'nope' not found"):
+        read_xls(OLD_XLS, sheet="nope")
+
+
+@pytest.mark.parametrize(
+    ("ctype", "value", "expected"),
+    [
+        (xlrd.XL_CELL_EMPTY, "", None),
+        (xlrd.XL_CELL_BLANK, "", None),
+        (xlrd.XL_CELL_TEXT, "", None),
+        (xlrd.XL_CELL_TEXT, "Bank", "Bank"),
+        (xlrd.XL_CELL_NUMBER, 4011.0, 4011),
+        (xlrd.XL_CELL_NUMBER, 12.5, 12.5),
+        (xlrd.XL_CELL_DATE, 45657.0, datetime(2024, 12, 31)),  # noqa: DTZ001 (Excel has no zone)
+        (xlrd.XL_CELL_BOOLEAN, 1, True),
+        (xlrd.XL_CELL_ERROR, 7, "#DIV/0!"),
+        (xlrd.XL_CELL_ERROR, 99, "#ERROR"),
+    ],
+)
+def test_each_old_cell_kind_becomes_what_openpyxl_gives(
+    ctype: int, value: object, expected: object
+) -> None:
+    got = reader._xls_value(xlrd.sheet.Cell(ctype, value), 0)
+    assert got == expected
+    assert type(got) is type(expected)
+
+
+class FakeXlsSheet:
+    """The parts of an xlrd sheet the reader uses."""
+
+    def __init__(
+        self,
+        rows: list[list[object]],
+        hidden_rows: tuple[int, ...] = (),
+        hidden_cols: tuple[int, ...] = (),
+        visibility: int = 0,
+    ) -> None:
+        self._rows = rows
+        self.name = "Old"
+        self.visibility = visibility
+        self.nrows = len(rows)
+        self.ncols = max((len(r) for r in rows), default=0)
+        self.rowinfo_map = {i: SimpleNamespace(hidden=True) for i in hidden_rows}
+        self.colinfo_map = {i: SimpleNamespace(hidden=True) for i in hidden_cols}
+
+    def row(self, index: int) -> list[xlrd.sheet.Cell]:
+        return [
+            xlrd.sheet.Cell(xlrd.XL_CELL_EMPTY if v is None else xlrd.XL_CELL_TEXT, v or "")
+            for v in self._rows[index]
+        ]
+
+
+def test_hidden_rows_and_hidden_columns_with_data_are_reported() -> None:
+    sheet = FakeXlsSheet(
+        [["Code", "Name", None, "x"], ["512", "Bank", None, "y"]],
+        hidden_rows=(1,),
+        hidden_cols=(2, 3),  # column 2 is empty: nothing hidden there
+    )
+    raw = reader._xls_rows(sheet, 0)  # type: ignore[arg-type]
+    assert [r.hidden for r in raw.rows] == [False, True]
+    assert [r.number for r in raw.rows] == [1, 2]
+    assert raw.hidden_columns == (3,)
+
+
+def test_an_old_sheet_over_the_limits_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is not read (no rows), it says why, and choosing it is the error."""
+    monkeypatch.setattr(reader, "MAX_ROWS", 1)
+    tall = reader._xls_rows(FakeXlsSheet([["a"], ["b"]]), 0)  # type: ignore[arg-type]
+    assert tall.rows == ()
+    with pytest.raises(ReadError, match="sheet has 2 rows; the limit is 1"):
+        reader.pick_sheet([tall], None)
+    monkeypatch.setattr(reader, "MAX_ROWS", 100)
+    monkeypatch.setattr(reader, "MAX_COLUMNS", 1)
+    wide = reader._xls_rows(FakeXlsSheet([["a", "b"]]), 0)  # type: ignore[arg-type]
+    with pytest.raises(ReadError, match="sheet has 2 columns; the limit is 1"):
+        reader.pick_sheet([wide], "Old")
+
+
+def test_a_password_protected_old_workbook_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    def encrypted(**kwargs: object) -> None:
+        raise xlrd.XLRDError("Workbook is encrypted")
+
+    monkeypatch.setattr(reader.xlrd, "open_workbook", encrypted)
+    with pytest.raises(ReadError, match="password-protected; remove the password"):
+        read_xls(OLD_XLS)

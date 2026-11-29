@@ -41,3 +41,18 @@ def test_git_ignores_any_new_file_under_data_private() -> None:
 def test_the_placeholders_are_not_ignored() -> None:
     for path in sorted(PLACEHOLDERS):
         assert _git("check-ignore", "-q", "--no-index", path).returncode == 1, path
+
+
+def test_git_ignores_everything_a_sign_off_writes_under_data_private() -> None:
+    """The three files of a release, for any client and period, are ignored by git before they
+    exist: the browser click-through used to sign off under ``data/private`` and check
+    ``git status``; it now signs off in a temporary folder, and this asks git the same question."""
+    paths = [
+        "data/private/mappings/browser-demo/2025-12-31.yaml",
+        "data/private/releases/browser-demo/2025-12-31.statements.json",
+        "data/private/releases/browser-demo/2025-12-31.signoff.yaml",
+        "data/private/some-client.xlsx",
+    ]
+    completed = _git("check-ignore", *paths)
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.split() == paths
