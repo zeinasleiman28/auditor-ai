@@ -58,6 +58,15 @@ Work is on `evidence/final`. Results are in `docs/eval-results.md` under "Rows m
 - Assistant, scripted: `uv run poe eval-assistant` gave `scripted: 11 of 11 passed`; the report
   now shows, per scenario, the specialist, the lookups, the questions put to the model, tokens
   and seconds.
+- Assistant, live on the local 7B: `live: 6 of 8 passed` (scenarios 3 and 4 failed; table and
+  reasons in `docs/eval-results.md`). A first attempt ran with the model's server stopped:
+  all 8 live requests failed to connect, `live: 5 of 8 passed` on the guard rails alone. The
+  server was started again from the session (`ollama serve`, nothing installed) and the run
+  repeated.
+- The final 7B row is the day's second run (no sleep): p50 140.26 s, p95 190.29 s.
+- Commit `7136672` holds three pieces in one (pricing row, assistant report, rules-only row
+  and agreement figures): the hook refused the first two commits and their files went in with
+  the third. Left as pushed.
 - ASSUMPTION-1: "questions" in the brief's assistant item means requests made to the model per
   scenario. The brief was cut off mid-sentence at that item, so anything after it was not
   received.
