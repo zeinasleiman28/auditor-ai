@@ -155,6 +155,36 @@ def _suggested(sheets: Sequence[SheetPreview]) -> str | None:
     return None
 
 
+def raw_sheets(path: Path | str, encoding: str = "utf-8") -> tuple[bool, tuple[RawSheet, ...]]:
+    """Every worksheet of a CSV or Excel file as the safe reader gives it, and whether the
+    file is a workbook (a CSV file is one unnamed sheet). Raises ``IngestError`` when it
+    cannot be read at all."""
+    path = Path(path)
+    try:
+        suffix = check_file(path)
+        if suffix == ".csv":
+            sheet, _, _ = _read_csv_with_header(path, encoding)
+            return False, (sheet,)
+        raw = read_xls_sheets(path) if suffix == XLS_SUFFIX else read_excel_sheets(path)
+    except (ReadError, HeaderError) as exc:
+        raise IngestError([str(exc)]) from exc
+    return True, raw
+
+
+def describe_sheets(
+    workbook: bool,
+    raw: Sequence[RawSheet],
+    remembered: Mapping[str, RememberedLayout] | None = None,
+) -> FilePreview:
+    """What ``raw_sheets`` read, described for the import screen."""
+    sheets = tuple(_describe(sheet, remembered) for sheet in raw)
+    if not workbook:
+        return FilePreview(workbook=False, sheets=sheets, suggested="")
+    if all(sheet.kind is SheetKind.EMPTY for sheet in sheets):
+        raise IngestError(["workbook contains no data"])
+    return FilePreview(workbook=True, sheets=sheets, suggested=_suggested(sheets))
+
+
 def preview_file(
     path: Path | str,
     *,
@@ -163,17 +193,5 @@ def preview_file(
 ) -> FilePreview:
     """Describe a CSV or Excel file. ``remembered`` is the client's confirmed layouts by
     ``layout.layout_key``. Raises ``IngestError`` when it cannot be read at all."""
-    path = Path(path)
-    try:
-        suffix = check_file(path)
-        if suffix == ".csv":
-            sheet, _, _ = _read_csv_with_header(path, encoding)
-            described = (_describe(sheet, remembered),)
-            return FilePreview(workbook=False, sheets=described, suggested="")
-        raw = read_xls_sheets(path) if suffix == XLS_SUFFIX else read_excel_sheets(path)
-    except (ReadError, HeaderError) as exc:
-        raise IngestError([str(exc)]) from exc
-    sheets = tuple(_describe(sheet, remembered) for sheet in raw)
-    if all(sheet.kind is SheetKind.EMPTY for sheet in sheets):
-        raise IngestError(["workbook contains no data"])
-    return FilePreview(workbook=True, sheets=sheets, suggested=_suggested(sheets))
+    workbook, raw = raw_sheets(path, encoding)
+    return describe_sheets(workbook, raw, remembered)
