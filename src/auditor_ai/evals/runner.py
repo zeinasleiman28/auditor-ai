@@ -25,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -34,6 +34,13 @@ from typing import Any, TextIO
 
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import TrialBalance, TrialBalanceRow
+from auditor_ai.evals.agreement import (
+    AutoAccept,
+    SecondSources,
+    auto_accept,
+    rule_decisions,
+    summed,
+)
 from auditor_ai.evals.clients import LOCAL_PRICE_KEY, OracleClient, Timed, cost_usd
 from auditor_ai.evals.errors import ErrorRow, error_rows, is_synthetic, write_errors
 from auditor_ai.evals.metrics import FixtureScore, Totals, rare_lines, score_fixture, totals
@@ -43,6 +50,7 @@ from auditor_ai.mapping import (
     AgentProposer,
     Approval,
     ChartRules,
+    ClientMappings,
     LLMClient,
     LLMError,
     LLMReply,
@@ -103,6 +111,9 @@ class FixtureRun:
     """The sum of the batches' latency: the agent's own measurement, not a second one."""
     batches: tuple[BatchMetrics, ...] = ()
     """The agent's record per request (``AgentResult.metrics``)."""
+    auto_accept: AutoAccept | None = None
+    """Review load and unseen errors with automatic acceptance on agreement off and on
+    (``evals/agreement.py``; the flag itself stays off)."""
 
 
 @dataclass(frozen=True)
@@ -143,6 +154,8 @@ class EvalReport:
             "calibration_accuracy": self.totals.calibration.accuracy(),
             "accuracy_by_split": self.totals.accuracy_by_split(),
         }
+        parts = [f.auto_accept for f in self.fixtures if f.auto_accept is not None]
+        data["auto_accept"] = summed(parts).as_dict() if parts else None
         data["total_cost_usd"] = _money_text(self.total_cost_usd)
         for run, fixture in zip(data["fixtures"], self.fixtures, strict=True):
             run["score"]["accuracy"] = fixture.score.accuracy
@@ -204,6 +217,9 @@ class Harness:
     """The key in ``PRICES_PER_MILLION``: the model, or ``local`` for a local model."""
     backend: str = ""
     """The client's name, recorded on every batch record."""
+    saved_lines: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+    """Per fixture name: the line approved last period per account (the two-year pair). Read
+    only by the "accept on agreement" figures; the agent never sees it."""
 
 
 def run_fixture(
@@ -250,6 +266,13 @@ def run_fixture(
         cost_usd=cost_usd(harness.priced_as, result.usage),
         seconds=sum(b.latency_s for b in result.metrics),
         batches=result.metrics,
+        auto_accept=auto_accept(
+            score,
+            truth.mappings,
+            truth.acceptable,
+            triaged,
+            SecondSources(harness.rules, harness.saved_lines.get(truth.name, {})),
+        ),
     )
 
 
@@ -375,6 +398,7 @@ def run_evals(  # noqa: PLR0913 (the five original inputs plus two keyword-only 
         default_prompt(corpus.taxonomy, s),
         model if local is None else LOCAL_PRICE_KEY,
         backend=client_name,
+        saved_lines=_saved_lines(corpus),
     )
     system = system_prompt(corpus.taxonomy, corpus.rules, harness.prompt)
     runs = [run_fixture(t, client_for(t), model, harness, errors) for t in chosen]
@@ -393,19 +417,9 @@ def run_prior_year(settings: Settings | None = None, directory: Path | None = No
     """
     s = settings or get_settings()
     corpus = _load_corpus(s, directory)
-    by_name = {t.name: t for t in corpus.truths}
-    prior, current = by_name[PRIOR_YEAR_FROM], by_name[PRIOR_YEAR_TO]
-    prior_tb = _ingest(prior, corpus.folder)
+    current = {t.name: t for t in corpus.truths}[PRIOR_YEAR_TO]
     tb = _ingest(current, corpus.folder)
-    approved_at = datetime.combine(prior.period_end, _MIDNIGHT).isoformat()
-    approval = Approval.model_validate({"by": "eval: fixture truth", "at": approved_at})
-    saved = save_final_mappings(
-        triage_all(prior_tb, mapping_decisions(prior, prior_tb), corpus.rules),
-        prior_tb,
-        PRIOR_YEAR_CLIENT,
-        corpus.taxonomy,
-        approval,
-    )
+    saved = _saved_prior_year(corpus)
     start = time.perf_counter()
     proposals = PriorYearProposer(saved, corpus.taxonomy).propose(tb)
     seconds = time.perf_counter() - start
@@ -428,8 +442,87 @@ def run_prior_year(settings: Settings | None = None, directory: Path | None = No
         usage=LLMUsage(),
         cost_usd=Decimal(0),
         seconds=seconds,
+        auto_accept=auto_accept(
+            score, current.mappings, current.acceptable, triaged, SecondSources(corpus.rules)
+        ),
     )
     return _report("prior-year", "prior-year", corpus, [run], _Provenance(None, None))
+
+
+def _saved_lines(corpus: "_Corpus") -> dict[str, dict[str, str]]:
+    """What last period's approved mappings say for the pair's second year, by fixture name;
+    empty when the dataset has no pair."""
+    names = {t.name for t in corpus.truths}
+    if not {PRIOR_YEAR_FROM, PRIOR_YEAR_TO} <= names:
+        return {}
+    current = {t.name: t for t in corpus.truths}[PRIOR_YEAR_TO]
+    tb = _ingest(current, corpus.folder)
+    proposals = PriorYearProposer(_saved_prior_year(corpus), corpus.taxonomy).propose(tb)
+    return {PRIOR_YEAR_TO: {d.account.code: d.target_line_id for d in proposals}}
+
+
+def _saved_prior_year(corpus: "_Corpus") -> ClientMappings:
+    """The two-year pair's 2024 truth, saved as the client's approved mappings."""
+    prior = {t.name: t for t in corpus.truths}[PRIOR_YEAR_FROM]
+    prior_tb = _ingest(prior, corpus.folder)
+    approved_at = datetime.combine(prior.period_end, _MIDNIGHT).isoformat()
+    approval = Approval.model_validate({"by": "eval: fixture truth", "at": approved_at})
+    return save_final_mappings(
+        triage_all(prior_tb, mapping_decisions(prior, prior_tb), corpus.rules),
+        prior_tb,
+        PRIOR_YEAR_CLIENT,
+        corpus.taxonomy,
+        approval,
+    )
+
+
+# --- The rules-only row: saved mappings, then chart rules with one line; no model --------------
+
+
+def run_rules(settings: Settings | None = None, directory: Path | None = None) -> EvalReport:
+    """Every evaluable fixture through the deterministic sources alone: the client's saved
+    mappings (the two-year pair's second year) first, then a chart rule that allows one line.
+    Whatever they leave is unproposed: the share the model, or the accountant, must map."""
+    s = settings or get_settings()
+    corpus = _load_corpus(s, directory)
+    chosen = evaluable(corpus.truths)
+    rare = rare_lines(t.mappings for t in chosen)
+    runs = []
+    for truth in chosen:
+        tb = _ingest(truth, corpus.folder)
+        start = time.perf_counter()
+        saved = (
+            list(PriorYearProposer(_saved_prior_year(corpus), corpus.taxonomy).propose(tb))
+            if truth.name == PRIOR_YEAR_TO
+            else []
+        )
+        done = frozenset(d.account.code for d in saved)
+        triaged = triage_all(tb, saved + rule_decisions(tb, corpus.rules, done), corpus.rules)
+        seconds = time.perf_counter() - start
+        score = score_fixture(
+            truth.name, truth.mappings, truth.acceptable, triaged, rare, split=truth.split
+        )
+        released = try_release(tb, mapping_decisions(truth, tb), corpus.taxonomy)
+        runs.append(
+            FixtureRun(
+                score=score,
+                truth_outcome=truth.outcome.value,
+                truth_gates_failed=tuple(sorted(f.gate for f in released.report.failures)),
+                requests=0,
+                failures=(),
+                usage=LLMUsage(),
+                cost_usd=Decimal(0),
+                seconds=seconds,
+                auto_accept=auto_accept(
+                    score,
+                    truth.mappings,
+                    truth.acceptable,
+                    triaged,
+                    SecondSources(corpus.rules, {d.account.code: d.target_line_id for d in saved}),
+                ),
+            )
+        )
+    return _report("rules", "rules", corpus, runs, _Provenance(None, None))
 
 
 _MIDNIGHT = datetime.min.replace(tzinfo=UTC).timetz()
@@ -538,6 +631,16 @@ def print_summary(report: EvalReport, out: TextIO) -> None:
     )
     print(f"  review load         {_percent(t.review_load)}", file=out)
     print(f"  unproposed          {t.unproposed}", file=out)
+    parts = [f.auto_accept for f in report.fixtures if f.auto_accept is not None]
+    if parts:
+        a = summed(parts)
+        off = a.load_off / a.accounts if a.accounts else None
+        on = a.load_on / a.accounts if a.accounts else None
+        print(
+            f"  accept on agreement review load off {_percent(off)} / on {_percent(on)} "
+            f"({a.accepted_on} accepted unseen, {a.wrong_accepted_on} of them wrong)",
+            file=out,
+        )
     for name, accuracy in sorted(t.calibration.accuracy().items()):
         print(
             f"  confidence {name}: {_percent(accuracy)} of {t.calibration.counts[name]}", file=out
@@ -575,7 +678,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="auditor-ai-eval", description="Evaluate the mapping agent on the synthetic set."
     )
     parser.add_argument(
-        "--client", choices=["oracle", "prior-year", "anthropic", "local"], default="oracle"
+        "--client",
+        choices=["oracle", "prior-year", "rules", "anthropic", "local"],
+        default="oracle",
     )
     parser.add_argument(
         "--base-url", help="local: the server (default: AUDITOR_AI_LOCAL_LLM_BASE_URL)"
@@ -644,6 +749,8 @@ def _run(
         raise EvalUsageError("--smoke needs --client local")
     if args.client == "prior-year":
         return run_prior_year(settings)
+    if args.client == "rules":
+        return run_rules(settings)
     chosen = _choose(args, settings)
     if args.smoke and chosen.local is not None:
         return run_smoke(chosen.local, settings, out)

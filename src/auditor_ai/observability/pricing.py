@@ -42,6 +42,9 @@ class Price:
 
 PRICES_PER_MILLION: Mapping[str, Price] = {
     # Anthropic list prices as cached on 2026-10-06; update when they change.
+    # checked against https://platform.claude.com/docs/en/about-claude/pricing on 2026-11-29
+    # (base input, output, cache hits, 5-minute cache writes)
+    "claude-fable-5-2": Price(Decimal("8"), Decimal("40"), Decimal("0.20"), Decimal("10")),
     "claude-opus-5-5": Price(Decimal("4"), Decimal("20"), Decimal("0.20"), Decimal("5")),
     "claude-sonnet-5-5": Price(Decimal("2"), Decimal("10"), Decimal("0.20"), Decimal("2.5")),
     "claude-haiku-5-5": Price(Decimal("0.10"), Decimal("0.50"), Decimal("0.01"), Decimal("0.125")),

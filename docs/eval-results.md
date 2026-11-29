@@ -5,6 +5,46 @@ reproduced by one command (`src/auditor_ai/evals/runner.py`). Taxonomy `ifrs_ful
 synthetic set of 10 evaluable fixtures, 109 mapped accounts (the prior-year row uses the
 two-year pair only: 11 accounts).
 
+## Rows measured on 29 Nov 2026 (evidence run)
+
+Every figure in this table was printed by the command beside it on 29 Nov 2026, at commit
+`4351756` plus the evaluation changes of the same day. Same 10 fixtures and 109 accounts,
+`PROMPT_VERSION` 3, taxonomy `ifrs_full 0.1.0-draft`.
+
+| Row | Command | Accuracy | Dev / held-out | Rare lines | Undetected errors | Abstained | Unproposed | Review load, accept on agreement off / on | Latency per batch p50 / p95 (s) | Tokens in / out | Cost (USD) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| oracle (harness check) | `uv run auditor-ai-eval --client oracle` | 100.0% (109/109) | 100.0% (85/85) / 100.0% (24/24) | 100.0% (3/3) | 0 | 0.0% | 0 | 100.0% / 99.1% (1 accepted unseen, 0 wrong) | 0.00 / 0.00 | 0 / 0 | 0.00 |
+| prior-year (two-year pair) | `uv run auditor-ai-eval --client prior-year` | 90.9% (10/11) | 90.9% (10/11) / n/a | n/a (0 rare) | 0 | 0.0% | 1 | 90.9% / 90.9% (0 accepted unseen) | n/a (no requests) | 0 / 0 | 0.00 |
+| rules-only (saved mappings, then chart rules; no model) | `uv run auditor-ai-eval --client rules` | 11.9% (13/109) | 14.1% (12/85) / 4.2% (1/24) | 0.0% (0/3) | 0 | 0.0% | 96 | 99.1% / 99.1% (0 accepted unseen) | n/a (no requests) | 0 / 0 | 0.00 |
+| local: qwen2.5:7b-instruct | `auditor-ai-eval --client local --model qwen2.5:7b-instruct`, batch size 10, timeout 900 s | 89.9% (98/109) | 91.8% (78/85) / 83.3% (20/24) | 100.0% (3/3) | 0 | 1.8% (2/109) | 0 | 100.0% / 99.1% (1 accepted unseen, 0 wrong) | 140.26 / 190.29 (14 batches, 1,668 s in all; note B) | 23,640 / 6,425 | 0.00 (local) |
+| hosted | not run: no API key was visible to the session (see `docs/increments/evidence-log.md`, "Needs Zeina") | | | | | | | | | | |
+
+Notes on these rows:
+
+A. **Rules-only** is what the deterministic sources map with no model: 13 of 109 accounts (10
+   from last period's approved mappings on the pair's second year, 3 inventory accounts whose
+   chart class allows one line), all 13 right, 96 left for the model or the accountant. The
+   chart file gives a single line to class 3 only; the prefix table and the firm-wide memory
+   of increment 8 are documents, not code, so they are not measured here.
+B. **The 7B row is the second run of the day.** The first, with the same command and
+   settings, gave the same quality figures and token counts but one batch took 2,811.54 s
+   while the other 13 took 23 s to 309 s: the computer most likely slept. Its latency
+   (p50 123.78 s, p95 2,811.54 s) is not used. Quality and tokens are identical to the three
+   historic 7B runs; latency sits between them (p50 81 s on 5 Nov, 111 s on 6 Nov).
+C. **A first 7B attempt on 28 Nov is discarded, not hidden:** run with the default batch size
+   of 40 instead of the documented 10, three batches hit the 300 s limit while the computer
+   slept (one batch lasted 57,602 s), 57 accounts were left unproposed and it scored 43.1%
+   (47/109). It measured the sleeping computer and the wrong settings, not the model.
+D. **Accept on agreement** is the flag of increment 8, which is off and not built. "On" is
+   computed from each run's decisions (`evals/agreement.py`): a proposal would skip the
+   accountant when a second source gives the same line (a chart rule with one line, or last
+   period's approved line) and triage has nothing against it but first sight. On this set it
+   changes almost nothing: 3 accounts have a one-line rule and all 3 are large balances, which
+   stay with the accountant, so only the pair's second year can benefit. The set is too small
+   and too first-period to show what the flag would save a returning client.
+
+## Historic rows (kept with their dates)
+
 | Row | Accuracy | Accuracy dev / held-out | Rare-line acc. | Undetected errors | Abstention | Review load | Unproposed | Latency per batch p50 / p95 (s) | Tokens in / out | Cost (USD) | PROMPT_VERSION | Model tag | `local_llm_api` | Date | Machine |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | oracle (harness check) | 100.0% (109/109) | 100.0% (85/85) / 100.0% (24/24) | 100.0% (3/3) | 0 | 0.0% | 100.0% | 0 | 0.00 / 0.00 | 0 / 0 | 0.00 | 3 | oracle | n/a | 2026-11-02 | n/a (in process) |

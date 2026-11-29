@@ -107,3 +107,29 @@ def test_the_command_runs_the_scripts_and_refuses_a_live_run_without_a_model(
     out = io.StringIO()
     assert scenarios.main(["--live"], out=out) == 1  # the stand-in fails some checks
     assert out.getvalue().startswith("Live run against the local model.\n")
+
+
+def test_each_result_says_who_answered_which_lookups_ran_and_what_the_model_was_asked(
+    fx: Fixtures,
+) -> None:
+    by_number = {r.scenario.number: r.observed for r in run(fixtures=fx)}
+    movement, mapping, down = by_number[4], by_number[1], by_number[9]
+    assert movement is not None
+    assert mapping is not None
+    assert down is not None
+    assert movement.specialists == ("financial_analysis",)
+    assert movement.lookups == ("compare_periods", "line_accounts")
+    assert (movement.questions, movement.tokens_in, movement.tokens_out) == (3, 3, 3)
+    assert movement.seconds >= 0
+    assert mapping.specialists == ()  # the mapping agent, not the assistant
+    assert "specialist: mapping agent; lookups: none; questions to the model: 1" in mapping.line()
+    assert down.questions == 0  # the provider that is down is the scenario's own, asked once
+    text = report(run(fixtures=fx))
+    assert "specialist: financial_analysis; lookups: compare_periods, line_accounts" in text
+
+
+def test_a_model_that_fails_is_still_counted_and_timed() -> None:
+    watched = scenarios.Watched(Scripted([LLMError(LLMErrorKind.TIMEOUT)]))
+    with pytest.raises(LLMError):
+        watched.complete(LLMRequest("s", "u", {}))
+    assert (watched.questions, watched.tokens_in) == (1, 0)

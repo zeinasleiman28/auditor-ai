@@ -196,6 +196,10 @@ def test_cost_from_prices() -> None:
         cache_write_tokens=0,
     )
     assert cost_usd("claude-opus-5-5", usage) == Decimal("6.10")
+    # Fable 5.2 at 8 / 40 / 0.20 / 10 per million: the same usage, priced from its own row.
+    assert PRICES_PER_MILLION["claude-fable-5-2"].input == Decimal("8")
+    assert PRICES_PER_MILLION["claude-fable-5-2"].output == Decimal("40")
+    assert cost_usd("claude-fable-5-2", usage) == Decimal("12.10")  # 8 + 4 + 0.10
     assert cost_usd("oracle", usage) == Decimal("0")
     assert cost_usd("unknown-model", usage) is None
 
