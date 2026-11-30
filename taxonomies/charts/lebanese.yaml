@@ -19,7 +19,7 @@
 # classes 8 and 9 appear in trial balances.
 # =============================================================================
 chart: lebanese
-version: "0.1.0-draft"
+version: "0.2.0-draft"
 status: DRAFT
 framework: ifrs_full
 classes:
@@ -59,9 +59,9 @@ classes:
 
 # Standard meanings checked against the Ministry of Finance trial-balance form, sh. 15/T:
 # https://finance.gov.lb/en-us/Taxation/Na/Tax%20on%20Commercial/%D8%B4-%D8%AA.pdf
-# Statement destinations and name aliases are application rules. The source does not
-# prescribe these IFRS lines. Keep codes that need maturity, function, or other context
-# out of the reference until there is enough evidence to make a specific suggestion.
+# Additional account definitions: Lebanese sheet of Lebanese and International - Chart of account.xlsx.
+# International numbering is a different chart. Statement destinations and name aliases are application rules. The source does not
+# prescribe these IFRS lines. Context-dependent destinations carry a review reason.
 reference:
   "101":
     meaning: "Capital"
@@ -122,7 +122,7 @@ reference:
   "282":
     meaning: "Accumulated depreciation of tangible assets"
     line: "sofp.property_plant_and_equipment"
-    names: ["accumulated depreciation", "acc depreciation", "acc dep", "amortissement", "استهلاكات"]
+    names: ["accumulated depreciation", "acc depreciation", "acc dep", "deprec", "depreciation", "amortissement", "استهلاكات"]
     conflicts: ["depreciation expense"]
   "311":
     meaning: "Raw materials inventory"
@@ -166,8 +166,8 @@ reference:
   "601":
     meaning: "Purchases of merchandise"
     line: "pl.cost_of_sales"
-    names: ["purchases of goods", "merchandise purchases", "purchases", "achats de marchandises", "مشتريات البضاعة"]
-    conflicts: ["equipment", "fixed assets", "capital expenditure"]
+    names: ["purchases of goods", "purchase of goods", "merchandise purchases", "purchase account", "purchases", "achats de marchandises", "مشتريات البضاعة"]
+    conflicts: ["equipment", "fixed assets", "capital expenditure", "vat receivable", "vat payable"]
   "673":
     meaning: "Interest and similar charges"
     line: "pl.finance_costs"
@@ -198,3 +198,81 @@ reference:
     meaning: "Interest and similar income"
     line: "pl.finance_income"
     names: ["interest income", "interest received", "intérêts reçus", "فوائد"]
+
+  "226":
+    meaning: "Other tangible fixed assets"
+    line: "sofp.property_plant_and_equipment"
+    names: ["installation", "installations", "computer equipment", "office equipment", "telecom equipment", "furniture", "mobilier", "أصول ثابتة مادية أخرى"]
+    conflicts: ["expense", "rental", "leased", "repairs and maintenance"]
+    review_reason: "Confirm the balance is capitalised equipment or an installation."
+  "37":
+    meaning: "Goods held for resale"
+    line: "sofp.inventories"
+    names: ["inventory", "stock", "merchandise", "marchandises", "مخزون البضائع"]
+    conflicts: ["inventory change", "stock variation", "expense"]
+  "401":
+    meaning: "Supplier accounts"
+    line: "sofp.trade_and_other_current_payables"
+    names: ["trade payables", "accounts payable", "supplier", "suppliers", "fournisseurs", "موردون"]
+    conflicts: ["advance", "advances", "prepaid", "receivable", "receivables", "non current", "long term", "discount"]
+    suggest_by_code_for_review: true
+    review_reason: "Confirm this is a current supplier payable and check what the supplier balance represents."
+  "409":
+    meaning: "Advances to suppliers"
+    line: "sofp.other_current_nonfinancial_assets"
+    names: ["advances to suppliers", "advances and payments", "advances payments", "acomptes versés", "سلفات ودفعات"]
+    review_reason: "Confirm the advance is current and relates to goods or services."
+  "431":
+    meaning: "Amounts due to social security institutions"
+    line: "sofp.trade_and_other_current_payables"
+    names: ["social security payable", "payable to s s", "organismes sociaux", "ذمم دائنة تجاه مؤسسات الضمان"]
+    conflicts: ["receivable", "advance"]
+  "474":
+    meaning: "Expenses payable"
+    line: "sofp.trade_and_other_current_payables"
+    names: ["payable", "accrued expenses", "charges à payer", "أعباء برسم الدفع"]
+    conflicts: ["tax payable", "loan payable", "interest payable", "non current"]
+  "53":
+    meaning: "Cash on hand"
+    line: "sofp.cash_and_cash_equivalents"
+    names: ["cash", "petty cash", "caisse", "الصندوق"]
+    conflicts: ["restricted", "security deposit", "cash transfer", "cash advance"]
+  "605":
+    meaning: "Change in merchandise inventories"
+    line: "pl.cost_of_sales"
+    names: ["stock variation", "inventory change", "changes in goods on hand", "variation des stocks de marchandises", "قيمة التغيير في مخزون البضاعة"]
+  "62615":
+    meaning: "Postage and telecommunications"
+    line: "pl.administrative_expense"
+    names: ["postage", "telephone", "mobile", "internet", "ptt", "telecommunications", "téléphone", "البريد"]
+    review_reason: "Confirm these external services support administration."
+  "62653":
+    meaning: "External professional fees"
+    line: "pl.administrative_expense"
+    names: ["audit fees", "auditor fees", "accounting fees", "professional fees", "legal fees", "honoraires"]
+    review_reason: "Confirm these fees support administration."
+  "642":
+    meaning: "Municipal taxes and duties"
+    line: "pl.administrative_expense"
+    names: ["municipal tax", "municipality tax", "taxes municipaux", "ضرائب ورسوم للبلديات"]
+    review_reason: "Confirm the expense function and whether the charges are directly attributable to an asset."
+  "651":
+    meaning: "Depreciation and amortisation expense"
+    line: "pl.other_expense_by_function"
+    names: ["deprec", "depreciation", "amortisation", "amortization", "dotations aux amortissements", "مخصصات الاستهلاكات"]
+    review_reason: "Depreciation may belong in production, distribution or administration. Confirm its function."
+  "661":
+    meaning: "Other ordinary operating expenses"
+    line: "pl.administrative_expense"
+    names: ["administrative expenses", "management fees", "charges de gestion courante", "أعباء إدارية"]
+    review_reason: "Confirm these expenses support administration."
+  "675":
+    meaning: "Foreign exchange losses"
+    line: "pl.finance_costs"
+    names: ["exchange loss", "loss on exchange", "negative diff exchan", "différences négatives de change", "فروقات صرف سلبية"]
+    review_reason: "Confirm the exchange loss relates to financing. Operating exchange differences may use a different line."
+  "775":
+    meaning: "Foreign exchange gains"
+    line: "pl.finance_income"
+    names: ["exchange gain", "profit on exchange", "positive difference", "différences positives de change", "فروقات صرف إيجابية"]
+    review_reason: "Confirm the exchange gain relates to financing. Operating exchange differences may use a different line."

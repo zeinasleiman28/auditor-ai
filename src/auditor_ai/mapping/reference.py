@@ -59,6 +59,9 @@ def propose_reference(
             )
             continue
         evidence = "account name agrees" if match else "account name does not confirm the code"
+        flags = [] if match else ["Code-only suggestion; confirm account classification."]
+        if rule.review_reason:
+            flags.append(rule.review_reason)
         decisions.append(
             MappingDecision(
                 account=AccountRef(code=code, name=rows[0].account_name),
@@ -66,7 +69,7 @@ def propose_reference(
                 confidence=1.0 if match else 0.8,
                 rationale=f"Lebanese chart {prefix} ({rule.meaning}); {evidence}.",
                 source=MappingSource.RULE,
-                flags=() if match else ("Code-only suggestion; confirm account classification.",),
+                flags=tuple(flags),
             )
         )
     return decisions, unresolved

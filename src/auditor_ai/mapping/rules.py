@@ -75,6 +75,7 @@ class ReferenceRule(BaseModel):
     names: tuple[QuotedLabel, ...] = Field(min_length=1)
     conflicts: tuple[QuotedLabel, ...] = ()
     suggest_by_code_for_review: bool = False
+    review_reason: QuotedLabel | None = None
 
 
 class ChartSpec(BaseModel):
