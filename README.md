@@ -25,6 +25,9 @@ qualify for automatic acceptance. Some standard code groups can suggest a
 line for review even when the account name is a company or customer name.
 Turn off chart suggestions in Workbook settings for a different chart.
 For direct CLI runs, enable this lookup with `--chart-map`.
+The [Lebanese account catalog](taxonomies/charts/lebanese.accounts.yaml) lists
+the English chart names by code. The lookup starts with the full account
+code and shortens the prefix until it finds a named entry.
 Review flagged suggestions and assign unresolved accounts, then open Release
 to see the checks and sign off.
 The signed workbook is written under `data/private/exports/`. Stop with Ctrl+C.

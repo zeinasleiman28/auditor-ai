@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Collection, Mapping
+from collections.abc import Collection
 
 from auditor_ai.domain import (
     AccountRef,
@@ -12,7 +12,7 @@ from auditor_ai.domain import (
     TrialBalance,
     TrialBalanceRow,
 )
-from auditor_ai.mapping.rules import ChartRules
+from auditor_ai.mapping.rules import ChartRules, longest_prefix
 from auditor_ai.taxonomy import Sign
 
 
@@ -20,10 +20,6 @@ def _words(text: str) -> str:
     normalized = unicodedata.normalize("NFKD", text.casefold())
     unaccented = "".join(char for char in normalized if not unicodedata.combining(char))
     return " " + " ".join(re.findall(r"[^\W_]+", unaccented)) + " "
-
-
-def _longest_prefix(code: str, table: Mapping[str, object]) -> str | None:
-    return next((code[:size] for size in range(len(code), 1, -1) if code[:size] in table), None)
 
 
 def propose_reference(
@@ -47,9 +43,8 @@ def propose_reference(
         for prefix, rule in rules.reference.items()
     }
     for code, rows in by_code.items():
-        prefix = _longest_prefix(code, rules.reference)
-        catalog_prefix = _longest_prefix(code, rules.account_names)
-        catalog_names = rules.account_names[catalog_prefix] if catalog_prefix else ()
+        prefix = longest_prefix(code, rules.reference)
+        catalog_prefix, catalog_names = rules.lookup_account(code) or (None, ())
         if prefix is None:
             unresolved[code] = (
                 f"Chart code {catalog_prefix}: {catalog_names[0]}. Choose a statement line."

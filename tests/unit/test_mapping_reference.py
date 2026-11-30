@@ -94,7 +94,7 @@ def test_chart_names_explain_recognized_codes_without_an_approved_destination() 
     decisions, reasons = propose_reference(tb, rules, {"62611001"})
     assert decisions == []
     assert reasons["62611001"] == "Chart code 62611: Property transport. Choose a statement line."
-    assert rules.account_names["111"] == ("Legal reserves", "Réserves légale", "احتياطي قانوني")
+    assert rules.lookup_account("1111002") == ("111", ("Legal reserves",))
 
 
 def test_specific_standard_name_can_flag_conflict_with_a_parent_rule() -> None:

@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Annotated
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain.mapping import QuotedLineId
@@ -64,6 +64,20 @@ class ClassRule(BaseModel):
 
 AccountPrefix = Annotated[QuotedStr, StringConstraints(pattern=r"^[0-9]{2,12}$")]
 AccountNames = Annotated[tuple[QuotedLabel, ...], Field(min_length=1)]
+CatalogFile = Annotated[QuotedStr, StringConstraints(pattern=r"^[a-z][a-z0-9_]*\.accounts\.yaml$")]
+_ACCOUNT_CATALOG = TypeAdapter(dict[AccountPrefix, QuotedLabel])
+
+
+def longest_prefix(account_code: str, table: Mapping[str, object]) -> str | None:
+    """Find the longest leading code present in the given reference table."""
+    return next(
+        (
+            account_code[:size]
+            for size in range(len(account_code), 1, -1)
+            if account_code[:size] in table
+        ),
+        None,
+    )
 
 
 class ReferenceRule(BaseModel):
@@ -93,6 +107,7 @@ class ChartSpec(BaseModel):
     """The taxonomy whose line ids the rules use."""
     classes: dict[ChartClass, ClassRule] = Field(min_length=1)
     reference: dict[AccountPrefix, ReferenceRule] = Field(default_factory=dict)
+    account_catalog: CatalogFile | None = None
     account_names: dict[AccountPrefix, AccountNames] = Field(default_factory=dict)
 
 
@@ -163,6 +178,11 @@ class ChartRules:
             )
         return cls(taxonomy, sections_by_class, lines_by_class)
 
+    def lookup_account(self, account_code: str) -> tuple[str, AccountNames] | None:
+        """Return the longest named chart code and its labels, independently of mapping."""
+        prefix = longest_prefix(account_code, self.account_names)
+        return (prefix, self.account_names[prefix]) if prefix is not None else None
+
     def chart_class(self, account_code: str) -> str | None:
         """The account's chart class, or None if the code is outside the chart."""
         first = account_code[0]
@@ -225,12 +245,12 @@ def _line_problems(
     return problems
 
 
-def load_chart_spec(path: Path) -> ChartSpec:
-    """Read and validate one chart rules file (structure only; binding checks the ids)."""
+def _read_yaml_mapping(path: Path, description: str) -> dict[str, object]:
+    """Read chart data with duplicate keys rejected."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise ChartRulesError(f"cannot read chart rules file {path}: {exc.strerror}") from exc
+        raise ChartRulesError(f"cannot read {description} file {path}: {exc.strerror}") from exc
     try:
         # S506 is a false positive: UniqueKeySafeLoader is a SafeLoader that also
         # rejects duplicate keys, so only plain data types are constructed.
@@ -239,7 +259,23 @@ def load_chart_spec(path: Path) -> ChartSpec:
         raise ChartRulesError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ChartRulesError(f"{path}: top level must be a mapping, got {type(data).__name__}")
+    return data
+
+
+def load_chart_spec(path: Path) -> ChartSpec:
+    """Read chart rules and their local account catalog before binding to a taxonomy."""
+    data = _read_yaml_mapping(path, "chart rules")
     try:
-        return ChartSpec.model_validate(data)
+        spec = ChartSpec.model_validate(data)
     except ValidationError as exc:
         raise ChartRulesError(f"{path}: invalid chart rules: {exc}") from exc
+    if spec.account_catalog is None:
+        return spec
+    catalog_path = path.with_name(spec.account_catalog)
+    entries = _read_yaml_mapping(catalog_path, "account catalog")
+    try:
+        catalog = _ACCOUNT_CATALOG.validate_python(entries)
+    except ValidationError as exc:
+        raise ChartRulesError(f"{catalog_path}: invalid account catalog: {exc}") from exc
+    names = spec.account_names | {code: (label,) for code, label in catalog.items()}
+    return spec.model_copy(update={"account_names": names})
