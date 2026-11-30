@@ -129,6 +129,7 @@ def client(state: AppState) -> TestClient:
 ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/engagement", None),
     ("GET", "/api/queue", None),
+    ("GET", "/api/statement-totals", None),
     ("GET", "/api/accounts/411", None),
     ("GET", "/api/accounts/411/lines", None),
     ("POST", "/api/accounts/411/decision", {"action": "skip"}),

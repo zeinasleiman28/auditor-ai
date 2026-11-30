@@ -11,7 +11,7 @@
   const AUTO_PASS = 0.9;
   const TABS = [
     ["needs_review", "Needs review"], ["proposed", "Proposed"], ["auto_passed", "Auto-passed"],
-    ["approved", "Approved"], ["rejected", "Rejected"], ["unproposed", "Unmapped"], null, ["all", "All"],
+    ["approved", "Approved"], ["rejected", "Rejected"], ["unproposed", "Unmapped lines"], null, ["all", "All"],
   ];
 
   // ---------- token ----------
@@ -68,14 +68,24 @@
   }
 
   // ---------- data ----------
+  function queuePath() {
+    return "/api/queue?include_dormant=" + $("include-dormant").checked;
+  }
+
+  function queueCounts(rows) {
+    const counts = {};
+    for (const row of rows) counts[row.status] = (counts[row.status] || 0) + 1;
+    return counts;
+  }
+
   async function loadQueue() {
-    const [engagement, queue] = await Promise.all([api("GET", "/api/engagement"), api("GET", "/api/queue")]);
+    const [engagement, queue] = await Promise.all([api("GET", "/api/engagement"), api("GET", queuePath())]);
     if (!S.engagement && !engagement.counts.needs_review) {
       S.tab = engagement.counts.unproposed ? "unproposed" : "all";
     }
     S.engagement = engagement;
-    S.counts = engagement.counts;
     S.rows = queue.rows;
+    S.counts = queueCounts(S.rows);
     S.signed = engagement.signed;
     renderHeader();
     render();
@@ -139,7 +149,7 @@
       <div class="cell c cls ${r.chart_class === null ? "faint" : ""}">${r.chart_class === null ? "—" : esc(r.chart_class)}</div>
       <div class="cell c side">${r.balance_side === "debit" ? "Dr" : "Cr"}</div>
       <div class="cell r"><span class="amts">${amounts}</span></div>
-      <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_id || "")}">${r.line_title === null ? "no proposal" : esc(r.line_title)}</div>
+      <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_id || "Draft category")}">${esc(r.line_title || r.classification.category.title)}</div>
       <div class="cell r">${conf}</div>
       <div class="cell c"><span class="flags">${flags}</span></div>
       <div class="cell"><span class="chip st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span></div>
@@ -186,6 +196,7 @@
     let detail = { events: [], notes_count: 0 };
     try { detail = await api("GET", `/api/accounts/${encodeURIComponent(r.code)}`); } catch (err) { toast(err.message); }
     if (S.focus !== r.code) return; // the focus moved while loading
+    const editNote = panel.dataset.code === r.code ? $("edit-note")?.value : undefined;
     const low = r.confidence !== null && r.confidence < AUTO_PASS;
     const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join('<span class="sep">·</span>');
     const head = `<div class="p-head">
@@ -197,8 +208,13 @@
       ${r.amounts.map((a) => `<div class="cellrow"><span class="hdr">${esc(a.currency)}</span><span class="val">debit ${esc(a.debit)}</span><span class="val">credit ${esc(a.credit)}</span></div>`).join("")}</div>
       </section>`;
     const flags = r.flags.length ? `<ul class="flist">${r.flags.map((f) => { const hard = f.startsWith("RULE: "); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(f)}</span></li>`; }).join("")}</ul>` : '<div class="note">No flags.</div>';
+    const classification = r.classification;
+    const category = classification.category;
     const why = `<section class="sec"><div class="sec-h">Mapping decision</div>
-      <dl class="kv"><dt>Proposer</dt><dd>${r.source === null ? "nobody: no proposal" : esc(r.source)}</dd><dt>Confidence</dt><dd>${r.confidence === null ? "—" :
+      <dl class="kv"><dt>Statement</dt><dd>${esc(category.statement || "Unmapped")}</dd>
+      <dt>Category</dt><dd>${esc(category.title)} · ${esc(classification.source)}</dd>
+      ${classification.chart_code ? `<dt>Chart match</dt><dd>${esc(classification.chart_code)} · ${esc(classification.chart_name)}</dd>` : ""}
+      <dt>Proposer</dt><dd>${r.source === null ? "nobody: no proposal" : esc(r.source)}</dd><dt>Confidence</dt><dd>${r.confidence === null ? "—" :
         `<div class="confline ${low ? "low" : ""}"><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span><span class="n">${r.confidence.toFixed(2)}</span><span class="thr">auto-pass ≥ ${AUTO_PASS.toFixed(2)}</span></div>`}</dd></dl>
       <div class="lbl">Rationale</div>${r.rationale === null ? '<div class="note">None.</div>' : `<p class="reason">${esc(r.rationale)}</p>`}
       ${r.abstain_reason ? `<div class="lbl">Why no line was suggested</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
@@ -208,11 +224,13 @@
     const edit = S.editing ? editHtml(r) : "";
     const canAct = !S.signed;
     const foot = S.editing
-      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save correction</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saving sets status → APPROVED (your decision)</span>`
-      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>${r.line_id === null ? "Assign line" : "Edit"} <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Skip <kbd>S</kbd></button><span class="hint">${S.signed ? "signed off: read only" : "↑↓ updates this panel"}</span>`;
+      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save correction</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saved for this company</span>`
+      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>${r.line_id === null ? "Assign line" : "Edit"} <kbd>E</kbd></button><button class="btn" type="button" data-act="reset" ${canAct ? "" : "disabled"}>Reset to automatic</button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Skip <kbd>S</kbd></button><span class="hint">${S.signed ? "signed off: read only" : "↑↓ updates this panel"}</span>`;
+    panel.dataset.code = r.code;
     panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : why}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
     applyBars(panel);
     if (S.editing) {
+      if (editNote !== undefined) $("edit-note").value = editNote;
       const q = panel.querySelector("#pick-q");
       if (q) q.focus();
     }
@@ -225,18 +243,18 @@
       return `<button class="popt ${chosen ? "chosen" : ""} ${bad ? "violates" : ""}" type="button" data-line="${esc(o.line_id)}" title="${esc(bad ? o.violates.join("\n") : o.line_id)}"><span class="rad"></span><span>${esc(o.title)}</span><span class="id">${esc(o.line_id)}</span>${o.line_id === r.line_id ? '<span class="tag">current</span>' : bad ? `<span class="tag">${esc(o.violates[0])}</span>` : ""}</button>`;
     }).join("");
     const chosenTitle = (S.options.find((o) => o.line_id === S.chosen) || {}).title || S.chosen || "…";
-    return `<section class="sec"><div class="sec-h">Edit target line <span class="right">leaf lines of the taxonomy</span></div>
+    return `<section class="sec"><div class="sec-h">Edit statement line or category</div>
       <div class="picker"><div class="pf"><input id="pick-q" type="search" placeholder="Type to filter lines" autocomplete="off"><kbd>↑↓</kbd></div><div class="popts">${opts || '<div class="popt faint">No line matches.</div>'}</div></div>
       <div class="lbl">Note <span class="req">· required, 1 to 500 characters</span></div>
       <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Why this line? Kept on the decision."></textarea>
-      <div class="change"><div class="l">On save · audit event</div><div><b>${esc(S.engagement.reviewer)}</b> · CORRECT · <span class="old">${esc(r.line_title || "no proposal")}</span><span class="arrow">→</span><b>${esc(chosenTitle)}</b></div></div></section>`;
+      <div class="change"><div class="l">On save · audit event</div><div><b>${esc(S.engagement.reviewer)}</b> · CORRECT · <span class="old">${esc(r.line_title || "no proposal")}</span><span class="arrow">→</span><b id="edit-chosen">${esc(chosenTitle)}</b></div></div></section>`;
   }
 
   let linesSeq = 0;
   async function fetchLines(code, q) {
     // Searches overlap while the reviewer types; only the newest reply may be shown.
     const seq = ++linesSeq;
-    const options = await api("GET", `/api/accounts/${encodeURIComponent(code)}/lines?q=${encodeURIComponent(q || "")}`);
+    const options = await api("GET", `/api/accounts/${encodeURIComponent(code)}/lines?include_categories=true&q=${encodeURIComponent(q || "")}`);
     return seq === linesSeq ? options : null;
   }
 
@@ -251,9 +269,7 @@
       S.chosen = first ? first.line_id : null;
     }
     S.editing = true;
-    const note = $("edit-note") ? $("edit-note").value : "";
     await renderPanel();
-    if ($("edit-note")) $("edit-note").value = note;
     if ($("pick-q")) { $("pick-q").value = q || ""; $("pick-q").focus(); }
   }
 
@@ -262,27 +278,26 @@
     renderPanel();
   }
 
-  async function rerenderEdit(focusNote) {
-    // Re-draw the picker without losing the note already typed or the search text (B4 item 4:
-    // choosing a line after typing the note used to blank the note).
-    const note = $("edit-note") ? $("edit-note").value : "";
-    const q = $("pick-q") ? $("pick-q").value : "";
-    await renderPanel();
-    if ($("edit-note")) $("edit-note").value = note;
-    const input = $("pick-q");
-    if (input) input.value = q;
-    if (focusNote && $("edit-note")) $("edit-note").focus();
-    else if (input) { input.focus(); input.setSelectionRange(q.length, q.length); }
+  function rerenderEdit(focusNote) {
+    for (const option of $("panel").querySelectorAll("[data-line]")) {
+      option.classList.toggle("chosen", option.dataset.line === S.chosen);
+    }
+    const target = $("edit-chosen");
+    if (target) {
+      target.textContent = S.options.find((o) => o.line_id === S.chosen)?.title || S.chosen || "";
+    }
+    if (focusNote) $("edit-note")?.focus();
   }
 
   // ---------- decisions ----------
   async function decide(code, action, extra) {
     const body = Object.assign({ action }, extra || {});
     const reply = await api("POST", `/api/accounts/${encodeURIComponent(code)}/decision`, body);
-    S.counts = reply.counts;
     S.rows = S.rows.map((r) => (r.code === code ? reply.row : r));
+    S.counts = queueCounts(S.rows);
     const overrode = reply.warnings && reply.warnings.length ? ` — override recorded: ${reply.warnings.join("; ")}` : "";
     toast(`${code}: ${action}${reply.row.line_title ? ` → ${reply.row.line_title}` : ""}${overrode}`, !overrode);
+    if (S.view === "release") await loadRelease();
   }
 
   async function act(action) {
@@ -309,12 +324,13 @@
     const codes = [...S.selected].filter((c) => { const r = rowByCode(c); return r && r.line_id !== null; });
     if (!codes.length) { toast("nothing selected has a proposal to " + action); return; }
     const reply = await api("POST", "/api/decisions/bulk", { codes, action });
-    S.counts = reply.counts;
     S.selected.clear();
-    const queue = await api("GET", "/api/queue");
+    const queue = await api("GET", queuePath());
     S.rows = queue.rows;
+    S.counts = queueCounts(S.rows);
     toast(`${reply.applied} account${reply.applied === 1 ? "" : "s"} ${action}d`, true);
     render();
+    if (S.view === "release") await loadRelease();
   }
 
   async function copyTsv() {
@@ -398,8 +414,14 @@
           <label><input id="so-confirm" type="checkbox"> I have reviewed every mapping and the gates above; release these statements.</label>
           <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Enabled when every gate passes and every move is acknowledged.</span>'}</div>
         </div>`;
+    const categoryTotals = `<details><summary>Draft category totals</summary>
+      <p>Net debit equals debits minus credits. Totals are grouped by currency.</p>
+      <ul class="moves">${rel.category_totals.map((row) => `<li>
+        <span>${esc(row.category.statement || "Unmapped")} / ${esc(row.category.title)}</span>
+        <span class="right">${esc(row.net_debit)} ${esc(row.currency)}</span></li>`).join("")}</ul>
+      </details>`;
     view.innerHTML = `<h2>Release · ${esc(S.engagement.entity)} · ${esc(S.engagement.period_end)}</h2>
-      <h3>Gates</h3>${gates}<h3>Year-over-year moves</h3>${moves}<h3>Sign-off</h3>${signoff}`;
+      ${categoryTotals}<h3>Gates</h3>${gates}<h3>Year-over-year moves</h3>${moves}<h3>Sign-off</h3>${signoff}`;
   }
 
   async function signOff() {
@@ -459,6 +481,11 @@
     }
   }));
 
+  $("include-dormant").addEventListener("change", guarded(async () => {
+    S.selected.clear(); S.anchor = null; S.editing = false;
+    await loadQueue();
+  }));
+
   $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.selected.clear(); S.editing = false; S.anchor = null; render(); });
 
   document.addEventListener("input", guarded(async (ev) => {
@@ -468,11 +495,9 @@
       if (options === null) return; // a newer keystroke's search replaced this one
       S.options = options;
       if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.violates.length === 0) || S.options[0]; S.chosen = first ? first.line_id : null; }
-      const note = $("edit-note") ? $("edit-note").value : "";
       await renderPanel();
       const input = $("pick-q");
       if (input) { input.value = q; input.focus(); input.setSelectionRange(q.length, q.length); }
-      if ($("edit-note")) $("edit-note").value = note;
     }
   }));
 
@@ -489,7 +514,7 @@
         ev.preventDefault();
         const i = S.options.findIndex((o) => o.line_id === S.chosen);
         const j = Math.min(S.options.length - 1, Math.max(0, i + (ev.key === "ArrowDown" ? 1 : -1)));
-        if (S.options[j]) { S.chosen = S.options[j].line_id; await rerenderEdit(false); }
+        if (S.options[j]) { S.chosen = S.options[j].line_id; rerenderEdit(false); }
       }
       if (ev.target.id === "edit-note" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); return saveEdit(); }
       return;

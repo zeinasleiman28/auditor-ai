@@ -7,9 +7,8 @@ otherwise; a request without one is a same-origin fetch from an older browser).
 Every response carries the security headers; every ``/api`` response is
 ``Cache-Control: no-store``. Amounts travel only as the strings of ``AmountView``.
 
-Nothing here computes an amount, changes a status except through
-``ReviewSession.apply`` and ``ReviewSession.correct``, releases except through
-``ReviewSession.release``, or writes a file except through ``finalize_sign_off``.
+The review session owns calculations and mapping changes. Signed releases
+are written through ``finalize_sign_off``.
 Nothing here logs: account codes appear in paths, so the access log is off (server.py).
 """
 
@@ -37,7 +36,8 @@ from auditor_ai.review import (
     finalize_sign_off,
     retry_export,
 )
-from auditor_ai.statements import ReleaseResult
+from auditor_ai.statements import FinancialStatements, ReleaseResult
+from auditor_ai.statements.categories import AccountClassification, CategoryTotal
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.queue import (
@@ -120,6 +120,7 @@ class RowOut(BaseModel):
     hard_flags: int
     rationale: str | None
     abstain_reason: str | None
+    classification: AccountClassification
 
 
 class EventOut(BaseModel):
@@ -167,12 +168,17 @@ class LineOptionOut(BaseModel):
 
 class DecisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["approve", "reject", "correct", "skip"]
+    action: Literal["approve", "reject", "correct", "skip", "reset"]
     line_id: str | None = None
     note: Annotated[str, Field(min_length=1, max_length=500)] | None = None
 
 
-class DecisionOut(BaseModel):
+class StatementTotalsOut(BaseModel):
+    category_totals: tuple[CategoryTotal, ...]
+    detailed_draft: FinancialStatements | None
+
+
+class DecisionOut(StatementTotalsOut):
     row: RowOut
     counts: dict[str, int]
     warnings: tuple[str, ...] = ()
@@ -185,7 +191,7 @@ class BulkIn(BaseModel):
     action: Literal["approve", "reject"]
 
 
-class BulkOut(BaseModel):
+class BulkOut(StatementTotalsOut):
     applied: int
     counts: dict[str, int]
 
@@ -207,6 +213,7 @@ class ReleaseOut(BaseModel):
     moves: tuple[MoveOut, ...]
     ready: bool
     signed: bool
+    category_totals: tuple[CategoryTotal, ...]
 
 
 class AcknowledgeIn(BaseModel):
@@ -269,11 +276,11 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     # --- helpers over the session (never over the domain directly) ---
 
-    def rows() -> list[QueueRow]:
-        return sort_rows(build_queue(state.session, state.rules))
+    def rows(*, include_dormant: bool = False) -> list[QueueRow]:
+        return sort_rows(build_queue(state.session, state.rules, include_dormant=include_dormant))
 
     def row_for(code: str) -> QueueRow:
-        for row in rows():
+        for row in rows(include_dormant=True):
             if row.code == code:
                 return row
         raise HTTPException(404, "unknown account")
@@ -291,6 +298,9 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
         )
 
     def current_line(code: str) -> str | None:
+        override = state.session.overrides.get(code)
+        if override is not None and override.target is not None:
+            return override.target
         return next(
             (d.target_line_id for d in state.session.decisions if d.account.code == code), None
         )
@@ -321,42 +331,58 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
 
     @api.get("/engagement")
     def engagement() -> EngagementOut:
-        tb = state.session.tb
-        return EngagementOut(
-            entity=tb.entity,
-            period_start=tb.period_start.isoformat(),
-            period_end=tb.period_end.isoformat(),
-            currencies=tuple(sorted({r.currency for r in tb.rows})),
-            client_id=state.session.client_id,
-            reviewer=state.session.reviewer,
-            file_name=state.file_name,
-            counts=tally(),
-            propose_summary=state.propose_summary,
-            signed=state.signed is not None,
-            empty_reason=empty_queue_reason(
-                rows(), agent_ran=state.agent_ran, saved_found=state.saved_found
-            ),
-        )
+        with state.lock:
+            tb = state.session.tb
+            return EngagementOut(
+                entity=tb.entity,
+                period_start=tb.period_start.isoformat(),
+                period_end=tb.period_end.isoformat(),
+                currencies=tuple(sorted({r.currency for r in tb.rows})),
+                client_id=state.session.client_id,
+                reviewer=state.session.reviewer,
+                file_name=state.file_name,
+                counts=tally(),
+                propose_summary=state.propose_summary,
+                signed=state.signed is not None,
+                empty_reason=empty_queue_reason(
+                    rows(), agent_ran=state.agent_ran, saved_found=state.saved_found
+                ),
+            )
 
     @api.get("/queue")
-    def queue() -> QueueOut:
-        return QueueOut(rows=tuple(RowOut.model_validate(r) for r in rows()))
+    def queue(include_dormant: bool = False) -> QueueOut:
+        with state.lock:
+            return QueueOut(
+                rows=tuple(RowOut.model_validate(r) for r in rows(include_dormant=include_dormant))
+            )
+
+    @api.get("/statement-totals")
+    def statement_totals() -> StatementTotalsOut:
+        with state.lock:
+            return StatementTotalsOut(
+                category_totals=state.session.category_totals(),
+                detailed_draft=state.session.draft_statements(),
+            )
 
     @api.get("/accounts/{code}")
     def account(code: str) -> AccountOut:
-        return AccountOut(
-            row=RowOut.model_validate(row_for(code)),
-            events=tuple(EventOut.model_validate(e) for e in state.events.for_code(code)),
-            notes_count=len(state.notes),
-        )
+        with state.lock:
+            return AccountOut(
+                row=RowOut.model_validate(row_for(code)),
+                events=tuple(EventOut.model_validate(e) for e in state.events.for_code(code)),
+                notes_count=len(state.notes),
+            )
 
     @api.get("/accounts/{code}/lines")
-    def lines(code: str, q: str = "") -> list[LineOptionOut]:
-        row_for(code)
-        return [
-            LineOptionOut.model_validate(o)
-            for o in line_options(state.session, state.rules, code, q)
-        ]
+    def lines(code: str, q: str = "", include_categories: bool = False) -> list[LineOptionOut]:
+        with state.lock:
+            row_for(code)
+            return [
+                LineOptionOut.model_validate(o)
+                for o in line_options(
+                    state.session, state.rules, code, q, include_categories=include_categories
+                )
+            ]
 
     @api.post("/accounts/{code}/decision")
     def decide(code: str, body: DecisionIn) -> DecisionOut:
@@ -369,13 +395,23 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                     if body.line_id is None or body.note is None:
                         raise HTTPException(422, "a correction needs a line_id and a note")
                     warnings = state.session.correct(code, body.line_id, body.note)
+                elif body.action == "reset":
+                    state.session.reset_mapping(code)
+                    warnings = []
                 else:
                     warnings = state.session.apply(code, ReviewAction(body.action))
             except ReviewError as exc:
                 raise HTTPException(400, str(exc)) from exc
+            if body.action in ("correct", "reset"):
+                state.session.acknowledged.clear()
+                state.move_details.clear()
             record(body.action, code, old, current_line(code), body.note)
             return DecisionOut(
-                row=RowOut.model_validate(row_for(code)), counts=tally(), warnings=tuple(warnings)
+                row=RowOut.model_validate(row_for(code)),
+                counts=tally(),
+                warnings=tuple(warnings),
+                category_totals=state.session.category_totals(),
+                detailed_draft=state.session.draft_statements(),
             )
 
     @api.post("/decisions/bulk")
@@ -395,10 +431,19 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 except ReviewError as exc:  # pragma: no cover (every code was checked above)
                     raise HTTPException(400, str(exc)) from exc
                 record(body.action, code, old, current_line(code), None)
-            return BulkOut(applied=len(codes), counts=tally())
+            return BulkOut(
+                applied=len(codes),
+                counts=tally(),
+                category_totals=state.session.category_totals(),
+                detailed_draft=state.session.draft_statements(),
+            )
 
     @api.get("/release")
     def release_view() -> ReleaseOut:
+        with state.lock:
+            return release_snapshot()
+
+    def release_snapshot() -> ReleaseOut:
         released = release()
         pending = {
             d.partition(":")[0]
@@ -417,6 +462,7 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             ),
             ready=released.ready_for_sign_off,
             signed=state.signed is not None,
+            category_totals=state.session.category_totals(),
         )
 
     @api.post("/release/acknowledge")
@@ -428,7 +474,7 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             except ReviewError as exc:
                 raise HTTPException(400, str(exc)) from exc
             record("acknowledge", "", body.line_id, body.line_id, None)
-            return release_view()
+            return release_snapshot()
 
     @api.post("/sign-off")
     def sign_off(body: SignOffIn) -> SignOffOut:

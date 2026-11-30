@@ -132,6 +132,7 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
         synthetic: bool = False,
         chart_map: bool = True,
         entity: str = "",
+        company_id: Annotated[str, Query(max_length=64)] = "",
         reviewer: str = "",
         layout: str = "",
         separate: bool = False,
@@ -142,7 +143,8 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
         settings = get_settings()
         session_id = secrets.token_hex(12)
         entity_name = entity.strip() or Path(name).stem
-        client_key = entity_name.casefold()
+        company_key = company_id.strip().casefold()
+        client_key = "id\0" + company_key if company_key else entity_name.casefold()
         if separate and sheet:
             client_key += "\0" + sheet
         client = hashlib.sha256(client_key.encode()).hexdigest()[:24]
@@ -159,9 +161,8 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
             number_format=ENGLISH.name,
             no_parent_detection=False,
             mappings=None,
-            chart_map=chart_map and not example,
-            agent=settings.llm_backend == "local"
-            or (settings.llm_backend == "anthropic" and (example or synthetic)),
+            chart_map=chart_map,
+            agent=not chart_map and synthetic and settings.llm_backend in {"local", "anthropic"},
         )
 
         def prepare() -> tuple[FastAPI, str, tuple[IngestNote, ...]]:

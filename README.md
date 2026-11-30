@@ -19,17 +19,20 @@ current calendar year and their currency column. Choose one or more worksheets,
 check the preview and adjust Excel column selections if needed, then click
 Import selected sheets. Each sheet gets its own review. Workbook settings lets
 you change the year or provide a missing currency.
-Company uploads reuse approved mappings and suggest statement lines from the
-Lebanese chart reference. The account name must support the match for it to
-qualify for automatic acceptance. Some standard code groups can suggest a
-line for review even when the account name is a company or customer name.
-Turn off chart suggestions in Workbook settings for a different chart.
-For direct CLI runs, enable this lookup with `--chart-map`.
-The [Lebanese account catalog](taxonomies/charts/lebanese.accounts.yaml) lists
-the English chart names by code. The lookup starts with the full account
-code and shortens the prefix until it finds a named entry.
-Review flagged suggestions and assign unresolved accounts, then open Release
-to see the checks and sign off.
+The deterministic mapper uses the longest named code in the
+[Lebanese account catalog](taxonomies/charts/lebanese.accounts.yaml).
+Classes 1–5 get balance sheet categories, classes 6–7 get income statement
+categories, and classes 8–9 stay unmapped. The app also suggests exact
+statement lines from its chart rules. Direct CLI runs can select that mode
+with `--chart-map`.
+
+Use **Assign line** or **Edit** to choose a statement category or exact line.
+Use **Reset to automatic** to restore the default. Overrides save immediately
+for the company. Use the same **Company ID** across uploads to keep their
+overrides together if filenames change or companies share a display name.
+**Release → Draft category totals** shows live totals per currency, using
+debits minus credits. Category choices feed the draft totals. The sign-off
+checks still require exact statement lines.
 The signed workbook is written under `data/private/exports/`. Stop with Ctrl+C.
 
 ## Setup

@@ -18,6 +18,7 @@ from auditor_ai.ingest import load_trial_balance
 from auditor_ai.mapping import FIRST_SIGHT_FLAG, RULE_PREFIX, ChartRules
 from auditor_ai.review import ReviewAction, ReviewSession
 from auditor_ai.statements import triage_all
+from auditor_ai.statements.categories import CATEGORIES, AccountClassification
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.queue import (
     AmountView,
@@ -211,6 +212,12 @@ def row(code: str, confidence: float | None, hard: int = 0) -> QueueRow:
         hard_flags=hard,
         rationale="r",
         abstain_reason=None,
+        classification=AccountClassification(
+            chart_code=None,
+            chart_name=None,
+            category=CATEGORIES["category.revenues"],
+            source="automatic",
+        ),
     )
 
 

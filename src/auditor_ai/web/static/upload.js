@@ -168,7 +168,7 @@ byId("import").onclick = async () => {
     synthetic:byId("synthetic").checked,
     separate:sheets.length > 1,
   };
-  for (const key of ["currency","year","entity","reviewer"]) {
+  for (const key of ["currency","year","entity","company_id","reviewer"]) {
     if (byId(key).value.trim()) params[key] = byId(key).value.trim();
   }
   busy = byId("file").disabled = true;

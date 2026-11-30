@@ -13,10 +13,11 @@
 <label>Currency for files without a currency column <input id="currency" placeholder="From workbook (sample uses USD)" maxlength="3"></label>
 <label>Reporting year <input id="year" type="number" min="1900" max="9999" placeholder="Current year (sample uses 2025)"></label>
 <label>Entity <input id="entity" placeholder="Workbook name"></label>
+<label>Company ID (optional) <input id="company_id" maxlength="64" placeholder="Reuse the same ID for subsequent uploads"></label>
 <label>Reviewer <input id="reviewer" placeholder="Your Windows user name"></label>
 <label><input type="checkbox" id="chart-map" checked> Suggest statement lines from the Lebanese chart of accounts</label>
-<label><input type="checkbox" id="synthetic"> This is synthetic data. Use Claude if configured.</label></details>
-<p class="hint">The sample uses Claude when configured. Company workbooks use local chart rules by default.</p>
+<label><input type="checkbox" id="synthetic"> This is synthetic data. Use the configured model if chart mapping is off.</label></details>
+<p class="hint">Mapping uses local chart rules by default.</p>
 <button id="import" type="button" hidden>Import selected sheets</button>
 <p id="status" role="status"></p>
 <ul id="results"></ul></main><script src="/static/upload.js"></script></body></html>
