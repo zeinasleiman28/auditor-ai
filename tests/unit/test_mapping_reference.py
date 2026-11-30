@@ -44,8 +44,11 @@ def test_reference_matches_prefix_and_name_and_defers_conflicts() -> None:
     assert matches["111001"].target_line_id == "sofp.other_reserves"
     assert matches["125001"].target_line_id == "sofp.retained_earnings"
     assert matches["411001"].target_line_id == "sofp.trade_and_other_current_receivables"
-    assert "111002" not in matches
-    assert "Standard code 111 means Legal reserve" in unresolved["111002"]
+    assert matches["111002"].target_line_id == "sofp.other_reserves"
+    assert matches["111002"].flags == (
+        "Confirm the account description differs from the chart entry.",
+    )
+    assert "111002" not in unresolved
     assert "411002" in unresolved
 
 

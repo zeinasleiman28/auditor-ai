@@ -75,6 +75,8 @@ class ReferenceRule(BaseModel):
     line: QuotedLineId
     names: tuple[QuotedLabel, ...] = Field(min_length=1)
     conflicts: tuple[QuotedLabel, ...] = ()
+    review_names: tuple[QuotedLabel, ...] = ()
+    """Exact alternative labels that share the destination and require review."""
     suggest_by_code_for_review: bool = False
     review_reason: QuotedLabel | None = None
 

@@ -19,7 +19,7 @@
 # classes 8 and 9 appear in trial balances.
 # =============================================================================
 chart: lebanese
-version: "0.3.0-draft"
+version: "0.4.0-draft"
 status: DRAFT
 framework: ifrs_full
 classes:
@@ -72,7 +72,8 @@ reference:
     meaning: "Legal reserve"
     line: "sofp.other_reserves"
     names: ["legal reserve", "legal reserves", "réserve légale", "احتياطي قانوني"]
-    conflicts: ["other reserves", "autres réserves", "احتياطيات أخرى"]
+    # Both legal and other reserves use this application's Reserves line.
+    review_names: ["other reserves", "autres réserves", "احتياطيات أخرى"]
   "112":
     meaning: "Statutory and contractual reserves"
     line: "sofp.other_reserves"
@@ -110,11 +111,11 @@ reference:
   "224":
     meaning: "Technical installations and industrial equipment"
     line: "sofp.property_plant_and_equipment"
-    names: ["industrial equipment", "industrial machinery", "machinery", "industrial tools", "technical installations", "matériel industriel", "آلات صناعية"]
+    names: ["industrial equipment", "industrial machinery", "machinery", "clamping machine", "industrial tools", "technical installations", "matériel industriel", "آلات صناعية"]
   "225":
     meaning: "Transport equipment"
     line: "sofp.property_plant_and_equipment"
-    names: ["vehicle", "vehicles", "transport equipment", "véhicules", "matériel de transport", "آليات النقل"]
+    names: ["vehicle", "vehicles", "car", "cars", "transport equipment", "véhicules", "matériel de transport", "آليات النقل"]
   "281":
     meaning: "Accumulated amortisation of other intangible assets"
     line: "sofp.intangible_assets_and_goodwill"
@@ -202,7 +203,7 @@ reference:
   "226":
     meaning: "Other tangible fixed assets"
     line: "sofp.property_plant_and_equipment"
-    names: ["installation", "installations", "computer equipment", "office equipment", "telecom equipment", "furniture", "mobilier", "أصول ثابتة مادية أخرى"]
+    names: ["installation", "installations", "computer equipment", "office equipment", "telecom equipment", "safety system", "wireless link", "hdsl modem", "furniture", "mobilier", "أصول ثابتة مادية أخرى"]
     conflicts: ["expense", "rental", "leased", "repairs and maintenance"]
     review_reason: "Confirm the balance is capitalised equipment or an installation."
   "37":
