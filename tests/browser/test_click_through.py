@@ -306,10 +306,12 @@ def import_workbook(page: Any, server: Served, path: Path, company: str) -> None
     page.wait_for_selector("#rows .row")
 
 
-def edit_mapping(page: Any, code: str, target: str) -> None:
+def edit_mapping(page: Any, code: str, target: str, *, subcategory: str | None = None) -> None:
     click_row(page, code)
     page.get_by_role("button", name="Edit mapping").click()
     page.locator(f'#panel [data-line="{target}"]').click()
+    if subcategory is not None:
+        page.fill("#edit-subcategory", subcategory)
     page.fill("#edit-note", "Checked the posting against the ledger.")
     page.get_by_role("button", name="Save mapping").click()
     wait_toast(page, "Mapping saved")
@@ -336,13 +338,15 @@ def statement_workbook(tmp_path: Path) -> Path:
     return path
 
 
-def confirm_pending_mappings(page: Any) -> None:
-    select_tab(page, "needs_review")
-    while page.locator("#rows .row").count():
-        code = focused_code(page)
-        click_row(page, code)
-        page.get_by_role("button", name="Confirm mapping").click()
-        page.wait_for_selector(f'#rows .row[data-code="{code}"]', state="detached")
+def check_fixed_assets_drilldown(page: Any) -> None:
+    group = page.locator('[data-group="fixed_assets"]')
+    group.locator(":scope > summary").click()
+    assert group.locator(".statement-subcategory").count() == 2
+    assert group.locator("tr").first.is_hidden()
+    for summary in group.locator(".statement-subcategory > summary").all():
+        summary.click()
+    assert "(200.00)" in group.locator('tr:has-text("282001")').inner_text()
+    assert "1,000.00" in group.locator('tr:has-text("224001")').inner_text()
 
 
 def test_excel_upload_statements_recalculate_and_company_override_survives_restart(
@@ -365,8 +369,6 @@ def test_excel_upload_statements_recalculate_and_company_override_survives_resta
         select_tab(page, "unmapped")
         assert page.locator("#rows .row").count() == 1
         edit_mapping(page, "801001", "category.expenses")
-        confirm_pending_mappings(page)
-
         assert "6 of 6 required accounts mapped" in page.inner_text("#progress-count")
         assert page.locator("#nav-balance").is_enabled()
         assert page.locator("#nav-income").is_enabled()
@@ -375,15 +377,13 @@ def test_excel_upload_statements_recalculate_and_company_override_survives_resta
         assert page.inner_text("#total-liabilities-equity .n") == "800.00"
         assert page.inner_text("#reconciliation .n") == "0.00"
         assert page.locator('[data-group="inventory"]').count() == 0
-        page.locator('[data-group="fixed_assets"] summary').click()
-        assert "(200.00)" in page.inner_text('[data-group="fixed_assets"] tr:has-text("282001")')
-        assert "1,000.00" in page.inner_text('[data-group="fixed_assets"] tr:has-text("224001")')
+        check_fixed_assets_drilldown(page)
         page.click("#nav-income")
         assert page.inner_text("#net-result .n") == "100.00"
 
         page.click("#nav-queue")
         select_tab(page, "all")
-        edit_mapping(page, "224001", "category.expenses")
+        edit_mapping(page, "224001", "category.expenses", subcategory="Equipment expense")
         page.click("#nav-balance")
         assert page.inner_text("#total-assets .n") == "(200.00)"
         assert page.inner_text("#total-liabilities-equity .n") == "(200.00)"
@@ -393,7 +393,9 @@ def test_excel_upload_statements_recalculate_and_company_override_survives_resta
 
     with upload_server() as restarted:
         import_workbook(page, restarted, path, "machine-shop")
-        assert page.locator('#rows [data-code="224001"] .chip').inner_text() == "Manually mapped"
+        row = page.locator('#rows [data-code="224001"]')
+        assert row.locator(".chip").inner_text() == "Manually mapped"
+        assert row.get_by_text("Equipment expense", exact=True).is_visible()
         page.click("#nav-income")
         assert page.inner_text("#net-result .n") == "(900.00)"
         page.click("#nav-queue")

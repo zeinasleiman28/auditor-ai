@@ -137,7 +137,7 @@
 
   function renderProgress(progress) {
     S.progress = progress;
-    const { complete, required, needs_review, unmapped, blocker } = progress;
+    const { complete, required, needs_review, unmapped, blocker, warnings, warning_accounts } = progress;
     const ready = statementsReady();
     const bar = $("progress-bar");
     bar.max = Math.max(1, required);
@@ -149,7 +149,9 @@
     const message = remaining.length
       ? "To unlock both statements: " + remaining.join(" · ") + "."
       : ready ? "Both statements are ready to view." : "";
-    $("progress-message").textContent = [message, blocker].filter(Boolean).join(" ");
+    const warningText = warnings ? warnings + " accounting " + (warnings === 1 ? "warning" : "warnings") +
+      " across " + warning_accounts + (warning_accounts === 1 ? " account." : " accounts.") : "";
+    $("progress-message").textContent = [message, blocker, warningText].filter(Boolean).join(" ");
     $("mapping-status").classList.toggle("has-blocker", Boolean(blocker));
     for (const id of ["nav-balance", "nav-income"]) {
       $(id).disabled = !ready;
@@ -183,9 +185,10 @@
       <div role="cell" class="cell code" title="${esc(r.code)}">${esc(r.code)}</div>
       <div role="cell" class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
       <div role="cell" class="cell r"><span class="amts">${closingAmounts(r)}</span></div>
-      <div role="cell" class="cell ${r.mapping.statement ? "" : "faint"}">${esc(r.mapping.statement || "—")}</div>
       <div role="cell" class="cell line" title="${esc(r.mapping.category)}">${esc(r.mapping.category)}</div>
-      <div role="cell" class="cell">${statusChip(r.mapping)}</div>
+      <div role="cell" class="cell" title="${esc(r.mapping.subcategory)}">${esc(r.mapping.subcategory || "—")}</div>
+      <div role="cell" class="cell status-cell">${statusChip(r.mapping)}${r.mapping.warnings.length
+        ? `<span class="warning-mark" title="${esc(r.mapping.warnings.join("\n"))}" aria-label="${r.mapping.warnings.length} accounting warnings">!</span>` : ""}</div>
     </div>`;
   }
 
@@ -225,7 +228,9 @@
     let detail = { events: [], notes_count: 0 };
     try { detail = await api("GET", `/api/accounts/${encodeURIComponent(r.code)}`); } catch (err) { toast(err.message); }
     if (request !== panelRequest || S.focus !== r.code || S.view !== "queue") return;
-    const editNote = panel.dataset.code === r.code ? $("edit-note")?.value : undefined;
+    const sameAccount = panel.dataset.code === r.code;
+    const editNote = sameAccount ? $("edit-note")?.value : undefined;
+    const editSubcategory = sameAccount ? $("edit-subcategory")?.value : undefined;
     const mapping = r.mapping;
     const classification = r.classification;
     const head = `<div class="p-head">
@@ -238,15 +243,18 @@
     const mappingDetails = `<section class="sec"><div class="sec-h">Mapping</div>
       <dl class="kv"><dt>Statement</dt><dd>${esc(mapping.statement || "Unassigned")}</dd>
       <dt>Category</dt><dd>${esc(mapping.category)}</dd>
-      <dt>Mapping detail</dt><dd>${esc(mapping.detailed_line || (mapping.statement ? "Category-level mapping" : "Unassigned"))}</dd>
+      <dt>Subcategory</dt><dd>${esc(mapping.subcategory || "Unassigned")}</dd>
+      ${mapping.statement === "Balance Sheet" && mapping.section ? `<dt>Section</dt><dd>${esc(mapping.section[0].toUpperCase() + mapping.section.slice(1))}</dd>` : ""}
+      ${!mapping.chart_based && mapping.detailed_line ? `<dt>Statement line</dt><dd>${esc(mapping.detailed_line)}</dd>` : ""}
       ${classification.chart_code ? `<dt>Chart match</dt><dd>${esc(classification.chart_code)} · ${esc(classification.chart_name)}</dd>` : ""}</dl>
       ${mapping.detail ? `<p class="mapping-note">${esc(mapping.detail)}</p>` : ""}
-      ${r.hard_flags ? '<p class="mapping-note">Check the classification warning before confirming.</p>' : ""}</section>`;
-    const flags = r.flags.length ? `<ul class="flist">${r.flags.map((flag) =>
+      ${!mapping.chart_based && r.hard_flags ? '<p class="mapping-note">Check the classification warning before confirming.</p>' : ""}</section>`;
+    const warnings = mapping.chart_based ? mapping.warnings : r.flags;
+    const flags = warnings.length ? `<ul class="flist">${warnings.map((flag) =>
       `<li><span class="f"></span><span>${esc(flag.replace(/^RULE: /, ""))}</span></li>`).join("")}</ul>` : "";
     const history = `<details class="sec account-notes"><summary>Warnings and history</summary>
-      ${flags}${r.rationale ? `<p class="reason">${esc(r.rationale)}</p>` : ""}
-      ${r.abstain_reason ? `<p class="reason">${esc(r.abstain_reason)}</p>` : ""}
+      ${flags}${r.rationale && (!mapping.chart_based || mapping.state === "manual") ? `<p class="reason">${esc(r.rationale)}</p>` : ""}
+      ${!mapping.chart_based && r.abstain_reason ? `<p class="reason">${esc(r.abstain_reason)}</p>` : ""}
       ${detail.notes_count ? `<p class="note">${detail.notes_count} workbook import notes</p>` : ""}
       ${detail.events.length ? `<ul class="hist">${detail.events.map((e) => `<li><span class="t">${esc(e.at.replace("T", " ").slice(0, 16))}</span><span class="w">${esc(e.who)}</span><span>${esc(e.action)}${e.old_line_id || e.new_line_id ? ` · ${esc(e.old_line_id || "—")} → ${esc(e.new_line_id || "—")}` : ""}${e.note ? ` · ${esc(e.note)}` : ""}</span></li>`).join("")}</ul>` : '<div class="note">No mapping changes this session.</div>'}</details>`;
     const disabled = S.signed ? "disabled" : "";
@@ -259,6 +267,7 @@
     panel.innerHTML = `${head}<div class="p-body">${S.editing ? editHtml(r) : mappingDetails + source + history}</div><div class="p-foot">${foot}</div>`;
     if (S.editing) {
       if (editNote !== undefined) $("edit-note").value = editNote;
+      if (editSubcategory !== undefined) $("edit-subcategory").value = editSubcategory;
       const q = panel.querySelector("#pick-q");
       if (q) q.focus();
     }
@@ -274,6 +283,8 @@
     const chosenTitle = S.options.find((o) => o.line_id === S.chosen)?.title || "None selected";
     return `<section class="sec"><div class="sec-h">Edit mapping</div>
       <div class="picker"><div class="pf"><input id="pick-q" type="search" aria-label="Search categories or lines" placeholder="Search categories or lines" autocomplete="off"></div><div class="popts">${opts || '<div class="popt faint">No category or line matches.</div>'}</div></div>
+      <label class="lbl" for="edit-subcategory">Subcategory</label>
+      <input id="edit-subcategory" type="text" value="${esc(r.mapping.subcategory || "")}" maxlength="512" placeholder="Use the chart description" autocomplete="off">
       <label class="lbl" for="edit-note">Reason for change (required)</label>
       <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Add a note for the next review."></textarea>
       <div class="change">Selected <b id="edit-chosen">${esc(chosenTitle)}</b></div></section>`;
@@ -293,7 +304,8 @@
     const options = await fetchLines(r.code, q);
     if (options === null || S.focus !== r.code || S.view !== "queue") return;
     S.options = options;
-    const current = r.line_id || (r.mapping.state === "manual" ? r.classification.category.id : null);
+    const keepLine = !r.mapping.chart_based || r.mapping.state === "manual";
+    const current = (keepLine && r.line_id) || r.mapping.category_id;
     S.chosen = options.some((option) => option.line_id === current) ? current : null;
     S.editing = true;
     await renderPanel();
@@ -346,11 +358,12 @@
     if (!S.editing || S.saving) return;
     const r = rowByCode(S.focus);
     const note = ($("edit-note") ? $("edit-note").value : "").trim();
+    const subcategory = $("edit-subcategory")?.value.trim() || null;
     if (!r || !S.chosen) { toast("Choose a category or line first."); return; }
     if (!note) { toast("Enter a reason for this change."); $("edit-note").focus(); return; }
     S.saving = true;
     try {
-      await decide(r.code, "correct", { line_id: S.chosen, note });
+      await decide(r.code, "correct", { line_id: S.chosen, subcategory, note });
       S.editing = false; S.options = []; S.chosen = null;
       if (S.focus === r.code && S.view === "queue") moveFocus(1, false);
       render();
@@ -455,13 +468,17 @@
     const value = (amount) => esc(moneyText(amount, data.decimal_places));
     const total = (label, figure, id, emphasis = false) =>
       `<div id="${id}" class="statement-total ${emphasis ? "emphasis" : ""}"><span>${label}</span><strong class="n">${value(figure.amount)}</strong></div>`;
+    const accountRows = (accounts) => `<div class="statement-accounts"><table>
+      <thead><tr><th scope="col">Code</th><th scope="col">Account</th><th scope="col">Balance</th></tr></thead>
+      <tbody>${accounts.map((account) => `<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td class="n">${value(account.amount)}</td></tr>`).join("")}</tbody>
+      </table></div>`;
     const groups = (section) => data.groups.filter((group) => group.section === section).map((group) => `
       <details class="statement-group" data-group="${esc(group.id)}">
         <summary><span>${esc(group.title)}</span><strong class="n">${value(group.amount)}</strong></summary>
-        <div class="statement-accounts"><table>
-          <thead><tr><th scope="col">Code</th><th scope="col">Account</th><th scope="col">Detailed line</th><th scope="col">Balance</th></tr></thead>
-          <tbody>${group.accounts.map((account) => `<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.line || "—")}</td><td class="n">${value(account.amount)}</td></tr>`).join("")}</tbody>
-        </table></div>
+        ${group.subcategories.map((subcategory) => `<details class="statement-subcategory">
+          <summary><span>${esc(subcategory.title)}</span><strong class="n">${value(subcategory.amount)}</strong></summary>
+          ${accountRows(subcategory.accounts)}
+        </details>`).join("")}
       </details>`).join("");
     const result = data.groups.some((group) => group.section === "income" || group.section === "expenses")
       ? total("Current-year result", data.profit, "current-year-result") : "";
@@ -474,8 +491,9 @@
       <section class="statement-section"><h2>Assets</h2>
         ${groups("assets")}${total("Total assets", data.total_assets, "total-assets", true)}
       </section>
-      <section class="statement-section"><h2>Liabilities and equity</h2>
+      <section class="statement-section"><h2>Liabilities</h2>
         ${groups("liabilities")}${total("Total liabilities", data.total_liabilities, "total-liabilities")}
+        <h2>Equity</h2>
         ${groups("equity")}${result}${total("Total equity", data.total_equity, "total-equity")}
         ${total("Total liabilities and equity", data.total_liabilities_and_equity, "total-liabilities-equity", true)}
       </section>${reconciliation}`;

@@ -19,22 +19,20 @@ current calendar year and their currency column. Choose one or more worksheets,
 check the preview and adjust Excel column selections if needed, then click
 Import selected sheets. Each sheet gets its own review. Workbook settings lets
 you change the year or provide a missing currency.
-The deterministic mapper uses the longest named code in the
-[Lebanese account catalog](taxonomies/charts/lebanese.accounts.yaml).
-Classes 1–5 get balance sheet categories, classes 6–7 get income statement
-categories, and classes 8–9 stay unmapped. The app also suggests exact
-statement lines from its chart rules. Direct CLI runs can select that mode
-with `--chart-map`.
+Account Mapping assigns the main category from the first digit and uses the
+longest matching [Lebanese chart code](taxonomies/charts/lebanese.accounts.yaml)
+for the subcategory. Name differences and unusual balances appear as warnings.
+A missing chart match or unclear statement section needs review. Classes 8 and
+9 remain unassigned by default.
 
-Open the review to see **Account Mapping**, with filters for mapped accounts,
-accounts that need review, and accounts that need a statement assignment. Use
-**Edit mapping** to choose a category or detailed line and **Reset to automatic**
-to restore the default. Overrides and confirmations save immediately for the
-company. Use the same **Company ID** across uploads to keep their overrides
-together if filenames change or companies share a display name.
+Use **Edit mapping** to choose a category or detailed line and change the
+subcategory. **Reset to automatic** restores the chart mapping. Overrides save
+for the company. Reuse the same **Company ID** across uploads if filenames
+change or companies share a display name.
 
 **Balance Sheet** and **Income Statement** unlock when all nonzero posting
-accounts have complete mappings. Expand any category to see its accounts.
+accounts have complete mappings. Expand a category to see its subcategories
+and expand a subcategory to see its accounts.
 Changes are reflected in both statements. This workflow uses local rules and
 works without a Claude key. It requires a single reporting currency. An
 upload that combines a booked current-year result with open income or expense

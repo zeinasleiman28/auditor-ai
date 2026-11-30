@@ -610,6 +610,7 @@ def prepare_browser_review(
         rules=ctx.rules,
         overrides=proposed.overrides,
         override_store=_override_store(ctx),
+        catalog_mapping=args.chart_map,
     )
     return AppState(
         session=session,

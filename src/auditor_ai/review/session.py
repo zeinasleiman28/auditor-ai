@@ -21,7 +21,7 @@ from auditor_ai.domain import (
     MappingStatus,
     TrialBalance,
 )
-from auditor_ai.domain.text import Rationale
+from auditor_ai.domain.text import Label, Rationale
 from auditor_ai.mapping import ChartRules, ClientMappings, SavedMappingsError
 from auditor_ai.mapping.overrides import MappingOverride, OverrideStore
 from auditor_ai.mapping.reference import propose_reference
@@ -43,10 +43,15 @@ from auditor_ai.statements.categories import (
     category_totals,
     classify_accounts,
 )
-from auditor_ai.statements.presentation import StatementReview, statement_review
+from auditor_ai.statements.presentation import (
+    COMBINED_CATEGORIES,
+    StatementReview,
+    statement_review,
+)
 from auditor_ai.taxonomy import Taxonomy
 
 _RATIONALE = TypeAdapter(Rationale)
+_SUBCATEGORY = TypeAdapter(Label)
 
 
 class ReviewError(ValueError):
@@ -85,6 +90,7 @@ class ReviewSession:
 
     overrides: dict[str, MappingOverride] = field(default_factory=dict)
     override_store: OverrideStore | None = None
+    catalog_mapping: bool = False
     saved_edits: bool = field(default=False, init=False)
 
     def __post_init__(self) -> None:
@@ -165,7 +171,9 @@ class ReviewSession:
         self._set(code, decision)
         return []
 
-    def correct(self, code: str, line_id: str, note: str) -> list[str]:
+    def correct(
+        self, code: str, line_id: str, note: str, *, subcategory: str | None = None
+    ) -> list[str]:
         """A correction with the reviewer's reason, kept on the decision's rationale.
 
         The note is appended as ``" — note: <note>"`` and truncated to the rationale
@@ -175,13 +183,22 @@ class ReviewSession:
         """
         if not note.strip():
             raise ReviewError("a correction needs a note")
+        if subcategory is not None:
+            try:
+                subcategory = _SUBCATEGORY.validate_python(subcategory)
+            except ValidationError as exc:
+                raise ReviewError(f"invalid subcategory: {exc.errors()[0]['msg']}") from exc
         if line_id in CATEGORIES:
             self._account_name(code)
+            if line_id in COMBINED_CATEGORIES:
+                assignment = self.statement_review().assignments[code]
+                if assignment.retained_category != line_id:
+                    raise ReviewError("Choose a category that identifies the statement section.")
             try:
                 note = _RATIONALE.validate_python(note)
             except ValidationError as exc:
                 raise ReviewError(f"invalid note: {exc.errors()[0]['msg']}") from exc
-            self._save_override(code, line_id, note)
+            self._save_override(code, line_id, note, subcategory=subcategory)
             self._set(code, None)
             return []
         current = next((d for d in self.decisions if d.account.code == code), None)
@@ -193,7 +210,7 @@ class ReviewSession:
             )
         except ValidationError as exc:
             raise ReviewError(f"invalid note: {exc.errors()[0]['msg']}") from exc
-        self._save_override(code, line_id, noted.rationale)
+        self._save_override(code, line_id, noted.rationale, subcategory=subcategory)
         self._set(code, noted)
         return warnings
 
@@ -225,8 +242,10 @@ class ReviewSession:
             raise ReviewError(f"account {code!r} is not in the trial balance")
         return name
 
-    def _save_override(self, code: str, target: str | None, note: str = "") -> None:
-        override = MappingOverride(target, self.reviewer, note)
+    def _save_override(
+        self, code: str, target: str | None, note: str = "", *, subcategory: str | None = None
+    ) -> None:
+        override = MappingOverride(target, self.reviewer, note, subcategory)
         if self.override_store is not None:
             try:
                 self.override_store.save(self.client_id, code, override)
@@ -274,6 +293,7 @@ class ReviewSession:
             self.decisions,
             classifications=self.classifications() if classifications is None else classifications,
             overrides=self.overrides,
+            catalog_rules=self.rules if self.catalog_mapping else None,
             declined_codes={
                 code
                 for code, reason in self.abstained.items()

@@ -12,7 +12,10 @@ from auditor_ai.domain import MappingDecision, MappingStatus, TrialBalance, Tria
 from auditor_ai.domain.mapping import FINAL_STATUSES
 from auditor_ai.domain.money import minor_unit
 from auditor_ai.mapping.overrides import MappingOverride
-from auditor_ai.statements.categories import CATEGORIES, AccountClassification
+from auditor_ai.mapping.reference import normalized_words
+from auditor_ai.mapping.rules import ChartRules, longest_prefix
+from auditor_ai.statements.categories import CATEGORIES, AccountClassification, default_category
+from auditor_ai.statements.chart_placement import chart_placement, expected_chart_balance
 from auditor_ai.statements.period_result import period_result_issue
 from auditor_ai.taxonomy import Sign, Taxonomy
 
@@ -25,10 +28,6 @@ class Group:
     id: str
     section: Literal["assets", "liabilities", "equity", "income", "expenses"]
     sign: Sign
-
-    @property
-    def title(self) -> str:
-        return CATEGORIES[f"category.{self.id}"].title
 
 
 GROUPS = (
@@ -45,6 +44,14 @@ GROUPS = (
     Group("expenses", "expenses", Sign.DEBIT),
 )
 GROUP_BY_ID = {group.id: group for group in GROUPS}
+_CATEGORY_ORDER = {category_id: index for index, category_id in enumerate(CATEGORIES)}
+COMBINED_CATEGORIES = frozenset(
+    (
+        "category.equity_liabilities",
+        "category.receivables_payables",
+        "category.financial_accounts",
+    )
+)
 # These existing broad defaults can be presented without inferring a detailed line.
 _SAFE_DEFAULTS = {"inventory", "expenses", "revenues"}
 
@@ -56,6 +63,11 @@ class MappingSummary(BaseModel):
     detailed_line: str | None
     required: bool
     detail: str | None = None
+    category_id: str | None = None
+    subcategory: str | None = None
+    warnings: tuple[str, ...] = ()
+    chart_based: bool = False
+    section: str | None = None
 
 
 class MappingProgress(BaseModel):
@@ -64,6 +76,8 @@ class MappingProgress(BaseModel):
     needs_review: int
     unmapped: int
     blocker: str | None = None
+    warnings: int = 0
+    warning_accounts: int = 0
 
     @property
     def ready(self) -> bool:
@@ -84,11 +98,16 @@ class StatementAccount(DisplayAmount):
     line: str | None
 
 
+class StatementSubcategory(DisplayAmount):
+    title: str
+    accounts: tuple[StatementAccount, ...]
+
+
 class StatementGroup(DisplayAmount):
     id: str
     title: str
     section: str
-    accounts: tuple[StatementAccount, ...]
+    subcategories: tuple[StatementSubcategory, ...]
 
 
 class StatementView(BaseModel):
@@ -109,6 +128,7 @@ class StatementView(BaseModel):
 class Assignment:
     summary: MappingSummary
     group: Group | None
+    retained_category: str | None = None
 
 
 def _line_groups(taxonomy: Taxonomy) -> dict[str, Group]:
@@ -168,6 +188,131 @@ def _choose_group(
     return None, "needs_review", "A draft category is assigned. Choose a specific category or line."
 
 
+def _catalog_group(
+    row: TrialBalanceRow,
+    chart_code: str | None,
+    rules: ChartRules,
+    line_groups: Mapping[str, Group],
+) -> Group | None:
+    if chart_code is None or not row.account_code.isascii() or not row.account_code.isdecimal():
+        return None
+    if row.account_code[0] not in "1234567":
+        return None
+    placement = chart_placement(chart_code, row.debit - row.credit)
+    if placement:
+        return GROUP_BY_ID[placement]
+    # A finer, existing code rule can supply the placement for a generic catalog
+    # heading, for example accrued expenses (474) under regularization accounts (47).
+    prefix = longest_prefix(row.account_code, rules.reference)
+    if prefix is not None and len(prefix) > len(chart_code):
+        return line_groups.get(rules.reference[prefix].line)
+    return None
+
+
+def _catalog_warnings(
+    row: TrialBalanceRow, classification: AccountClassification, placement: Group | None
+) -> tuple[str, ...]:
+    warnings = []
+    if classification.chart_name and normalized_words(row.account_name) != normalized_words(
+        classification.chart_name
+    ):
+        warnings.append("Workbook account name differs from the chart description.")
+    if placement is not None and classification.chart_code and row.debit != row.credit:
+        expected = expected_chart_balance(classification.chart_code, placement.sign)
+        if (row.debit > row.credit) != (expected is Sign.DEBIT):
+            side = "credit" if row.credit > row.debit else "debit"
+            warnings.append(
+                f"Closing balance is {side}. "
+                f"The chart account normally has a {expected.value} balance."
+            )
+    return tuple(warnings)
+
+
+def _catalog_state(
+    row: TrialBalanceRow, classification: AccountClassification, group: Group | None
+) -> tuple[MappingState, str | None]:
+    code = row.account_code
+    if not code.isascii() or not code.isdecimal():
+        return "unmapped", "Account code is not numeric. Assign a statement category."
+    if code[0] not in "1234567":
+        return (
+            "unmapped",
+            "This chart class is outside the statements by default. Review the active balance.",
+        )
+    if classification.chart_code is None:
+        return (
+            "needs_review",
+            "No meaningful Lebanese chart code matched. Choose a category and subcategory.",
+        )
+    if group is None:
+        return (
+            "needs_review",
+            "The chart match identifies a broad family. Choose its statement section.",
+        )
+    return "automatic", None
+
+
+def _assign_account(  # noqa: PLR0913 (account-specific inputs)
+    row: TrialBalanceRow,
+    classification: AccountClassification,
+    decision: MappingDecision | None,
+    override: MappingOverride | None,
+    line_groups: Mapping[str, Group],
+    *,
+    line_title: str | None,
+    catalog_rules: ChartRules | None,
+    declined: bool,
+) -> Assignment:
+    category = classification.category
+    natural = (
+        _catalog_group(row, classification.chart_code, catalog_rules, line_groups)
+        if catalog_rules is not None
+        else None
+    )
+    warnings = _catalog_warnings(row, classification, natural) if catalog_rules is not None else ()
+    default_id = default_category(row.account_code).id
+    retained = default_id if natural and default_id in COMBINED_CATEGORIES else None
+
+    if override is not None and override.target in CATEGORIES:
+        group, state, note = _choose_group(None, override, classification, line_groups)
+        if category.id == retained and natural:
+            group, state, note = natural, "manual", None
+        category_id = category.id
+    elif catalog_rules is not None and classification.source == "automatic":
+        group = natural
+        state, note = _catalog_state(row, classification, group)
+        category_id = category.id
+    else:
+        group, state, note = _choose_group(decision, override, classification, line_groups)
+        if declined and decision is None and state == "automatic":
+            group, state = None, "needs_review"
+            note = "Check the disagreement between the account name, code or balance."
+        category_id = f"category.{group.id}" if group else category.id
+
+    # Use the catalog text whenever a match exists, including after a category-only edit.
+    custom = override.subcategory if override is not None else None
+    subcategory = custom or classification.chart_name or line_title
+    if subcategory is None and state in {"automatic", "manual"}:
+        subcategory = CATEGORIES[category_id].title
+    return Assignment(
+        MappingSummary(
+            state=state,
+            statement=_statement_name(group, classification),
+            category=CATEGORIES[category_id].title,
+            category_id=category_id,
+            subcategory=subcategory,
+            detailed_line=line_title,
+            required=row.debit != row.credit,
+            detail=note,
+            warnings=warnings,
+            chart_based=catalog_rules is not None,
+            section=group.section if group else None,
+        ),
+        group,
+        retained,
+    )
+
+
 @dataclass(frozen=True)
 class StatementReview:
     """One snapshot of mapping readiness and the statement assignments."""
@@ -180,7 +325,9 @@ class StatementReview:
         if not self.progress.ready:
             return None
         currency = self.tb.rows[0].currency
-        accounts: dict[str, list[StatementAccount]] = defaultdict(list)
+        accounts: dict[tuple[str, str], dict[str, list[StatementAccount]]] = defaultdict(
+            lambda: defaultdict(list)
+        )
         decimal_places = minor_unit(currency)
         for row in self.tb.rows:
             amount = row.debit - row.credit
@@ -192,7 +339,10 @@ class StatementReview:
             decimal_places = max(decimal_places, len(format(amount, "f").partition(".")[2]))
             if assignment.group.sign is Sign.CREDIT:
                 amount = -amount
-            accounts[assignment.group.id].append(
+            summary = assignment.summary
+            category_id = summary.category_id or f"category.{assignment.group.id}"
+            title = summary.subcategory or summary.category
+            accounts[assignment.group.section, category_id][title].append(
                 StatementAccount(
                     code=row.account_code,
                     name=row.account_name,
@@ -204,23 +354,31 @@ class StatementReview:
 
 
 def _build_view(
-    currency: str, decimal_places: int, accounts: Mapping[str, list[StatementAccount]]
+    currency: str,
+    decimal_places: int,
+    accounts: Mapping[tuple[str, str], Mapping[str, list[StatementAccount]]],
 ) -> StatementView:
     groups = []
     totals = dict.fromkeys(("assets", "liabilities", "equity", "income", "expenses"), ZERO)
-    for group in GROUPS:
-        members = accounts.get(group.id)
-        if not members:
-            continue
-        amount = sum((member.amount for member in members), ZERO)
-        totals[group.section] += amount
+    for section, category_id in sorted(accounts, key=lambda key: (key[0], _CATEGORY_ORDER[key[1]])):
+        categories = accounts[section, category_id]
+        subcategories = tuple(
+            StatementSubcategory(
+                title=title,
+                accounts=tuple(members),
+                amount=sum((member.amount for member in members), ZERO),
+            )
+            for title, members in sorted(categories.items(), key=lambda entry: entry[0].casefold())
+        )
+        amount = sum((subcategory.amount for subcategory in subcategories), ZERO)
+        totals[section] += amount
         groups.append(
             StatementGroup(
-                id=group.id,
-                title=group.title,
-                section=group.section,
+                id=category_id.removeprefix("category."),
+                title=CATEGORIES[category_id].title,
+                section=section,
                 amount=amount,
-                accounts=tuple(members),
+                subcategories=subcategories,
             )
         )
     profit = totals["income"] - totals["expenses"]
@@ -249,35 +407,33 @@ def statement_review(  # noqa: PLR0913 (explicit independent review inputs)
     classifications: Mapping[str, AccountClassification],
     overrides: Mapping[str, MappingOverride],
     declined_codes: set[str],
+    catalog_rules: ChartRules | None = None,
 ) -> StatementReview:
     line_groups = _line_groups(taxonomy)
     lines = taxonomy.lines_by_id()
     decisions_by_code = {decision.account.code: decision for decision in decisions}
-    active = {row.account_code for row in tb.rows if row.debit != row.credit}
+    representative = {row.account_code: row for row in tb.rows}
+    active_rows = {row.account_code: row for row in tb.rows if row.debit != row.credit}
+    representative.update(active_rows)
+    active = set(active_rows)
     assignments = {}
     for code, classification in classifications.items():
         decision = decisions_by_code.get(code)
-        group, state, detail = _choose_group(
-            decision, overrides.get(code), classification, line_groups
-        )
-        if code in declined_codes and decision is None and state == "automatic":
-            group, state = None, "needs_review"
-            detail = "Check the disagreement between the account name, code or balance."
         line = lines.get(decision.target_line_id) if decision is not None else None
-        assignments[code] = Assignment(
-            MappingSummary(
-                state=state,
-                statement=_statement_name(group, classification),
-                category=group.title if group else classification.category.title,
-                detailed_line=line.title if line is not None else None,
-                required=code in active,
-                detail=detail,
-            ),
-            group,
+        assignments[code] = _assign_account(
+            representative[code],
+            classification,
+            decision,
+            overrides.get(code),
+            line_groups,
+            line_title=line.title if line is not None else None,
+            catalog_rules=catalog_rules,
+            declined=code in declined_codes,
         )
 
     needs_review = sum(assignments[code].summary.state == "needs_review" for code in active)
     unmapped = sum(assignments[code].summary.state == "unmapped" for code in active)
+    warning_counts = [len(assignments[code].summary.warnings) for code in active]
     blocker = _blocker(tb, assignments, decisions)
     progress = MappingProgress(
         required=len(active),
@@ -285,6 +441,8 @@ def statement_review(  # noqa: PLR0913 (explicit independent review inputs)
         needs_review=needs_review,
         unmapped=unmapped,
         blocker=blocker,
+        warnings=sum(warning_counts),
+        warning_accounts=sum(count > 0 for count in warning_counts),
     )
     return StatementReview(tb, assignments, progress)
 

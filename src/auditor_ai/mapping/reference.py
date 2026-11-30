@@ -16,7 +16,8 @@ from auditor_ai.mapping.rules import ChartRules, longest_prefix
 from auditor_ai.taxonomy import Sign
 
 
-def _words(text: str) -> str:
+def normalized_words(text: str) -> str:
+    """Compare labels without casing, punctuation or accent differences."""
     normalized = unicodedata.normalize("NFKD", text.casefold())
     unaccented = "".join(char for char in normalized if not unicodedata.combining(char))
     return " " + " ".join(re.findall(r"[^\W_]+", unaccented)) + " "
@@ -52,9 +53,9 @@ def propose_reference(
     unresolved = {}
     terms = {
         prefix: (
-            tuple(map(_words, rule.names)),
-            tuple(map(_words, rule.conflicts)),
-            tuple(map(_words, rule.review_names)),
+            tuple(map(normalized_words, rule.names)),
+            tuple(map(normalized_words, rule.conflicts)),
+            tuple(map(normalized_words, rule.review_names)),
         )
         for prefix, rule in rules.reference.items()
     }
@@ -73,9 +74,9 @@ def propose_reference(
             )
             continue
         rule = rules.reference[prefix]
-        names = {_words(row.account_name) for row in rows}
+        names = {normalized_words(row.account_name) for row in rows}
         expected, conflicts, review_names = terms[prefix]
-        catalog_aliases = set(map(_words, catalog_names))
+        catalog_aliases = set(map(normalized_words, catalog_names))
         single_name = next(iter(names))
         exact_catalog_match = catalog_prefix == prefix and single_name in catalog_aliases
         match = len(names) == 1 and (

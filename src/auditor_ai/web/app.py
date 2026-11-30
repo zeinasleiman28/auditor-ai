@@ -174,6 +174,7 @@ class DecisionIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["approve", "reject", "correct", "skip", "reset"]
     line_id: str | None = None
+    subcategory: Annotated[str, Field(max_length=512)] | None = None
     note: Annotated[str, Field(min_length=1, max_length=500)] | None = None
 
 
@@ -412,7 +413,9 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 if body.action == "correct":
                     if body.line_id is None or body.note is None:
                         raise HTTPException(422, "a correction needs a line_id and a note")
-                    warnings = state.session.correct(code, body.line_id, body.note)
+                    warnings = state.session.correct(
+                        code, body.line_id, body.note, subcategory=body.subcategory
+                    )
                 elif body.action == "reset":
                     state.session.reset_mapping(code)
                     warnings = []

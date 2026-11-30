@@ -24,7 +24,7 @@ _DEFAULTS = {
     "1": Category(
         id="category.equity_liabilities",
         statement="Balance Sheet",
-        title="Equity and long-term liabilities",
+        title="Shareholders' equity and long-term liabilities",
     ),
     "2": Category(id="category.fixed_assets", statement="Balance Sheet", title="Fixed assets"),
     "3": Category(id="category.inventory", statement="Balance Sheet", title="Inventory"),
@@ -36,7 +36,7 @@ _DEFAULTS = {
     "5": Category(
         id="category.financial_accounts",
         statement="Balance Sheet",
-        title="Banks, cash and financial accounts",
+        title="Banks and cash",
     ),
     "6": Category(id="category.expenses", statement="Income Statement", title="Expenses"),
     "7": Category(id="category.revenues", statement="Income Statement", title="Revenues"),
@@ -51,7 +51,7 @@ CATEGORIES.update(
         f"category.{key}": Category(id=f"category.{key}", statement="Balance Sheet", title=title)
         for key, title in (
             ("receivables", "Receivables"),
-            ("banks_cash", "Banks and cash"),
+            ("banks_cash", "Cash and cash equivalents"),
             ("other_assets", "Other assets"),
             ("equity", "Shareholders' equity"),
             ("long_term_liabilities", "Long-term liabilities"),
@@ -77,6 +77,10 @@ _FIXED_ASSET_LINES = frozenset(
         "sofp.other_noncurrent_nonfinancial_assets",
     }
 )
+
+
+def default_category(code: str) -> Category:
+    return _DEFAULTS.get(code[:1], _UNMAPPED)
 
 
 class AccountClassification(BaseModel):
@@ -149,7 +153,7 @@ def classify_accounts(
     for code in codes:
         match = rules.lookup_account(code) if rules is not None else None
         chart_code, labels = match or (None, ())
-        category = _DEFAULTS.get((chart_code or code)[:1], _UNMAPPED)
+        category = default_category(code)
         override = overrides.get(code)
         source: Literal["automatic", "manual", "saved"] = "automatic"
         if override is not None and override.target is not None:

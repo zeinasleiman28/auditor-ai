@@ -1,5 +1,7 @@
 """Exercise mapping through the normal upload and review routes."""
 
+import sqlite3
+from contextlib import closing
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -11,6 +13,7 @@ from fastapi.testclient import TestClient
 from auditor_ai import cli
 from auditor_ai.domain import AccountRef, MappingDecision, MappingSource, MappingStatus
 from auditor_ai.ingest import IngestOptions, load_trial_balance
+from auditor_ai.mapping.overrides import MappingOverride, OverrideStore
 from auditor_ai.mapping.saved import Approval, MappingStore, save_final_mappings
 from auditor_ai.taxonomy import load_framework
 from auditor_ai.web.app import TOKEN_HEADER
@@ -196,19 +199,25 @@ def test_completed_statements_include_every_posting_and_recalculate(upload_setti
             code, action="correct", line_id="category." + category, note="Verified workbook ledger"
         )
         assert result["row"]["mapping"]["state"] == "manual"
-    for row in review.get("queue")["rows"]:
-        if row["mapping"]["state"] == "needs_review":
-            assert row["line_id"]
-            review.decide(row["code"], action="approve")
+    assert review.get("accounts/62615001")["row"]["mapping"]["state"] == "automatic"
 
     view = review.get("statements")
     groups = {group["id"]: group for group in view["groups"]}
-    assert set(groups) == {"fixed_assets", "equity", "revenues", "expenses"}
-    assert {row["code"]: Decimal(row["amount"]) for row in groups["fixed_assets"]["accounts"]} == {
-        "224001": Decimal("100"),
-        "282001": Decimal("-20"),
+    assert set(groups) == {"fixed_assets", "equity_liabilities", "revenues", "expenses"}
+    assets = {
+        row["code"]: Decimal(row["amount"])
+        for subcategory in groups["fixed_assets"]["subcategories"]
+        for row in subcategory["accounts"]
     }
-    assert sum(len(group["accounts"]) for group in groups.values()) == progress["required"]
+    assert assets == {"224001": Decimal("100"), "282001": Decimal("-20")}
+    assert (
+        sum(
+            len(subcategory["accounts"])
+            for group in groups.values()
+            for subcategory in group["subcategories"]
+        )
+        == progress["required"]
+    )
     assert Decimal(view["total_assets"]["amount"]) == 80
     assert Decimal(view["total_equity"]["amount"]) == 80
     assert Decimal(view["profit"]["amount"]) == 10
@@ -233,11 +242,10 @@ def test_closed_result_is_shown_once_and_mixed_ledger_is_blocked(upload_settings
 701001,Sales,0,0
 """
     review = UploadedReview("closed", workbook=closed)
-    review.decide("138001", action="correct", line_id="category.equity", note="Booked profit")
     view = review.get("statements")
     assert Decimal(view["total_equity"]["amount"]) == 100
     assert Decimal(view["profit"]["amount"]) == 0
-    assert {group["id"] for group in view["groups"]} == {"fixed_assets", "equity"}
+    assert {group["id"] for group in view["groups"]} == {"fixed_assets", "equity_liabilities"}
     assert Decimal(view["reconciliation"]["amount"]) == 0
 
     review.decide("138001", action="correct", line_id="category.other_liabilities", note="Test")
@@ -257,29 +265,29 @@ def test_closed_result_is_shown_once_and_mixed_ledger_is_blocked(upload_settings
 
 
 @pytest.mark.integration
-def test_draft_balance_sheet_category_stays_in_review_and_class_six_maps(
+def test_unmatched_supported_code_stays_in_review(
     upload_settings: None,
 ) -> None:
     trial_balance = b"""Code,Name,Debit,Credit
-499999,Unclassified current account,50,0
-799999,Other revenue,0,60
-699999,Other expense,10,0
+529999,Unclassified current account,50,0
+701001,Other revenue,0,60
+61121001,Other expense,10,0
 """
     review = UploadedReview("draft", workbook=trial_balance)
     rows = {row["code"]: row["mapping"] for row in review.get("queue")["rows"]}
-    assert rows["499999"]["state"] == "needs_review"
-    assert rows["499999"]["statement"] == "Balance Sheet"
-    assert rows["499999"]["detailed_line"] is None
-    for code in ("699999", "799999"):
+    assert rows["529999"]["state"] == "needs_review"
+    assert rows["529999"]["statement"] == "Balance Sheet"
+    assert rows["529999"]["detailed_line"] is None
+    for code in ("61121001", "701001"):
         assert rows[code]["state"] == "automatic"
         assert rows[code]["statement"] == "Income Statement"
-        assert rows[code]["detailed_line"] is None
+        assert rows[code]["subcategory"]
     reply = review.decide(
-        "499999", action="correct", line_id="category.other_assets", note="Confirmed debit asset"
+        "529999", action="correct", line_id="category.other_assets", note="Confirmed debit asset"
     )
     assert reply["mapping_progress"]["complete"] == 3
     assert Decimal(review.get("statements")["profit"]["amount"]) == 50
-    review.decide("499999", action="reset")
+    review.decide("529999", action="reset")
     assert review.client.get(review.route + "api/statements").status_code == 409
 
 
@@ -296,3 +304,112 @@ def test_unique_chart_destination_populates_inventory_detail(upload_settings: No
     assert mapping["state"] == "automatic"
     view = review.get("statements")
     assert any(group["id"] == "inventory" for group in view["groups"])
+
+
+@pytest.mark.integration
+def test_catalog_subcategories_keep_equity_liabilities_and_contra_balances_separate(
+    upload_settings: None,
+) -> None:
+    ledger = b"""Code,Name,Debit,Credit
+51200001,Operating bank,100,0
+51200002,Bank overdraft,0,10
+15510001,PROVISION FOR EOS,0,25
+10130001,Subscribed capital,0,40
+4119099999,Customer discount,0,5
+41100001,Unusual customer credit,0,5
+40110001,Supplier bill,0,15
+"""
+    review = UploadedReview("catalog", workbook=ledger)
+    accounts = {row["code"]: row for row in review.get("queue")["rows"]}
+    assert all(row["mapping"]["state"] == "automatic" for row in accounts.values())
+    eos = accounts["15510001"]
+    assert eos["line_id"] is None
+    assert eos["classification"]["chart_code"] == "1551"
+    assert eos["mapping"]["subcategory"] == "Provisions for deferred charges"
+    assert eos["mapping"]["category"] == "Shareholders' equity and long-term liabilities"
+    assert accounts["51200001"]["mapping"]["subcategory"] == "Banks"
+    assert accounts["51200001"]["mapping"]["category"] == "Banks and cash"
+    assert "normally has a debit balance" in accounts["41100001"]["mapping"]["warnings"][1]
+    assert len(accounts["4119099999"]["mapping"]["warnings"]) == 1  # expected contra credit
+    progress = review.get("engagement")["mapping_progress"]
+    assert progress["warnings"] == sum(len(row["mapping"]["warnings"]) for row in accounts.values())
+    assert progress["warning_accounts"] == len(accounts)
+
+    view = review.get("statements")
+    groups = {(g["id"], g["section"]): g for g in view["groups"]}
+    assert Decimal(groups["equity_liabilities", "liabilities"]["amount"]) == 25
+    assert Decimal(groups["equity_liabilities", "equity"]["amount"]) == 40
+    assert Decimal(groups["financial_accounts", "assets"]["amount"]) == 100
+    assert Decimal(groups["financial_accounts", "liabilities"]["amount"]) == 10
+    ar = groups["receivables_payables", "assets"]
+    assert {item["title"] for item in ar["subcategories"]} == {
+        "Discount allowed",
+        "Sales ledger (debtors from sales)",
+    }
+    assert Decimal(ar["amount"]) == -10
+    assert Decimal(view["reconciliation"]["amount"]) == 0
+
+    review.decide(
+        "15510001",
+        action="correct",
+        line_id="category.equity_liabilities",
+        subcategory="End-of-service provision",
+        note="Use a company label",
+    )
+    reopened = UploadedReview("catalog", workbook=ledger)
+    updated = reopened.get("accounts/15510001")["row"]["mapping"]
+    assert updated["subcategory"] == "End-of-service provision"
+    assert updated["section"] == "liabilities"
+    reopened.decide("15510001", action="reset")
+    assert reopened.get("accounts/15510001")["row"]["mapping"]["subcategory"] == (
+        "Provisions for deferred charges"
+    )
+
+
+@pytest.mark.integration
+def test_ambiguous_chart_heading_requires_a_statement_section(upload_settings: None) -> None:
+    ledger = b"""Code,Name,Debit,Credit
+44250001,VAT payable,25,0
+47410001,Electricity payable,0,5
+10130001,Subscribed capital,0,20
+"""
+    review = UploadedReview("ambiguous", workbook=ledger)
+    mapped = review.get("accounts/47410001")["row"]["mapping"]
+    assert mapped["subcategory"] == "REGULARIZATION ACCOUNTS"
+    assert mapped["state"] == "automatic"
+    assert mapped["section"] == "liabilities"
+    vat = review.get("accounts/44250001")["row"]["mapping"]
+    assert vat["subcategory"] == "STATE AND PUBLIC ESTABLISHMENTS"
+    assert vat["state"] == "needs_review"
+    assert "statement section" in vat["detail"]
+    assert review.client.get(review.route + "api/statements").status_code == 409
+    review.decide(
+        "44250001",
+        action="correct",
+        line_id="category.other_assets",
+        subcategory="Recoverable VAT",
+        note="Verified in tax ledger",
+    )
+    assert Decimal(review.get("statements")["reconciliation"]["amount"]) == 0
+
+
+def test_existing_override_database_preserves_rows_when_adding_subcategories(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "statement-overrides.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TABLE mapping_overrides (
+            company TEXT, code TEXT, target TEXT, reviewer TEXT, note TEXT,
+            PRIMARY KEY(company, code)
+        )""")
+        db.execute(
+            "INSERT INTO mapping_overrides VALUES (?, ?, ?, ?, ?)",
+            ("client", "512", "category.banks_cash", "R", "Old"),
+        )
+    store = OverrideStore(path)
+    old = MappingOverride("category.banks_cash", "R", "Old")
+    assert store.load("client") == {"512": old}
+    changed = MappingOverride("category.banks_cash", "R", "Updated", "Operating bank")
+    store.save("client", "512", changed)
+    assert OverrideStore(path).load("client") == {"512": changed}
+    assert store.load("different company") == {}

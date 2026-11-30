@@ -207,10 +207,12 @@ def line_options(
     ]
     categories = []
     if include_categories:
+        retained = session.statement_review().assignments[code].retained_category
         for category in CATEGORIES.values():
             if (
                 category.statement is not None
                 and category.id.removeprefix("category.") not in GROUP_BY_ID
+                and category.id != retained
             ):
                 continue
             title = f"{category.statement or 'Unmapped'} / {category.title}"

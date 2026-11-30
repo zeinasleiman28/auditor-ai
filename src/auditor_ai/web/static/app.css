@@ -239,7 +239,7 @@ body{grid-template-rows:52px auto minmax(0,1fr) 28px}
 .tools>label:first-child{display:flex;align-items:center;gap:4px;white-space:nowrap}
 .filter-input:focus-within{outline:2px solid var(--accent-ring)}
 .grid-wrap{overflow-x:auto}
-.grid{min-width:782px;--cols:34px minmax(101px,.8fr) minmax(128px,1.5fr) minmax(132px,1fr) minmax(130px,1fr) minmax(121px,1.1fr) 136px}
+.grid{min-width:845px;--cols:34px minmax(95px,.8fr) minmax(128px,1.5fr) minmax(132px,1fr) minmax(145px,1.25fr) minmax(152px,1.35fr) 150px}
 .ghead,.rows{scrollbar-gutter:stable}
 .ghead{overflow-y:hidden}
 .detail{width:clamp(295px,29vw,430px)}
@@ -270,17 +270,18 @@ body{grid-template-rows:52px auto minmax(0,1fr) 28px}
 .statement-group:first-child summary{border-top:0}
 .statement-group summary::-webkit-details-marker{display:none}
 .statement-group summary::before{content:"";width:5px;height:5px;border-right:1px solid var(--muted);border-bottom:1px solid var(--muted);transform:rotate(-45deg);align-self:center;margin-right:3px;flex:none}
-.statement-group[open] summary::before{transform:rotate(45deg);margin-top:-2px}
+.statement-group[open]>summary::before,.statement-subcategory[open]>summary::before{transform:rotate(45deg);margin-top:-2px}
 .statement-group summary:hover{background:var(--surface-2)}
 .statement-group summary span{margin-right:auto}
 .statement-group summary strong,.statement-total strong,.statement-reconciliation .n,.statement-accounts td:last-child{white-space:nowrap}
+.statement-subcategory>summary{padding-left:35px;background:var(--surface-2)}
 .statement-accounts{overflow:auto;background:var(--surface-2);border-top:1px solid var(--border)}
 .statement-accounts table{width:100%;border-collapse:collapse;text-align:left;font-size:12px}
 .statement-accounts th,.statement-accounts td{padding:7px 10px;border-bottom:1px solid var(--border);vertical-align:top}
 .statement-accounts :is(th,td):first-child{padding-left:30px}
 .statement-accounts :is(th,td):last-child{text-align:right;padding-right:18px}
 .statement-accounts tbody tr:last-child td{border-bottom:0}
-.statement-accounts th,.statement-accounts td:nth-child(3){color:var(--muted)}
+.statement-accounts th,.statement-accounts td:first-child{color:var(--muted)}
 .statement-total{border-top:1px solid var(--border);color:var(--fg-2)}
 .statement-total.emphasis{background:var(--surface-2);color:var(--fg);font-weight:600;border-top:1px solid var(--border-strong)}
 .statement-reconciliation{border:1px solid;border-radius:8px}
@@ -311,3 +312,7 @@ body{grid-template-rows:52px auto minmax(0,1fr) 28px}
   .selbar{position:static;transform:none;height:auto;flex-wrap:wrap;padding:6px;border-radius:0}
   .selbar kbd,.p-foot kbd{display:none}
 }
+
+.status-cell{display:flex;align-items:center;gap:4px}
+.warning-mark{display:inline-grid;place-items:center;min-width:13px;height:15px;color:var(--amber);font-weight:650}
+#edit-subcategory{width:100%;padding:6px 8px}
