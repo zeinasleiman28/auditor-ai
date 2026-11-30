@@ -3,7 +3,7 @@
 Two servers, both on a free loopback port, both stopped at the end of the module:
 
 * ``cli_server``: ``auditor-ai serve`` itself, on the synthetic fixture, ``--currency USD``,
-  ``--no-browser``, no ``--agent``, so nothing is proposed (the empty queue says why).
+  ``--no-browser``, no ``--agent``, to exercise the mapping view without detailed proposals.
 * ``seeded_server``: ``create_app`` over a ``ReviewSession`` pre-seeded with agent proposals
   (the shape ``tests/unit/test_web_app.py`` uses: 18 proposals, one auto-passed, one to a
   wrong line, one account unproposed), so "needs review" is full without a model.
@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.request
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -38,6 +39,7 @@ from auditor_ai.synthetic import TRUTH_SUFFIX, load_truth
 from auditor_ai.taxonomy import load_framework
 from auditor_ai.web.app import AppState, create_app
 from auditor_ai.web.events import EventLog
+from auditor_ai.web.upload import upload_app
 
 playwright_api = pytest.importorskip("playwright.sync_api")
 
@@ -72,6 +74,7 @@ class ServerThread:
 
     def runner(self, app: Any, **kwargs: Any) -> None:
         """Stands in for ``uvicorn.run`` with the same keyword arguments."""
+        kwargs.setdefault("timeout_keep_alive", 0)
         self.server = uvicorn.Server(uvicorn.Config(app, **kwargs))
         self.server.run()
 
@@ -227,3 +230,37 @@ def page(browser: Any) -> Iterator[Any]:
     page.set_default_timeout(10_000)
     yield page
     context.close()
+
+
+@pytest.fixture
+def upload_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Start a fresh upload server each time, sharing only this test's private data."""
+    monkeypatch.setenv("AUDITOR_AI_PRIVATE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AUDITOR_AI_LLM_BACKEND", "local")
+
+    def unexpected_agent(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("automatic mapping called the agent")
+
+    monkeypatch.setattr(cli, "_agent_decisions", unexpected_agent)
+
+    @contextmanager
+    def run() -> Iterator[Served]:
+        token = secrets.token_urlsafe(32)
+        port = free_port()
+        thread = ServerThread()
+        thread.start(
+            lambda: thread.runner(
+                upload_app(token),
+                host="127.0.0.1",
+                port=port,
+                access_log=False,
+                log_level="warning",
+            )
+        )
+        try:
+            wait_until_up(port)
+            yield Served(f"http://127.0.0.1:{port}/#token={token}", token, port, None)
+        finally:
+            thread.stop()
+
+    return run

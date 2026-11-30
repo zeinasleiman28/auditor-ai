@@ -41,7 +41,9 @@ def upload_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class UploadedReview:
-    def __init__(self, company: str, filename: str = "detail.csv") -> None:
+    def __init__(
+        self, company: str, filename: str = "detail.csv", *, workbook: bytes = TRIAL_BALANCE
+    ) -> None:
         self.client = TestClient(upload_app("upload-token"))
         reply = self.client.post(
             "/upload",
@@ -55,7 +57,7 @@ class UploadedReview:
                 "synthetic": True,
             },
             headers={TOKEN_HEADER: "upload-token", "Origin": "http://testserver"},
-            content=TRIAL_BALANCE,
+            content=workbook,
         )
         assert reply.status_code == 200, reply.text
         self.route, token = reply.json()["url"].split("#token=")
@@ -180,3 +182,117 @@ def test_reset_supersedes_an_older_signed_mapping(upload_settings: None, tmp_pat
     review.decide("224001", action="reset")
     reopened = UploadedReview("company-a")
     assert reopened.get("accounts/224001")["row"]["line_id"] == "sofp.property_plant_and_equipment"
+
+
+@pytest.mark.integration
+def test_completed_statements_include_every_posting_and_recalculate(upload_settings: None) -> None:
+    review = UploadedReview("display-company")
+    progress = review.get("engagement")["mapping_progress"]
+    assert progress["required"] == 7
+    assert progress["unmapped"] == 2
+    assert review.client.get(review.route + "api/statements").status_code == 409
+    for code, category in (("801001", "expenses"), ("901001", "revenues")):
+        result = review.decide(
+            code, action="correct", line_id="category." + category, note="Verified workbook ledger"
+        )
+        assert result["row"]["mapping"]["state"] == "manual"
+    for row in review.get("queue")["rows"]:
+        if row["mapping"]["state"] == "needs_review":
+            assert row["line_id"]
+            review.decide(row["code"], action="approve")
+
+    view = review.get("statements")
+    groups = {group["id"]: group for group in view["groups"]}
+    assert set(groups) == {"fixed_assets", "equity", "revenues", "expenses"}
+    assert {row["code"]: Decimal(row["amount"]) for row in groups["fixed_assets"]["accounts"]} == {
+        "224001": Decimal("100"),
+        "282001": Decimal("-20"),
+    }
+    assert sum(len(group["accounts"]) for group in groups.values()) == progress["required"]
+    assert Decimal(view["total_assets"]["amount"]) == 80
+    assert Decimal(view["total_equity"]["amount"]) == 80
+    assert Decimal(view["profit"]["amount"]) == 10
+    assert Decimal(view["reconciliation"]["amount"]) == 0
+
+    review.decide("224001", action="correct", line_id="category.expenses", note="Expense this item")
+    updated = review.get("statements")
+    assert Decimal(updated["total_assets"]["amount"]) == -20
+    assert Decimal(updated["profit"]["amount"]) == -90
+    assert Decimal(updated["reconciliation"]["amount"]) == 0
+    assert UploadedReview("display-company").get("statements") == updated
+    another = UploadedReview("other-display-company")
+    assert another.client.get(another.route + "api/statements").status_code == 409
+
+
+@pytest.mark.integration
+def test_closed_result_is_shown_once_and_mixed_ledger_is_blocked(upload_settings: None) -> None:
+    closed = b"""Code,Name,Debit,Credit
+224001,Industrial machinery,100,0
+101001,Share capital,0,75
+138001,Results for the year - profits,0,25
+701001,Sales,0,0
+"""
+    review = UploadedReview("closed", workbook=closed)
+    review.decide("138001", action="correct", line_id="category.equity", note="Booked profit")
+    view = review.get("statements")
+    assert Decimal(view["total_equity"]["amount"]) == 100
+    assert Decimal(view["profit"]["amount"]) == 0
+    assert {group["id"] for group in view["groups"]} == {"fixed_assets", "equity"}
+    assert Decimal(view["reconciliation"]["amount"]) == 0
+
+    review.decide("138001", action="correct", line_id="category.other_liabilities", note="Test")
+    progress = review.get("engagement")["mapping_progress"]
+    assert "belongs in equity" in progress["blocker"]
+    assert review.client.get(review.route + "api/statements").status_code == 409
+
+    mixed = closed.replace(b"Share capital,0,75", b"Share capital,0,55").replace(
+        b"Sales,0,0", b"Sales,0,20"
+    )
+    review = UploadedReview("mixed", workbook=mixed)
+    review.decide("138001", action="correct", line_id="category.equity", note="Booked profit")
+    progress = review.get("engagement")["mapping_progress"]
+    assert progress["complete"] == progress["required"]
+    assert "avoid counting profit twice" in progress["blocker"]
+    assert review.client.get(review.route + "api/statements").status_code == 409
+
+
+@pytest.mark.integration
+def test_draft_balance_sheet_category_stays_in_review_and_class_six_maps(
+    upload_settings: None,
+) -> None:
+    trial_balance = b"""Code,Name,Debit,Credit
+499999,Unclassified current account,50,0
+799999,Other revenue,0,60
+699999,Other expense,10,0
+"""
+    review = UploadedReview("draft", workbook=trial_balance)
+    rows = {row["code"]: row["mapping"] for row in review.get("queue")["rows"]}
+    assert rows["499999"]["state"] == "needs_review"
+    assert rows["499999"]["statement"] == "Balance Sheet"
+    assert rows["499999"]["detailed_line"] is None
+    for code in ("699999", "799999"):
+        assert rows[code]["state"] == "automatic"
+        assert rows[code]["statement"] == "Income Statement"
+        assert rows[code]["detailed_line"] is None
+    reply = review.decide(
+        "499999", action="correct", line_id="category.other_assets", note="Confirmed debit asset"
+    )
+    assert reply["mapping_progress"]["complete"] == 3
+    assert Decimal(review.get("statements")["profit"]["amount"]) == 50
+    review.decide("499999", action="reset")
+    assert review.client.get(review.route + "api/statements").status_code == 409
+
+
+@pytest.mark.integration
+def test_unique_chart_destination_populates_inventory_detail(upload_settings: None) -> None:
+    inventory = b"""Code,Name,Debit,Credit
+371001,Stock in transit,100,0
+101001,Share capital,0,100
+"""
+    review = UploadedReview("inventory", workbook=inventory)
+    mapping = review.get("accounts/371001")["row"]["mapping"]
+    assert mapping["detailed_line"] == "Inventories"
+    assert mapping["category"] == "Inventory"
+    assert mapping["state"] == "automatic"
+    view = review.get("statements")
+    assert any(group["id"] == "inventory" for group in view["groups"])

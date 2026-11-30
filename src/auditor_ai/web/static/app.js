@@ -1,6 +1,4 @@
-/* Review queue page. Plain JavaScript, no framework, no build step, no external URL.
-   Works under Content-Security-Policy "default-src 'self'": no inline script, no inline
-   style attribute (widths are set through the CSSOM), no inline event handler.
+/* Account mapping and statement views, served under a same-origin Content-Security-Policy.
    The token comes from the fragment and is sent as X-Review-Token; it never goes in a URL. */
 "use strict";
 
@@ -8,11 +6,13 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const AUTO_PASS = 0.9;
   const TABS = [
-    ["needs_review", "Needs review"], ["proposed", "Proposed"], ["auto_passed", "Auto-passed"],
-    ["approved", "Approved"], ["rejected", "Rejected"], ["unproposed", "Unmapped lines"], null, ["all", "All"],
+    ["all", "All Accounts"], ["mapped", "Mapped"], ["needs_review", "Needs Review"], ["unmapped", "Unmapped"],
   ];
+  const STATUS = {
+    automatic: "Automatically mapped", manual: "Manually mapped",
+    needs_review: "Needs review", unmapped: "Unmapped",
+  };
 
   // ---------- token ----------
   const token = (new URLSearchParams(location.hash.replace(/^#/, "")).get("token") || "").trim();
@@ -23,9 +23,9 @@
 
   // ---------- state ----------
   const S = {
-    engagement: null, rows: [], counts: {}, tab: "needs_review", filter: "",
+    engagement: null, rows: [], counts: {}, tab: "all", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
-    options: [], chosen: null, release: null, signed: false,
+    options: [], chosen: null, saving: false, release: null, signed: false, progress: null, lastStatement: "balance",
   };
 
   // ---------- api ----------
@@ -72,38 +72,51 @@
     return "/api/queue?include_dormant=" + $("include-dormant").checked;
   }
 
+  function mappingFilter(row) {
+    const state = row.mapping.state;
+    return state === "automatic" || state === "manual" ? "mapped" : state;
+  }
+
   function queueCounts(rows) {
     const counts = {};
-    for (const row of rows) counts[row.status] = (counts[row.status] || 0) + 1;
+    for (const row of rows) {
+      const filter = mappingFilter(row);
+      counts[filter] = (counts[filter] || 0) + 1;
+    }
     return counts;
   }
 
   async function loadQueue() {
     const [engagement, queue] = await Promise.all([api("GET", "/api/engagement"), api("GET", queuePath())]);
-    if (!S.engagement && !engagement.counts.needs_review) {
-      S.tab = engagement.counts.unproposed ? "unproposed" : "all";
-    }
     S.engagement = engagement;
     S.rows = queue.rows;
     S.counts = queueCounts(S.rows);
     S.signed = engagement.signed;
     renderHeader();
+    renderProgress(engagement.mapping_progress);
     render();
   }
 
   function visibleRows() {
     const q = S.filter.trim().toLowerCase();
-    return S.rows.filter((r) => (S.tab === "all" || r.status === S.tab) &&
+    return S.rows.filter((r) => (S.tab === "all" || mappingFilter(r) === S.tab) &&
       (!q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
   }
 
   function rowByCode(code) { return S.rows.find((r) => r.code === code) || null; }
 
+  const isZero = (value) => /^-?0(\.0+)?$/.test(value);
+
+  function moneyText(value, places = 2, parentheses = true) {
+    const [whole, fraction = ""] = String(value).replace(/^-/, "").split(".");
+    const digits = fraction.padEnd(places, "0");
+    const formatted = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (digits ? "." + digits : "");
+    return parentheses && value.startsWith("-") && !isZero(value) ? "(" + formatted + ")" : formatted;
+  }
+
   function amountText(a) {
-    const zero = (s) => /^-?0(\.0+)?$/.test(s);
-    if (!zero(a.debit) && zero(a.credit)) return `Dr ${a.debit}`;
-    if (zero(a.debit) && !zero(a.credit)) return `Cr ${a.credit}`;
-    return `Dr ${a.debit} / Cr ${a.credit}`;
+    const side = isZero(a.closing) ? "" : a.closing.startsWith("-") ? "Cr " : "Dr ";
+    return side + moneyText(a.closing, 2, false);
   }
 
   // ---------- header, tabs, status bar ----------
@@ -115,49 +128,65 @@
     $("eng-file").textContent = e.file_name;
     $("reviewer").textContent = e.reviewer;
     $("avatar").textContent = e.reviewer.split(/\s+/).map((w) => w[0] || "").join("").slice(0, 2).toUpperCase() || "?";
-    $("nav-badge").textContent = e.counts.needs_review;
-    $("nav-badge").classList.toggle("hidden", e.counts.needs_review === 0);
-    document.title = `Review queue: ${e.entity}`;
+    document.title = "Account Mapping · " + e.entity;
+  }
+
+  function statementsReady() {
+    return S.progress && S.progress.complete === S.progress.required && !S.progress.blocker;
+  }
+
+  function renderProgress(progress) {
+    S.progress = progress;
+    const { complete, required, needs_review, unmapped, blocker } = progress;
+    const ready = statementsReady();
+    const bar = $("progress-bar");
+    bar.max = Math.max(1, required);
+    bar.value = required ? complete : 1;
+    $("progress-count").textContent = complete + " of " + required + " required accounts mapped";
+    const remaining = [];
+    if (needs_review) remaining.push(needs_review + " to review");
+    if (unmapped) remaining.push(unmapped + " to assign");
+    const message = remaining.length
+      ? "To unlock both statements: " + remaining.join(" · ") + "."
+      : ready ? "Both statements are ready to view." : "";
+    $("progress-message").textContent = [message, blocker].filter(Boolean).join(" ");
+    $("mapping-status").classList.toggle("has-blocker", Boolean(blocker));
+    for (const id of ["nav-balance", "nav-income"]) {
+      $(id).disabled = !ready;
+      $(id).title = ready ? "" : $("progress-message").textContent;
+    }
+    if (!ready && S.view !== "queue") showQueue();
   }
 
   function renderTabs() {
-    const total = Object.values(S.counts).reduce((a, b) => a + b, 0);
-    $("tabs").innerHTML = TABS.map((t) => t === null ? '<span class="tab-sep"></span>' :
-      `<button class="tab ${t[0] === S.tab ? "active" : ""}" type="button" data-tab="${t[0]}">${t[1]} <b>${t[0] === "all" ? total : (S.counts[t[0]] || 0)}</b></button>`).join("");
+    $("tabs").innerHTML = TABS.map(([id, title]) =>
+      `<button class="tab ${id === S.tab ? "active" : ""}" aria-pressed="${id === S.tab}" type="button" data-tab="${id}">${title} <b>${id === "all" ? S.rows.length : (S.counts[id] || 0)}</b></button>`).join("");
   }
 
   function renderStatus(visible) {
-    const sel = S.selected.size ? ` · ${S.selected.size} selected` : "";
-    $("sb-left").textContent = `${visible.length} item${visible.length === 1 ? "" : "s"} · sorted by severity, then confidence ↑${sel}`;
-    const c = S.counts;
-    const total = Object.values(c).reduce((a, b) => a + b, 0);
-    $("sb-right").textContent = S.signed ? "Signed off · locked" :
-      `${total} accounts · ${c.auto_passed || 0} auto-passed · ${c.approved || 0} approved · ${c.unproposed || 0} unproposed`;
+    const sel = S.selected.size ? " · " + S.selected.size + " selected" : "";
+    $("sb-left").textContent = visible.length + " of " + S.rows.length + " accounts" + sel;
+    $("sb-right").textContent = S.signed ? "Signed off · read only" : "";
   }
 
-  // ---------- grid ----------
+  function statusChip(mapping) {
+    return `<span class="chip st-${mapping.state}">${STATUS[mapping.state]}</span>`;
+  }
+
+  function closingAmounts(r) {
+    return r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
+  }
+
   function rowHtml(r) {
-    const low = r.confidence !== null && r.confidence < AUTO_PASS;
-    const conf = r.confidence === null ? '<span class="faint">—</span>' :
-      `<span class="conf ${low ? "low" : ""}"><span class="n">${r.confidence.toFixed(2)}</span><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span></span>`;
-    const flags = r.flags.length ? `<span class="flag ${r.hard_flags ? "hard" : ""} count" title="${esc(r.flags.join("\n"))}">${r.flags.length}</span>` : "";
-    const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join("");
-    return `<div class="row ${r.code === S.focus ? "focused" : ""} ${S.selected.has(r.code) ? "selected" : ""}" data-code="${esc(r.code)}" tabindex="-1">
-      <div class="cell c"><span class="chk"></span></div>
-      <div class="cell code">${esc(r.code)}</div>
-      <div class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
-      <div class="cell c cls ${r.chart_class === null ? "faint" : ""}">${r.chart_class === null ? "—" : esc(r.chart_class)}</div>
-      <div class="cell c side">${r.balance_side === "debit" ? "Dr" : "Cr"}</div>
-      <div class="cell r"><span class="amts">${amounts}</span></div>
-      <div class="cell line ${r.line_title === null ? "faint" : ""}" title="${esc(r.line_id || "Draft category")}">${esc(r.line_title || r.classification.category.title)}</div>
-      <div class="cell r">${conf}</div>
-      <div class="cell c"><span class="flags">${flags}</span></div>
-      <div class="cell"><span class="chip st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span></div>
+    return `<div class="row ${r.code === S.focus ? "focused" : ""} ${S.selected.has(r.code) ? "selected" : ""}" data-code="${esc(r.code)}" tabindex="-1" role="row">
+      <div role="cell" class="cell c"><button class="chk" type="button" aria-label="Select account ${esc(r.code)}" aria-pressed="${S.selected.has(r.code)}"></button></div>
+      <div role="cell" class="cell code" title="${esc(r.code)}">${esc(r.code)}</div>
+      <div role="cell" class="cell name" title="${esc(r.name)}">${esc(r.name)}</div>
+      <div role="cell" class="cell r"><span class="amts">${closingAmounts(r)}</span></div>
+      <div role="cell" class="cell ${r.mapping.statement ? "" : "faint"}">${esc(r.mapping.statement || "—")}</div>
+      <div role="cell" class="cell line" title="${esc(r.mapping.category)}">${esc(r.mapping.category)}</div>
+      <div role="cell" class="cell">${statusChip(r.mapping)}</div>
     </div>`;
-  }
-
-  function applyBars(root) {
-    root.querySelectorAll("i[data-width]").forEach((i) => { i.style.width = `${i.dataset.width}%`; });
   }
 
   function render() {
@@ -168,16 +197,14 @@
     const rows = $("rows");
     if (visible.length) {
       rows.innerHTML = visible.map(rowHtml).join("");
-      applyBars(rows);
       const focused = rows.querySelector(".row.focused");
       if (focused) focused.scrollIntoView({ block: "nearest" });
     } else {
-      const why = S.engagement && S.engagement.empty_reason && !S.filter ? `<p>${esc(S.engagement.empty_reason)}</p>` : "";
-      rows.innerHTML = `<div class="empty-state"><div class="card"><h2>Nothing here</h2><p>No account has status "${esc(S.tab.replace("_", " "))}"${S.filter ? " matching the filter" : ""}.</p>${why}</div></div>`;
+      rows.innerHTML = '<div class="empty-state"><p>No accounts match this view.</p></div>';
     }
-    renderStatus(visible);
+    if (S.view === "queue") renderStatus(visible);
     renderSelbar();
-    renderPanel();
+    if (S.view === "queue") renderPanel();
   }
 
   function renderSelbar() {
@@ -186,7 +213,9 @@
   }
 
   // ---------- panel ----------
+  let panelRequest = 0;
   async function renderPanel() {
+    const request = ++panelRequest;
     const panel = $("panel");
     const r = S.focus ? rowByCode(S.focus) : null;
     if (!r) {
@@ -195,40 +224,39 @@
     }
     let detail = { events: [], notes_count: 0 };
     try { detail = await api("GET", `/api/accounts/${encodeURIComponent(r.code)}`); } catch (err) { toast(err.message); }
-    if (S.focus !== r.code) return; // the focus moved while loading
+    if (request !== panelRequest || S.focus !== r.code || S.view !== "queue") return;
     const editNote = panel.dataset.code === r.code ? $("edit-note")?.value : undefined;
-    const low = r.confidence !== null && r.confidence < AUTO_PASS;
-    const amounts = r.amounts.map((a) => `<span class="amt"><span class="n">${esc(amountText(a))}</span><span class="ccy">${esc(a.currency)}</span></span>`).join('<span class="sep">·</span>');
+    const mapping = r.mapping;
+    const classification = r.classification;
     const head = `<div class="p-head">
-      <div class="p-title"><span class="code">${esc(r.code)}</span><span class="nm" title="${esc(r.name)}">${esc(r.name)}</span><span class="chip st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span></div>
-      <div class="p-sub"><span>Class <b>${r.chart_class === null ? "—" : esc(r.chart_class)}</b></span><span class="sep">·</span><span><b>${r.balance_side === "debit" ? "Dr" : "Cr"}</b> side</span><span class="sep">·</span>${amounts}<span class="sep">·</span><span>${r.line_title === null ? "no proposal" : `proposed → <b>${esc(r.line_title)}</b>`}</span></div>
+      <div class="p-title"><span class="code">${esc(r.code)}</span><span class="nm" title="${esc(r.name)}">${esc(r.name)}</span></div>
+      <div class="p-sub">${statusChip(mapping)}${closingAmounts(r)}</div>
     </div>`;
     const source = `<section class="sec"><div class="sec-h">Workbook amounts</div>
-      <div class="raw"><div class="cap"><span>${esc(S.engagement.file_name)}</span><span class="right">${detail.notes_count} file note${detail.notes_count === 1 ? "" : "s"}</span></div>
-      ${r.amounts.map((a) => `<div class="cellrow"><span class="hdr">${esc(a.currency)}</span><span class="val">debit ${esc(a.debit)}</span><span class="val">credit ${esc(a.credit)}</span></div>`).join("")}</div>
+      <div class="raw">${r.amounts.map((a) => `<div class="cellrow"><span class="hdr">${esc(a.currency)}</span><span class="val">Debit ${esc(moneyText(a.debit))}</span><span class="val">Credit ${esc(moneyText(a.credit))}</span></div>`).join("")}</div>
       </section>`;
-    const flags = r.flags.length ? `<ul class="flist">${r.flags.map((f) => { const hard = f.startsWith("RULE: "); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(f)}</span></li>`; }).join("")}</ul>` : '<div class="note">No flags.</div>';
-    const classification = r.classification;
-    const category = classification.category;
-    const why = `<section class="sec"><div class="sec-h">Mapping decision</div>
-      <dl class="kv"><dt>Statement</dt><dd>${esc(category.statement || "Unmapped")}</dd>
-      <dt>Category</dt><dd>${esc(category.title)} · ${esc(classification.source)}</dd>
-      ${classification.chart_code ? `<dt>Chart match</dt><dd>${esc(classification.chart_code)} · ${esc(classification.chart_name)}</dd>` : ""}
-      <dt>Proposer</dt><dd>${r.source === null ? "nobody: no proposal" : esc(r.source)}</dd><dt>Confidence</dt><dd>${r.confidence === null ? "—" :
-        `<div class="confline ${low ? "low" : ""}"><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span><span class="n">${r.confidence.toFixed(2)}</span><span class="thr">auto-pass ≥ ${AUTO_PASS.toFixed(2)}</span></div>`}</dd></dl>
-      <div class="lbl">Rationale</div>${r.rationale === null ? '<div class="note">None.</div>' : `<p class="reason">${esc(r.rationale)}</p>`}
-      ${r.abstain_reason ? `<div class="lbl">Why no line was suggested</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
-      <div class="lbl">Triage flags</div>${flags}</section>`;
-    const hist = `<section class="sec"><div class="sec-h">History <span class="right">${detail.events.length} event${detail.events.length === 1 ? "" : "s"}</span></div>
-      ${detail.events.length ? `<ul class="hist">${detail.events.map((e) => `<li><span class="t">${esc(e.at.replace("T", " ").slice(0, 16))}</span><span class="w">${esc(e.who)}</span><span>${esc(e.action.toUpperCase())} ${e.old_line_id || e.new_line_id ? `· ${esc(e.old_line_id || "—")} → ${esc(e.new_line_id || "—")}` : ""}${e.note ? ` · ${esc(e.note)}` : ""}</span></li>`).join("")}</ul>` : '<div class="note">Nothing yet this session.</div>'}</section>`;
-    const edit = S.editing ? editHtml(r) : "";
-    const canAct = !S.signed;
+    const mappingDetails = `<section class="sec"><div class="sec-h">Mapping</div>
+      <dl class="kv"><dt>Statement</dt><dd>${esc(mapping.statement || "Unassigned")}</dd>
+      <dt>Category</dt><dd>${esc(mapping.category)}</dd>
+      <dt>Mapping detail</dt><dd>${esc(mapping.detailed_line || (mapping.statement ? "Category-level mapping" : "Unassigned"))}</dd>
+      ${classification.chart_code ? `<dt>Chart match</dt><dd>${esc(classification.chart_code)} · ${esc(classification.chart_name)}</dd>` : ""}</dl>
+      ${mapping.detail ? `<p class="mapping-note">${esc(mapping.detail)}</p>` : ""}
+      ${r.hard_flags ? '<p class="mapping-note">Check the classification warning before confirming.</p>' : ""}</section>`;
+    const flags = r.flags.length ? `<ul class="flist">${r.flags.map((flag) =>
+      `<li><span class="f"></span><span>${esc(flag.replace(/^RULE: /, ""))}</span></li>`).join("")}</ul>` : "";
+    const history = `<details class="sec account-notes"><summary>Warnings and history</summary>
+      ${flags}${r.rationale ? `<p class="reason">${esc(r.rationale)}</p>` : ""}
+      ${r.abstain_reason ? `<p class="reason">${esc(r.abstain_reason)}</p>` : ""}
+      ${detail.notes_count ? `<p class="note">${detail.notes_count} workbook import notes</p>` : ""}
+      ${detail.events.length ? `<ul class="hist">${detail.events.map((e) => `<li><span class="t">${esc(e.at.replace("T", " ").slice(0, 16))}</span><span class="w">${esc(e.who)}</span><span>${esc(e.action)}${e.old_line_id || e.new_line_id ? ` · ${esc(e.old_line_id || "—")} → ${esc(e.new_line_id || "—")}` : ""}${e.note ? ` · ${esc(e.note)}` : ""}</span></li>`).join("")}</ul>` : '<div class="note">No mapping changes this session.</div>'}</details>`;
+    const disabled = S.signed ? "disabled" : "";
     const foot = S.editing
-      ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save correction</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saved for this company</span>`
-      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>${r.line_id === null ? "Assign line" : "Edit"} <kbd>E</kbd></button><button class="btn" type="button" data-act="reset" ${canAct ? "" : "disabled"}>Reset to automatic</button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Skip <kbd>S</kbd></button><span class="hint">${S.signed ? "signed off: read only" : "↑↓ updates this panel"}</span>`;
+      ? '<button class="btn btn-accent" type="button" data-act="save-edit">Save mapping</button><button class="btn" type="button" data-act="cancel-edit">Cancel</button><span class="hint">Saved for this company</span>'
+      : `<button class="btn btn-accent" type="button" data-act="edit" ${disabled}>Edit mapping <kbd>E</kbd></button>
+         ${mapping.state === "needs_review" && r.line_id && r.status !== "rejected" ? `<button class="btn" type="button" data-act="approve" ${disabled}>Confirm mapping <kbd>A</kbd></button>` : ""}
+         <button class="btn" type="button" data-act="reset" ${disabled}>Reset to automatic</button>`;
     panel.dataset.code = r.code;
-    panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : why}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
-    applyBars(panel);
+    panel.innerHTML = `${head}<div class="p-body">${S.editing ? editHtml(r) : mappingDetails + source + history}</div><div class="p-foot">${foot}</div>`;
     if (S.editing) {
       if (editNote !== undefined) $("edit-note").value = editNote;
       const q = panel.querySelector("#pick-q");
@@ -239,15 +267,16 @@
   function editHtml(r) {
     const opts = S.options.map((o) => {
       const chosen = o.line_id === S.chosen;
-      const bad = o.violates.length > 0;
-      return `<button class="popt ${chosen ? "chosen" : ""} ${bad ? "violates" : ""}" type="button" data-line="${esc(o.line_id)}" title="${esc(bad ? o.violates.join("\n") : o.line_id)}"><span class="rad"></span><span>${esc(o.title)}</span><span class="id">${esc(o.line_id)}</span>${o.line_id === r.line_id ? '<span class="tag">current</span>' : bad ? `<span class="tag">${esc(o.violates[0])}</span>` : ""}</button>`;
+      const warning = o.violates[0];
+      const current = o.line_id === r.line_id ? '<span class="tag">Current</span>' : "";
+      return `<button class="popt ${chosen ? "chosen" : ""}" type="button" data-line="${esc(o.line_id)}" aria-pressed="${chosen}" title="${esc(warning || o.line_id)}"><span class="rad"></span><span>${esc(o.title)}</span>${warning ? '<span class="tag">Check classification</span>' : current}</button>`;
     }).join("");
-    const chosenTitle = (S.options.find((o) => o.line_id === S.chosen) || {}).title || S.chosen || "…";
-    return `<section class="sec"><div class="sec-h">Edit statement line or category</div>
-      <div class="picker"><div class="pf"><input id="pick-q" type="search" placeholder="Type to filter lines" autocomplete="off"><kbd>↑↓</kbd></div><div class="popts">${opts || '<div class="popt faint">No line matches.</div>'}</div></div>
-      <div class="lbl">Note <span class="req">· required, 1 to 500 characters</span></div>
-      <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Why this line? Kept on the decision."></textarea>
-      <div class="change"><div class="l">On save · audit event</div><div><b>${esc(S.engagement.reviewer)}</b> · CORRECT · <span class="old">${esc(r.line_title || "no proposal")}</span><span class="arrow">→</span><b id="edit-chosen">${esc(chosenTitle)}</b></div></div></section>`;
+    const chosenTitle = S.options.find((o) => o.line_id === S.chosen)?.title || "None selected";
+    return `<section class="sec"><div class="sec-h">Edit mapping</div>
+      <div class="picker"><div class="pf"><input id="pick-q" type="search" aria-label="Search categories or lines" placeholder="Search categories or lines" autocomplete="off"></div><div class="popts">${opts || '<div class="popt faint">No category or line matches.</div>'}</div></div>
+      <label class="lbl" for="edit-note">Reason for change (required)</label>
+      <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Add a note for the next review."></textarea>
+      <div class="change">Selected <b id="edit-chosen">${esc(chosenTitle)}</b></div></section>`;
   }
 
   let linesSeq = 0;
@@ -262,12 +291,10 @@
     const r = rowByCode(S.focus);
     if (!r || S.signed) return;
     const options = await fetchLines(r.code, q);
-    if (options === null) return; // a newer search replaced this one
+    if (options === null || S.focus !== r.code || S.view !== "queue") return;
     S.options = options;
-    if (S.chosen === null || !S.options.some((o) => o.line_id === S.chosen)) {
-      const first = S.options.find((o) => o.violates.length === 0) || S.options[0];
-      S.chosen = first ? first.line_id : null;
-    }
+    const current = r.line_id || (r.mapping.state === "manual" ? r.classification.category.id : null);
+    S.chosen = options.some((option) => option.line_id === current) ? current : null;
     S.editing = true;
     await renderPanel();
     if ($("pick-q")) { $("pick-q").value = q || ""; $("pick-q").focus(); }
@@ -280,11 +307,13 @@
 
   function rerenderEdit(focusNote) {
     for (const option of $("panel").querySelectorAll("[data-line]")) {
-      option.classList.toggle("chosen", option.dataset.line === S.chosen);
+      const selected = option.dataset.line === S.chosen;
+      option.classList.toggle("chosen", selected);
+      option.setAttribute("aria-pressed", selected);
     }
     const target = $("edit-chosen");
     if (target) {
-      target.textContent = S.options.find((o) => o.line_id === S.chosen)?.title || S.chosen || "";
+      target.textContent = S.options.find((o) => o.line_id === S.chosen)?.title || S.chosen || "None selected";
     }
     if (focusNote) $("edit-note")?.focus();
   }
@@ -295,48 +324,63 @@
     const reply = await api("POST", `/api/accounts/${encodeURIComponent(code)}/decision`, body);
     S.rows = S.rows.map((r) => (r.code === code ? reply.row : r));
     S.counts = queueCounts(S.rows);
-    const overrode = reply.warnings && reply.warnings.length ? ` — override recorded: ${reply.warnings.join("; ")}` : "";
-    toast(`${code}: ${action}${reply.row.line_title ? ` → ${reply.row.line_title}` : ""}${overrode}`, !overrode);
-    if (S.view === "release") await loadRelease();
+    renderProgress(reply.mapping_progress);
+    const messages = { approve: "Mapping confirmed", correct: "Mapping saved", reset: "Automatic mapping restored" };
+    if (messages[action]) toast(messages[action], true);
+    if (reply.warnings?.length) toast(reply.warnings.join(" · "));
+    await refreshView();
   }
 
   async function act(action) {
     const r = rowByCode(S.focus);
     if (!r) return;
-    if (S.editing) return;
+    if (S.editing || S.signed) return;
+    if (action === "approve" && (r.mapping.state !== "needs_review" || !r.line_id || r.status === "rejected")) return;
+    if (action === "skip") { moveFocus(1, false); return render(); }
     await decide(r.code, action);
     moveFocus(1, false);
     render();
   }
 
   async function saveEdit() {
+    if (!S.editing || S.saving) return;
     const r = rowByCode(S.focus);
     const note = ($("edit-note") ? $("edit-note").value : "").trim();
-    if (!r || !S.chosen) { toast("choose a line first"); return; }
-    if (!note) { toast("a correction needs a note"); $("edit-note").focus(); return; }
-    await decide(r.code, "correct", { line_id: S.chosen, note });
-    S.editing = false; S.options = []; S.chosen = null;
-    moveFocus(1, false);
-    render();
+    if (!r || !S.chosen) { toast("Choose a category or line first."); return; }
+    if (!note) { toast("Enter a reason for this change."); $("edit-note").focus(); return; }
+    S.saving = true;
+    try {
+      await decide(r.code, "correct", { line_id: S.chosen, note });
+      S.editing = false; S.options = []; S.chosen = null;
+      if (S.focus === r.code && S.view === "queue") moveFocus(1, false);
+      render();
+    } finally {
+      S.saving = false;
+    }
   }
 
-  async function bulk(action) {
-    const codes = [...S.selected].filter((c) => { const r = rowByCode(c); return r && r.line_id !== null; });
-    if (!codes.length) { toast("nothing selected has a proposal to " + action); return; }
-    const reply = await api("POST", "/api/decisions/bulk", { codes, action });
+  async function bulk() {
+    if (S.signed) return;
+    const codes = [...S.selected].filter((c) => {
+      const row = rowByCode(c);
+      return row?.mapping.state === "needs_review" && row.line_id && row.status !== "rejected";
+    });
+    if (!codes.length) { toast("Select mappings that are ready to confirm."); return; }
+    const reply = await api("POST", "/api/decisions/bulk", { codes, action: "approve" });
     S.selected.clear();
     const queue = await api("GET", queuePath());
     S.rows = queue.rows;
     S.counts = queueCounts(S.rows);
-    toast(`${reply.applied} account${reply.applied === 1 ? "" : "s"} ${action}d`, true);
+    renderProgress(reply.mapping_progress);
+    toast(reply.applied + " mappings confirmed", true);
     render();
-    if (S.view === "release") await loadRelease();
+    await refreshView();
   }
 
   async function copyTsv() {
-    // Three columns, code / name / proposed line, so a paste into a sheet lines up (B4 item 6).
+    // Preserve the three-column TSV used by account review.
     const lines = [...S.selected].map(rowByCode).filter(Boolean)
-      .map((r) => [r.code, r.name, r.line_title || ""].join("\t"));
+      .map((r) => [r.code, r.name, r.mapping.detailed_line || r.mapping.category].join("\t"));
     const text = lines.join("\n");
     try {
       await navigator.clipboard.writeText(text);
@@ -364,29 +408,105 @@
     S.focus = code;
   }
 
-  // ---------- release view ----------
-  async function showRelease() {
-    S.view = "release";
-    document.body.classList.add("release-open");
-    $("nav-queue").classList.remove("active");
-    $("nav-release").classList.add("active");
-    $("queue-view").classList.add("hidden");
-    $("panel").classList.add("hidden");
-    $("release-view").textContent = "Checking release requirements…";
-    $("release-view").classList.remove("hidden");
+  // ---------- statement views ----------
+  function setView(view) {
+    S.view = view;
+    document.body.classList.toggle("statement-open", view !== "queue");
+    const visible = view === "release" ? S.lastStatement : view;
+    for (const tab of ["queue", "balance", "income"]) {
+      const button = $("nav-" + tab);
+      button.classList.toggle("active", visible === tab);
+      if (visible === tab) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    }
+    $("queue-view").classList.toggle("hidden", view !== "queue");
+    $("panel").classList.toggle("hidden", view !== "queue");
+    $("statement-view").classList.toggle("hidden", view !== "balance" && view !== "income");
+    $("release-view").classList.toggle("hidden", view !== "release");
     renderSelbar();
-    await loadRelease();
   }
 
   function showQueue() {
-    S.view = "queue";
-    document.body.classList.remove("release-open");
-    $("nav-release").classList.remove("active");
-    $("nav-queue").classList.add("active");
-    $("release-view").classList.add("hidden");
-    $("queue-view").classList.remove("hidden");
-    $("panel").classList.remove("hidden");
+    setView("queue");
     render();
+  }
+
+  let statementRequest = 0;
+  async function showStatement(view) {
+    if (!statementsReady()) return;
+    const request = ++statementRequest;
+    S.lastStatement = view;
+    setView(view);
+    $("statement-view").textContent = "Loading statement…";
+    try {
+      const data = await api("GET", "/api/statements");
+      if (request !== statementRequest || S.view !== view) return;
+      renderStatement(data, view);
+    } catch (error) {
+      if (request !== statementRequest || S.view !== view) return;
+      await loadQueue();
+      if (statementsReady()) $("statement-view").textContent = "The statement could not be loaded. Select the tab to try again.";
+      throw error;
+    }
+  }
+
+  function renderStatement(data, view) {
+    const title = view === "balance" ? "Balance Sheet" : "Income Statement";
+    const value = (amount) => esc(moneyText(amount, data.decimal_places));
+    const total = (label, figure, id, emphasis = false) =>
+      `<div id="${id}" class="statement-total ${emphasis ? "emphasis" : ""}"><span>${label}</span><strong class="n">${value(figure.amount)}</strong></div>`;
+    const groups = (section) => data.groups.filter((group) => group.section === section).map((group) => `
+      <details class="statement-group" data-group="${esc(group.id)}">
+        <summary><span>${esc(group.title)}</span><strong class="n">${value(group.amount)}</strong></summary>
+        <div class="statement-accounts"><table>
+          <thead><tr><th scope="col">Code</th><th scope="col">Account</th><th scope="col">Detailed line</th><th scope="col">Balance</th></tr></thead>
+          <tbody>${group.accounts.map((account) => `<tr><td>${esc(account.code)}</td><td>${esc(account.name)}</td><td>${esc(account.line || "—")}</td><td class="n">${value(account.amount)}</td></tr>`).join("")}</tbody>
+        </table></div>
+      </details>`).join("");
+    const result = data.groups.some((group) => group.section === "income" || group.section === "expenses")
+      ? total("Current-year result", data.profit, "current-year-result") : "";
+    const balanced = isZero(data.reconciliation.amount);
+    const reconciliation = `<div id="reconciliation" role="status" class="statement-reconciliation ${balanced ? "balanced" : "out-of-balance"}">
+      <span><strong>${balanced ? "Balanced" : "Out of balance"}</strong> · Reconciliation difference</span>
+      <strong class="n">${value(data.reconciliation.amount)}</strong>
+    </div>`;
+    const balance = `
+      <section class="statement-section"><h2>Assets</h2>
+        ${groups("assets")}${total("Total assets", data.total_assets, "total-assets", true)}
+      </section>
+      <section class="statement-section"><h2>Liabilities and equity</h2>
+        ${groups("liabilities")}${total("Total liabilities", data.total_liabilities, "total-liabilities")}
+        ${groups("equity")}${result}${total("Total equity", data.total_equity, "total-equity")}
+        ${total("Total liabilities and equity", data.total_liabilities_and_equity, "total-liabilities-equity", true)}
+      </section>${reconciliation}`;
+    const profitLabel = data.profit.amount.startsWith("-") && !isZero(data.profit.amount) ? "Net loss" : "Net profit";
+    const incomeGroups = groups("income") + groups("expenses");
+    const income = `<section class="statement-section" aria-label="Income statement totals">
+      ${incomeGroups || '<p class="note">No revenue or expense accounts have a mapped closing balance.</p>'}
+      ${total(profitLabel, data.profit, "net-result", true)}
+    </section>`;
+    const e = S.engagement;
+    const period = view === "balance" ? "As of " + e.period_end : e.period_start + " to " + e.period_end;
+    $("statement-view").innerHTML = `<article class="statement">
+      <header class="statement-header"><div><p>${esc(e.entity)}</p><h1>${title}</h1>
+        <p>${esc(period)} <span class="statement-currency">${esc(data.currency)}</span></p></div>
+        <button id="nav-release" class="btn" type="button">Sign-off and export</button></header>
+      ${view === "balance" ? balance : income}
+    </article>`;
+    $("sb-left").textContent = title;
+  }
+
+  async function refreshView() {
+    if (S.view === "release") await loadRelease();
+    else if (S.view === "balance" || S.view === "income") await showStatement(S.view);
+  }
+
+  // ---------- sign-off and export ----------
+  async function showRelease() {
+    if (!statementsReady()) return;
+    setView("release");
+    $("release-view").textContent = "Checking sign-off requirements…";
+    await loadRelease();
   }
 
   let releaseRequest = 0;
@@ -401,7 +521,6 @@
   function renderRelease() {
     const rel = S.release;
     const view = $("release-view");
-    $("nav-dot").classList.toggle("ready", rel.ready);
     const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "PASS" : "FAIL"}</span><div><div>${esc(g.gate)}</div>${g.details.length ? `<div class="details">${esc(g.details.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
     const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.detail)}</span>${m.acknowledged ? '<span class="chip st-approved">acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large year-over-year moves, or no signed prior period.</div>';
     const exportAgain = S.exportError
@@ -420,7 +539,7 @@
         <span>${esc(row.category.statement || "Unmapped")} / ${esc(row.category.title)}</span>
         <span class="right">${esc(row.net_debit)} ${esc(row.currency)}</span></li>`).join("")}</ul>
       </details>`;
-    view.innerHTML = `<h2>Release · ${esc(S.engagement.entity)} · ${esc(S.engagement.period_end)}</h2>
+    view.innerHTML = `<button id="back-statement" class="btn" type="button">Back to statement</button><h2>Sign-off and export · ${esc(S.engagement.entity)} · ${esc(S.engagement.period_end)}</h2>
       ${categoryTotals}<h3>Gates</h3>${gates}<h3>Year-over-year moves</h3>${moves}<h3>Sign-off</h3>${signoff}`;
   }
 
@@ -437,7 +556,7 @@
     else toast(`signed off; mapping version ${reply.mappings_version}`, true);
     await loadRelease();
     await loadQueue();
-    $("sb-right").textContent = "Signed off · locked";
+    $("sb-right").textContent = "Signed off · read only";
   }
 
   async function exportAgain() {
@@ -451,12 +570,14 @@
 
   // ---------- events ----------
   document.addEventListener("click", guarded(async (ev) => {
-    const t = ev.target.closest("button, .row");
+    const t = ev.target.closest("button:not(.chk), .row");
     if (!t) return;
     if (t.id === "nav-queue") return showQueue();
+    if (t.id === "nav-balance") return showStatement("balance");
+    if (t.id === "nav-income") return showStatement("income");
     if (t.id === "nav-release") return showRelease();
-    if (t.id === "sel-approve") return bulk("approve");
-    if (t.id === "sel-reject") return bulk("reject");
+    if (t.id === "back-statement") return showStatement(S.lastStatement);
+    if (t.id === "sel-approve") return bulk();
     if (t.id === "sel-copy") return copyTsv();
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
@@ -473,6 +594,7 @@
     }
     if (t.classList.contains("row")) {
       const code = t.dataset.code;
+      if (S.focus !== code) S.editing = false;
       if (ev.shiftKey) { S.anchor = S.anchor || S.focus; S.focus = code; moveFocus(0, true); }
       else if (ev.ctrlKey || ev.metaKey) { if (S.selected.has(code)) S.selected.delete(code); else S.selected.add(code); S.focus = code; }
       else if (ev.target.closest(".chk")) { if (S.selected.has(code)) S.selected.delete(code); else S.selected.add(code); S.anchor = code; }
@@ -491,10 +613,11 @@
   document.addEventListener("input", guarded(async (ev) => {
     if (ev.target.id === "pick-q") {
       const q = ev.target.value;
-      const options = await fetchLines(S.focus, q);
-      if (options === null) return; // a newer keystroke's search replaced this one
+      const code = S.focus;
+      const options = await fetchLines(code, q);
+      if (options === null || !S.editing || S.focus !== code) return;
       S.options = options;
-      if (!S.options.some((o) => o.line_id === S.chosen)) { const first = S.options.find((o) => o.violates.length === 0) || S.options[0]; S.chosen = first ? first.line_id : null; }
+      if (!options.some((option) => option.line_id === S.chosen)) S.chosen = null;
       await renderPanel();
       const input = $("pick-q");
       if (input) { input.value = q; input.focus(); input.setSelectionRange(q.length, q.length); }
@@ -519,7 +642,7 @@
       if (ev.target.id === "edit-note" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); return saveEdit(); }
       return;
     }
-    if (S.view !== "queue") return;
+    if (S.view !== "queue" || S.editing) return;
     if (ev.key === "/") { ev.preventDefault(); return $("filter").focus(); }
     if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
       ev.preventDefault();
@@ -527,10 +650,8 @@
       moveFocus(ev.key === "ArrowDown" ? 1 : -1, ev.shiftKey);
       return render();
     }
-    if (S.editing) return;
     const k = ev.key.toLowerCase();
-    if (k === "a") return S.selected.size ? bulk("approve") : act("approve");
-    if (k === "r") return S.selected.size ? bulk("reject") : act("reject");
+    if (k === "a") return S.selected.size ? bulk() : act("approve");
     if (k === "s") return act("skip");
     if (k === "e") { ev.preventDefault(); return openEdit(""); }
     if (k === "c" && (ev.ctrlKey || ev.metaKey) && S.selected.size) { ev.preventDefault(); return copyTsv(); }

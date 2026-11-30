@@ -22,6 +22,22 @@ def _words(text: str) -> str:
     return " " + " ".join(re.findall(r"[^\W_]+", unaccented)) + " "
 
 
+def _single_class_destination(row: TrialBalanceRow, rules: ChartRules) -> MappingDecision | None:
+    chart_class = rules.chart_class(row.account_code)
+    if chart_class is None:
+        return None
+    allowed = rules.lines_by_class.get(chart_class, frozenset())
+    if len(allowed) != 1:
+        return None
+    return MappingDecision(
+        account=AccountRef(code=row.account_code, name=row.account_name),
+        target_line_id=next(iter(allowed)),
+        confidence=1.0,
+        rationale=f"The Lebanese chart specifies one statement line for class {chart_class}.",
+        source=MappingSource.RULE,
+    )
+
+
 def propose_reference(
     tb: TrialBalance, rules: ChartRules, codes: Collection[str]
 ) -> tuple[list[MappingDecision], dict[str, str]]:
@@ -46,6 +62,10 @@ def propose_reference(
         prefix = longest_prefix(code, rules.reference)
         catalog_prefix, catalog_names = rules.lookup_account(code) or (None, ())
         if prefix is None:
+            class_decision = _single_class_destination(rows[0], rules)
+            if class_decision is not None:
+                decisions.append(class_decision)
+                continue
             unresolved[code] = (
                 f"Chart code {catalog_prefix}: {catalog_names[0]}. Choose a statement line."
                 if catalog_names
@@ -64,7 +84,7 @@ def propose_reference(
         review_match = len(names) == 1 and single_name in review_names
         conflict = len(names) != 1 or any(term in name for name in names for term in conflicts)
         catalog_conflict = any(term in name for name in catalog_aliases for term in conflicts)
-        sign = rules.taxonomy.sign_of(rule.line)
+        sign = rule.expected_balance or rules.taxonomy.sign_of(rule.line)
         matches_side = all((row.debit > row.credit) == (sign is Sign.DEBIT) for row in rows)
         provisional = rule.suggest_by_code_for_review and matches_side
         if (

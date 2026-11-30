@@ -19,6 +19,7 @@ from auditor_ai.mapping import FIRST_SIGHT_FLAG, RULE_PREFIX, ChartRules
 from auditor_ai.review import ReviewAction, ReviewSession
 from auditor_ai.statements import triage_all
 from auditor_ai.statements.categories import CATEGORIES, AccountClassification
+from auditor_ai.statements.presentation import MappingSummary
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.queue import (
     AmountView,
@@ -217,6 +218,13 @@ def row(code: str, confidence: float | None, hard: int = 0) -> QueueRow:
             chart_name=None,
             category=CATEGORIES["category.revenues"],
             source="automatic",
+        ),
+        mapping=MappingSummary(
+            state="needs_review",
+            statement="Income Statement",
+            category="Revenues",
+            detailed_line="Revenue",
+            required=True,
         ),
     )
 

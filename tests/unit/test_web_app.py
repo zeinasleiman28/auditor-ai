@@ -130,6 +130,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/engagement", None),
     ("GET", "/api/queue", None),
     ("GET", "/api/statement-totals", None),
+    ("GET", "/api/statements", None),
     ("GET", "/api/accounts/411", None),
     ("GET", "/api/accounts/411/lines", None),
     ("POST", "/api/accounts/411/decision", {"action": "skip"}),
@@ -173,7 +174,7 @@ def test_every_api_route_needs_the_token(
     right = bare.request(method, path, json=body, headers={TOKEN_HEADER: state.token})
     assert right.status_code not in (401, 403), right.text
     if method == "GET":
-        assert right.status_code == 200
+        assert right.status_code == (409 if path == "/api/statements" else 200)
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[r[1] for r in ROUTES])
@@ -608,13 +609,17 @@ def test_no_amount_in_any_json_response_is_a_number(client: TestClient) -> None:
     for body in bodies:
         for path, value in _walk(body):
             leaf = path.rsplit(".", 1)[-1]
-            if leaf in ("debit", "credit"):
+            if leaf in ("debit", "credit", "closing"):
                 assert isinstance(value, str), path
                 seen_amounts += 1
             elif isinstance(value, float):
                 assert leaf == "confidence", path
             elif isinstance(value, int) and not isinstance(value, bool):
-                assert leaf in ("hard_flags", "notes_count", "applied") or ".counts." in path, path
+                assert (
+                    leaf in ("hard_flags", "notes_count", "applied")
+                    or ".counts." in path
+                    or ".mapping_progress." in path
+                ), path
     assert seen_amounts > 0
 
 

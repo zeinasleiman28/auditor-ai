@@ -26,14 +26,24 @@ categories, and classes 8–9 stay unmapped. The app also suggests exact
 statement lines from its chart rules. Direct CLI runs can select that mode
 with `--chart-map`.
 
-Use **Assign line** or **Edit** to choose a statement category or exact line.
-Use **Reset to automatic** to restore the default. Overrides save immediately
-for the company. Use the same **Company ID** across uploads to keep their
-overrides together if filenames change or companies share a display name.
-**Release → Draft category totals** shows live totals per currency, using
-debits minus credits. Category choices feed the draft totals. The sign-off
-checks still require exact statement lines.
-The signed workbook is written under `data/private/exports/`. Stop with Ctrl+C.
+Open the review to see **Account Mapping**, with filters for mapped accounts,
+accounts that need review, and accounts that need a statement assignment. Use
+**Edit mapping** to choose a category or detailed line and **Reset to automatic**
+to restore the default. Overrides and confirmations save immediately for the
+company. Use the same **Company ID** across uploads to keep their overrides
+together if filenames change or companies share a display name.
+
+**Balance Sheet** and **Income Statement** unlock when all nonzero posting
+accounts have complete mappings. Expand any category to see its accounts.
+Changes are reflected in both statements. This workflow uses local rules and
+works without a Claude key. It requires a single reporting currency. An
+upload that combines a booked current-year result with open income or expense
+balances needs a pre-closing or fully closed trial balance.
+
+Choose **Sign-off and export** from either statement to run the existing
+sign-off checks and save a signed workbook. Those checks require detailed
+statement lines. The workbook is written under `data/private/exports/`.
+Stop with Ctrl+C.
 
 ## Setup
 
@@ -124,7 +134,7 @@ signed, 2 the file could not be read, 3 usage.
 
 ## Review in the browser
 
-`serve` runs the same pipeline as `review` and then opens the review queue in
+`serve` runs the same pipeline as `review` and then opens Account Mapping in
 your browser ([ADR 0007](docs/adr/0007-web-review-ui-is-a-thin-layer.md)):
 
 ```sh
@@ -136,10 +146,10 @@ uv run auditor-ai serve data/synthetic/tb_small_usd.csv \
 It prints one line, `Review queue: http://127.0.0.1:8765/#token=...`, and opens
 it (`--no-browser` to only print it). The token after `#` is this run's key: the
 page sends it with every request, nothing without it is answered, and the server
-listens on this machine only. Keys: ↑ ↓ move, A approve, R reject, E edit (pick a
-line, type a note), S skip, Shift+↑/↓ select several, Esc close. The Release
-view shows every gate, lists large year-over-year moves to acknowledge, and
-enables the sign-off form once everything passes. Signing off saves the
+listens on this machine only. Use ↑ and ↓ to move, A to confirm, E to edit,
+S to skip, Shift+↑/↓ to select several, and Esc to close. The optional
+**Sign-off and export** view shows the release checks and large year-over-year
+moves to acknowledge. Signing off saves the
 mappings, the statements and the sign-off record exactly as the terminal
 `review` does, exports the workbook when `--export` was given, and locks the
 session. Stop the server with Ctrl+C; one process serves one trial balance for

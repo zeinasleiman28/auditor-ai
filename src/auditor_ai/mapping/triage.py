@@ -2,7 +2,8 @@
 
 Hard rule violations, an unknown or non-leaf target, low confidence, a balance
 opposite to the line's normal side (a contra account?), a code outside the
-chart, and material balances always go to review. Flags a proposer attached
+chart, and material balances go to review. Materiality alone is informational
+for an exact deterministic match. Flags a proposer attached
 (for example "account name changed since last period") are kept and added to:
 a proposer can push a mapping toward review, never away from it. A human
 decision is never overridden.
@@ -13,7 +14,7 @@ from decimal import Decimal
 
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain import MappingDecision, MappingSource, MappingStatus, TrialBalanceRow
-from auditor_ai.mapping.rules import ChartRules
+from auditor_ai.mapping.rules import ChartRules, longest_prefix
 from auditor_ai.taxonomy import Sign
 
 RULE_PREFIX = "RULE: "
@@ -57,8 +58,15 @@ def review_flags(
         flags.append(f"low confidence ({decision.confidence:.2f})")
     net = row.debit - row.credit
     sign = rules.taxonomy.sign_of(decision.target_line_id)
+    unexpected = "balance is opposite to the line's normal side (contra account?)"
+    if decision.source is MappingSource.RULE and decision.confidence == 1:
+        prefix = longest_prefix(row.account_code, rules.reference)
+        reference = rules.reference.get(prefix) if prefix is not None else None
+        if reference and reference.line == decision.target_line_id and reference.expected_balance:
+            sign = reference.expected_balance
+            unexpected = "balance is opposite to the standard account's normal side"
     if (sign is Sign.DEBIT and net < 0) or (sign is Sign.CREDIT and net > 0):
-        flags.append("balance is opposite to the line's normal side (contra account?)")
+        flags.append(unexpected)
     if total_debit > 0 and abs(net) / total_debit >= policy.material_share:
         flags.append("material balance")
     return flags
@@ -92,7 +100,14 @@ def triage(
             f"{RULE_PREFIX}{v}" for v in rules.violations(row.account_code, decision.target_line_id)
         ]
         flags += review_flags(row, decision, total_debit, rules, policy)
-    status = MappingStatus.NEEDS_REVIEW if flags else MappingStatus.AUTO_PASSED
+    material_only = (
+        decision.source is MappingSource.RULE
+        and decision.confidence == 1
+        and flags == ["material balance"]
+    )
+    status = (
+        MappingStatus.NEEDS_REVIEW if flags and not material_only else MappingStatus.AUTO_PASSED
+    )
     # Re-validate rather than model_copy(update=...), which would skip validation.
     return MappingDecision.model_validate(
         {**decision.model_dump(), "status": status, "flags": tuple(flags)}

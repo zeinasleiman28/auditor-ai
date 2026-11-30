@@ -17,6 +17,7 @@ from auditor_ai.mapping import RULE_PREFIX, ChartRules
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review import ReviewSession
 from auditor_ai.statements.categories import CATEGORIES, AccountClassification
+from auditor_ai.statements.presentation import GROUP_BY_ID, MappingSummary
 
 
 class QueueStatus(StrEnum):
@@ -38,6 +39,10 @@ class AmountView:
     debit: str
     credit: str
 
+    @property
+    def closing(self) -> str:
+        return _text(Decimal(self.debit) - Decimal(self.credit))
+
 
 @dataclass(frozen=True)
 class QueueRow:
@@ -56,6 +61,7 @@ class QueueRow:
     rationale: str | None
     abstain_reason: str | None
     classification: AccountClassification
+    mapping: MappingSummary
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,7 @@ def build_queue(
         )
     rows = []
     classifications = session.classifications()
+    statement_state = session.statement_review(classifications)
     for code, pairs in sides.items():
         decision = by_code.get(code)
         if (
@@ -128,6 +135,7 @@ def build_queue(
                 ),
                 abstain_reason=session.abstained.get(code),
                 classification=classifications[code],
+                mapping=statement_state.assignments[code].summary,
             )
         )
     return rows
@@ -197,9 +205,15 @@ def line_options(
         LineOption(line_id, lines[line_id].title, tuple(rules.violations(code, line_id)))
         for line_id in session.leaf_lines(q)
     ]
+    categories = []
     if include_categories:
         for category in CATEGORIES.values():
+            if (
+                category.statement is not None
+                and category.id.removeprefix("category.") not in GROUP_BY_ID
+            ):
+                continue
             title = f"{category.statement or 'Unmapped'} / {category.title}"
             if q.casefold() in title.casefold() or q.casefold() in category.id:
-                options.append(LineOption(category.id, title, ()))
-    return options
+                categories.append(LineOption(category.id, title, ()))
+    return categories + options

@@ -7,7 +7,7 @@ produces the sign-off once every gate passes. Exact mapping changes use
 ``MappingDecision`` validation. User overrides and resets are stored separately.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -43,6 +43,7 @@ from auditor_ai.statements.categories import (
     category_totals,
     classify_accounts,
 )
+from auditor_ai.statements.presentation import StatementReview, statement_review
 from auditor_ai.taxonomy import Taxonomy
 
 _RATIONALE = TypeAdapter(Rationale)
@@ -152,16 +153,16 @@ class ReviewSession:
         status = (
             MappingStatus.APPROVED if action is ReviewAction.APPROVE else MappingStatus.REJECTED
         )
-        self._set(
-            code,
-            MappingDecision.model_validate(
-                {
-                    **current.model_dump(),
-                    "status": status,
-                    "rationale": f"{current.rationale} [{action.value}d by {self.reviewer}]"[:1000],
-                }
-            ),
+        decision = MappingDecision.model_validate(
+            {
+                **current.model_dump(),
+                "status": status,
+                "rationale": f"{current.rationale} [{action.value}d by {self.reviewer}]"[:1000],
+            }
         )
+        if action is ReviewAction.APPROVE:
+            self._save_override(code, decision.target_line_id, decision.rationale)
+        self._set(code, decision)
         return []
 
     def correct(self, code: str, line_id: str, note: str) -> list[str]:
@@ -263,6 +264,22 @@ class ReviewSession:
 
     def category_totals(self) -> tuple[CategoryTotal, ...]:
         return category_totals(self.tb, self.classifications())
+
+    def statement_review(
+        self, classifications: Mapping[str, AccountClassification] | None = None
+    ) -> StatementReview:
+        return statement_review(
+            self.tb,
+            self.taxonomy,
+            self.decisions,
+            classifications=self.classifications() if classifications is None else classifications,
+            overrides=self.overrides,
+            declined_codes={
+                code
+                for code, reason in self.abstained.items()
+                if reason.startswith("Standard code")
+            },
+        )
 
     def draft_statements(self) -> FinancialStatements | None:
         """Compute current detailed lines, including proposals, before release gates."""

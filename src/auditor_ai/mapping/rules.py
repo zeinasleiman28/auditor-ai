@@ -36,7 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapte
 from auditor_ai.config import Settings, get_settings
 from auditor_ai.domain.mapping import QuotedLineId
 from auditor_ai.domain.text import QuotedLabel, QuotedStr
-from auditor_ai.taxonomy import Taxonomy, TaxonomyStatus, UniqueKeySafeLoader
+from auditor_ai.taxonomy import Sign, Taxonomy, TaxonomyStatus, UniqueKeySafeLoader
 
 CHARTS_SUBDIR = "charts"
 """Folder under ``Settings.taxonomy_dir`` that holds the chart rule files."""
@@ -93,6 +93,8 @@ class ReferenceRule(BaseModel):
     """Exact alternative labels that share the destination and require review."""
     suggest_by_code_for_review: bool = False
     review_reason: QuotedLabel | None = None
+    expected_balance: Sign | None = None
+    """Normal account balance when it differs from the destination line (a contra account)."""
 
 
 class ChartSpec(BaseModel):

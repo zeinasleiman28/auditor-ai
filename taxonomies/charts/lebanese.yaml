@@ -119,10 +119,12 @@ reference:
     names: ["vehicle", "vehicles", "car", "cars", "transport equipment", "véhicules", "matériel de transport", "آليات النقل"]
   "281":
     meaning: "Accumulated amortisation of other intangible assets"
+    expected_balance: credit
     line: "sofp.intangible_assets_and_goodwill"
     names: ["accumulated amortisation", "accumulated amortization", "amortissement", "استهلاكات"]
   "282":
     meaning: "Accumulated depreciation of tangible assets"
+    expected_balance: credit
     line: "sofp.property_plant_and_equipment"
     names: ["accumulated depreciation", "acc depreciation", "acc dep", "deprec", "depreciation", "amortissement", "استهلاكات"]
     conflicts: ["depreciation expense"]

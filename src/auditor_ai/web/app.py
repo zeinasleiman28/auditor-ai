@@ -38,6 +38,7 @@ from auditor_ai.review import (
 )
 from auditor_ai.statements import FinancialStatements, ReleaseResult
 from auditor_ai.statements.categories import AccountClassification, CategoryTotal
+from auditor_ai.statements.presentation import MappingProgress, MappingSummary, StatementView
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.queue import (
@@ -102,6 +103,7 @@ class AmountOut(BaseModel):
     currency: str
     debit: str
     credit: str
+    closing: str
 
 
 class RowOut(BaseModel):
@@ -121,6 +123,7 @@ class RowOut(BaseModel):
     rationale: str | None
     abstain_reason: str | None
     classification: AccountClassification
+    mapping: MappingSummary
 
 
 class EventOut(BaseModel):
@@ -144,6 +147,7 @@ class EngagementOut(BaseModel):
     file_name: str
     counts: dict[str, int]
     propose_summary: str
+    mapping_progress: MappingProgress
     signed: bool
     empty_reason: str | None
     """Why no account has a proposal (and what to do), or None once anything was proposed."""
@@ -179,6 +183,7 @@ class StatementTotalsOut(BaseModel):
 
 
 class DecisionOut(StatementTotalsOut):
+    mapping_progress: MappingProgress
     row: RowOut
     counts: dict[str, int]
     warnings: tuple[str, ...] = ()
@@ -192,6 +197,7 @@ class BulkIn(BaseModel):
 
 
 class BulkOut(StatementTotalsOut):
+    mapping_progress: MappingProgress
     applied: int
     counts: dict[str, int]
 
@@ -343,6 +349,7 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 file_name=state.file_name,
                 counts=tally(),
                 propose_summary=state.propose_summary,
+                mapping_progress=state.session.statement_review().progress,
                 signed=state.signed is not None,
                 empty_reason=empty_queue_reason(
                     rows(), agent_ran=state.agent_ran, saved_found=state.saved_found
@@ -355,6 +362,17 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             return QueueOut(
                 rows=tuple(RowOut.model_validate(r) for r in rows(include_dormant=include_dormant))
             )
+
+    @api.get("/statements")
+    def statements() -> StatementView:
+        with state.lock:
+            review = state.session.statement_review()
+            view = review.view()
+            if view is None:
+                raise HTTPException(
+                    409, review.progress.blocker or "Finish mapping the remaining accounts."
+                )
+            return view
 
     @api.get("/statement-totals")
     def statement_totals() -> StatementTotalsOut:
@@ -408,6 +426,7 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             record(body.action, code, old, current_line(code), body.note)
             return DecisionOut(
                 row=RowOut.model_validate(row_for(code)),
+                mapping_progress=state.session.statement_review().progress,
                 counts=tally(),
                 warnings=tuple(warnings),
                 category_totals=state.session.category_totals(),
@@ -433,6 +452,7 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 record(body.action, code, old, current_line(code), None)
             return BulkOut(
                 applied=len(codes),
+                mapping_progress=state.session.statement_review().progress,
                 counts=tally(),
                 category_totals=state.session.category_totals(),
                 detailed_draft=state.session.draft_statements(),

@@ -45,6 +45,21 @@ _DEFAULTS = {
 }
 _UNMAPPED = Category(id="category.unmapped", statement=None, title="Unmapped")
 CATEGORIES = {category.id: category for category in (*_DEFAULTS.values(), _UNMAPPED)}
+# Specific balance sheet groups can be selected when the general chart class is too broad.
+CATEGORIES.update(
+    {
+        f"category.{key}": Category(id=f"category.{key}", statement="Balance Sheet", title=title)
+        for key, title in (
+            ("receivables", "Receivables"),
+            ("banks_cash", "Banks and cash"),
+            ("other_assets", "Other assets"),
+            ("equity", "Shareholders' equity"),
+            ("long_term_liabilities", "Long-term liabilities"),
+            ("payables", "Payables"),
+            ("other_liabilities", "Other liabilities"),
+        )
+    }
+)
 _FINANCIAL_LINES = frozenset(
     {
         "sofp.cash_and_cash_equivalents",

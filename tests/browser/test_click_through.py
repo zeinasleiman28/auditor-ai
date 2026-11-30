@@ -1,9 +1,4 @@
-"""docs/week-plan.md Step B4, the ten items, assertion for assertion, in a real browser.
-
-The seeded server is one session: the tests run in file order and build on each other, as
-the click-through does (approve one, correct one, reject one, select two, release, sign off).
-Run with ``uv run pytest -m browser tests/browser -q``.
-"""
+"""Browser checks for account mapping and optional sign-off in an existing review."""
 
 import re
 import shutil
@@ -12,6 +7,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from openpyxl import Workbook
+
+from auditor_ai.synthetic import load_truth
 
 playwright_errors = pytest.importorskip("playwright._impl._errors")
 
@@ -64,7 +62,7 @@ def click_row(page: Any, code: str) -> None:
     page.wait_for_selector(f'#panel .p-title .code:text-is("{code}")')
 
 
-# 1. Landing tab is needs_review; counts on the tabs add up to the account total.
+# 1. Account Mapping opens with every account visible.
 
 
 @pytest.mark.parametrize("which", ["cli_server", "seeded_server"])
@@ -73,13 +71,17 @@ def test_01_landing_tab_shows_actionable_accounts_and_counts_add_up(
 ) -> None:
     served: Served = request.getfixturevalue(which)
     open_queue(page, served)
-    expected = "unproposed" if which == "cli_server" else "needs_review"
-    assert page.get_attribute("#tabs .tab.active", "data-tab") == expected
+    assert page.get_attribute("#tabs .tab.active", "data-tab") == "all"
+    assert page.locator("nav button").all_text_contents() == [
+        "Account Mapping",
+        "Balance Sheet",
+        "Income Statement",
+    ]
     counts = tab_counts(page)
     total = counts.pop("all")
     assert total == 19
     assert sum(counts.values()) == total
-    assert page.locator("#rows .row").count() == counts[expected]
+    assert page.locator("#rows .row").count() == total
 
 
 # 2. ↓ moves focus; the panel follows; the amounts show the currency code after the number.
@@ -104,84 +106,51 @@ def test_02_arrow_down_moves_focus_and_the_panel_follows(page: Any, seeded_serve
         assert amount.query_selector(".n + .ccy") is not None
 
 
-# 3. A on one row → it moves to approved, count changes by one.
-
-
-def test_03_a_approves_the_focused_row_and_the_counts_move_by_one(
-    page: Any, seeded_server: Served
-) -> None:
+def test_03_a_confirms_the_focused_mapping(page: Any, seeded_server: Served) -> None:
     open_queue(page, seeded_server)
+    select_tab(page, "needs_review")
     before = tab_counts(page)
     code = focused_code(page)
     page.keyboard.press("a")
-    wait_toast(page, f"{code}: approve")
-    page.wait_for_function(
-        "n => +document.querySelector('#tabs .tab[data-tab=\"approved\"] b').textContent === n",
-        arg=before["approved"] + 1,
-    )
+    wait_toast(page, "Mapping confirmed")
+    page.wait_for_selector(f'#rows .row[data-code="{code}"]', state="detached")
     after = tab_counts(page)
-    assert after["approved"] == before["approved"] + 1
+    assert after["mapped"] == before["mapped"] + 1
     assert after["needs_review"] == before["needs_review"] - 1
-    assert page.query_selector(f'#rows .row[data-code="{code}"]') is None  # left this tab
-    select_tab(page, "approved")
-    assert page.query_selector(f'#rows .row[data-code="{code}"]') is not None
-
-
-# 4. E → line picker; a wrong-class line is greyed with a reason; save without a note is
-#    refused; save with a note → status approved, source human, History shows old → new.
+    select_tab(page, "mapped")
+    assert page.locator(f'#rows .row[data-code="{code}"] .chip').inner_text() == "Manually mapped"
 
 
 def test_04_e_opens_the_picker_and_a_correction_needs_a_note(
     page: Any, seeded_server: Served
 ) -> None:
     open_queue(page, seeded_server)
-    code = focused_code(page)
-    old_line = page.inner_text(f'#rows .row[data-code="{code}"] .cell.line').strip()
+    click_row(page, "701")
     page.keyboard.press("e")
     page.wait_for_selector("#pick-q")
-    greyed = page.query_selector_all("#panel .popt.violates")
-    assert greyed, "no line is greyed for this account"
-    assert greyed[0].get_attribute("title")  # the rule it violates, as the reason
+    warning = page.locator("#panel .popt .tag:text-is('Check classification')").first
+    assert warning.count()
+    new_line = "pl.revenue"
+    page.locator(f'#panel [data-line="{new_line}"]').click()
     page.click('button[data-act="save-edit"]')
-    wait_toast(page, "needs a note")
-    assert page.query_selector("#edit-note") is not None  # still editing
-    page.fill("#edit-note", "checked against the ledger")  # the note first, then the line
-    allowed = page.query_selector("#panel .popt:not(.violates)")
-    assert allowed is not None
-    new_line = allowed.get_attribute("data-line")
-    allowed.click()
-    page.wait_for_selector(f'#panel .popt.chosen[data-line="{new_line}"]')
-    assert page.input_value("#edit-note") == "checked against the ledger"  # not blanked
+    wait_toast(page, "Enter a reason")
+    page.fill("#edit-note", "checked against the ledger")
     page.click('button[data-act="save-edit"]')
-    wait_toast(page, f"{code}: correct")
-    select_tab(page, "approved")
-    click_row(page, code)
-    assert page.text_content(f'#rows .row[data-code="{code}"] .chip').strip() == "approved"
-    why = page.inner_text("#panel .kv")
-    assert "human" in why
+    wait_toast(page, "Mapping saved")
+    click_row(page, "701")
+    assert page.locator('#rows .row[data-code="701"] .chip').inner_text() == "Manually mapped"
+    page.click("#panel .account-notes summary")
     history = page.inner_text("#panel .hist")
-    assert "CORRECT" in history
-    assert "→" in history
     assert new_line in history
     assert "checked against the ledger" in history
-    assert old_line != page.inner_text(f'#rows .row[data-code="{code}"] .cell.line').strip()
 
 
-# 5. R on one row → rejected.
-
-
-def test_05_r_rejects_the_focused_row(page: Any, seeded_server: Served) -> None:
+def test_05_partial_mapping_keeps_statement_tabs_disabled(page: Any, seeded_server: Served) -> None:
     open_queue(page, seeded_server)
-    before = tab_counts(page)
-    code = focused_code(page)
-    page.keyboard.press("r")
-    wait_toast(page, f"{code}: reject")
-    page.wait_for_function(
-        "n => +document.querySelector('#tabs .tab[data-tab=\"rejected\"] b').textContent === n",
-        arg=before["rejected"] + 1,
-    )
-    select_tab(page, "rejected")
-    assert page.text_content(f'#rows .row[data-code="{code}"] .chip').strip() == "rejected"
+    assert page.locator("#nav-balance").is_disabled()
+    assert page.locator("#nav-income").is_disabled()
+    assert "To unlock both statements" in page.inner_text("#progress-message")
+    assert page.locator("nav #nav-release").count() == 0
 
 
 # 6. Shift+↓ selects two rows → the selection bar appears; Copy as TSV → three columns.
@@ -206,7 +175,7 @@ def test_06_shift_down_selects_two_rows_and_copies_three_tsv_columns(
     page.wait_for_selector("#selbar.hidden", state="attached")  # hidden again
 
 
-# 7. Release: gates show PASS/FAIL with details; mapping_coverage FAILS; fix; all PASS.
+# 7. Complete the account mappings, open the statements, and check the optional gates.
 
 
 def gate_chips(page: Any) -> dict[str, str]:
@@ -218,51 +187,43 @@ def gate_chips(page: Any) -> dict[str, str]:
     return chips
 
 
-def test_07_release_gates_fail_then_pass_after_the_fixes(page: Any, seeded_server: Served) -> None:
+def test_07_statement_views_unlock_before_signoff(page: Any, seeded_server: Served) -> None:
     open_queue(page, seeded_server)
-    page.click("#nav-release")
-    chips = gate_chips(page)
-    assert set(chips.values()) <= {"PASS", "FAIL"}
-    assert chips["mapping_coverage"] == "FAIL"
-    details = page.inner_text("#release-view .gates")
-    assert "unmapped account" in details
-    page.click("#nav-queue")
-    page.wait_for_selector("#rows .row, #rows .empty-state")
-    # Approve everything still open, then map the rejected and the unproposed accounts by hand.
-    for tab in ("needs_review", "rejected", "unproposed"):
-        select_tab(page, tab)
-        while page.query_selector("#rows .row") is not None:
-            code = focused_code(page)
-            if tab == "needs_review":
-                page.keyboard.press("a")
-                wait_toast(page, f"{code}: approve")
-            else:
-                page.keyboard.press("e")
-                page.wait_for_selector("#pick-q")
-                page.fill("#edit-note", "mapped by hand during the click-through")
-                allowed = page.query_selector("#panel .popt:not(.violates)")
-                assert allowed is not None
-                chosen = allowed.get_attribute("data-line")
-                allowed.click()
-                page.wait_for_selector(f'#panel .popt.chosen[data-line="{chosen}"]')
-                assert page.input_value("#edit-note") == "mapped by hand during the click-through"
-                page.click('button[data-act="save-edit"]')
-                wait_toast(page, f"{code}: correct")
-            page.wait_for_selector(f'#rows .row[data-code="{code}"]', state="detached")
+    truth = load_truth(REPO / "data" / "synthetic" / "tb_small_usd.truth.yaml").mappings
+    select_tab(page, "needs_review")
+    while page.locator("#rows .row").count():
+        code = focused_code(page)
+        confirm = page.locator('#panel [data-act="approve"]')
+        # Wait for the asynchronous details panel to catch up with the table.
+        click_row(page, code)
+        if confirm.count():
+            confirm.click()
+            wait_toast(page, "Mapping confirmed")
+        else:
+            page.click('#panel [data-act="edit"]')
+            page.locator(f'#panel [data-line="{truth[code]}"]').click()
+            page.fill("#edit-note", "Checked against the ledger")
+            page.click('#panel [data-act="save-edit"]')
+            wait_toast(page, "Mapping saved")
+        page.wait_for_selector(f'#rows .row[data-code="{code}"]', state="detached")
+    assert page.locator("#nav-balance").is_enabled()
+    assert page.locator("#nav-income").is_enabled()
+    page.click("#nav-balance")
+    page.wait_for_selector("#total-assets")
+    assert "Balanced" in page.inner_text("#reconciliation")
     page.click("#nav-release")
     chips = gate_chips(page)
     assert set(chips.values()) == {"PASS"}, chips
-    page.wait_for_selector("#nav-dot.ready")
 
 
-# 8. Sign-off: wrong name → refused; right name + checkbox → three paths; the UI locks;
-#    pressing A now does nothing but a toast "already signed off".
+# 8. Sign-off validates the reviewer, saves the files, and locks editing.
 
 
 def test_08_sign_off_refuses_a_wrong_name_then_locks_the_session(
     page: Any, seeded_server: Served
 ) -> None:
     open_queue(page, seeded_server)
+    page.click("#nav-balance")
     page.click("#nav-release")
     page.wait_for_selector("#so-button:not([disabled])")
     page.fill("#so-name", "Someone Else")
@@ -277,14 +238,13 @@ def test_08_sign_off_refuses_a_wrong_name_then_locks_the_session(
     assert "mappings:" in paths
     assert "statements:" in paths
     assert "sign-off:" in paths
-    assert page.inner_text("#sb-right").strip() == "Signed off · locked"
+    assert page.inner_text("#sb-right").strip() == "Signed off · read only"
     page.click("#nav-queue")
     select_tab(page, "all")
     page.wait_for_selector("#rows .row.focused")
-    assert page.query_selector('#panel button[data-act="approve"][disabled]') is not None
+    page.wait_for_selector('#panel button[data-act="edit"][disabled]')
     before = tab_counts(page)
     page.keyboard.press("a")
-    wait_toast(page, "already signed off")
     assert tab_counts(page) == before
 
 
@@ -332,5 +292,118 @@ def test_phone_layout_keeps_accounts_and_actions_in_view(page: Any, cli_server: 
     assert page.locator("#rows .row").first.bounding_box()["height"] > 0
     assign.click()
     page.locator("#pick-q").wait_for()
-    page.click("#nav-release")
-    page.locator("#release-view .gates").wait_for()
+    assert page.locator("#nav-balance").is_disabled()
+
+
+def import_workbook(page: Any, server: Served, path: Path, company: str) -> None:
+    page.goto(server.url)
+    page.locator("details > summary").click()
+    page.fill("#year", "2025")
+    page.fill("#company_id", company)
+    page.locator("#file").set_input_files(path)
+    page.click("#import")
+    page.get_by_role("link", name="Open review").click()
+    page.wait_for_selector("#rows .row")
+
+
+def edit_mapping(page: Any, code: str, target: str) -> None:
+    click_row(page, code)
+    page.get_by_role("button", name="Edit mapping").click()
+    page.locator(f'#panel [data-line="{target}"]').click()
+    page.fill("#edit-note", "Checked the posting against the ledger.")
+    page.get_by_role("button", name="Save mapping").click()
+    wait_toast(page, "Mapping saved")
+
+
+@pytest.fixture
+def statement_workbook(tmp_path: Path) -> Path:
+    path = tmp_path / "trial-balance.xlsx"
+    workbook = Workbook()
+    ledger = workbook.active
+    ledger.append(("Account code", "Account name", "Debit", "Credit", "Currency"))
+    for row in (
+        ("2", "Fixed assets rollup", 800, 0),
+        ("224001", "Industrial machinery", 1000, 0),
+        ("282001", "Accumulated depreciation", 0, 200),
+        ("101001", "Share capital", 0, 700),
+        ("701001", "Sales", 0, 300),
+        ("62615001", "Office telephone", 100, 0),
+        ("801001", "Special account", 100, 0),
+    ):
+        ledger.append((*row, "USD"))
+    workbook.save(path)
+    workbook.close()
+    return path
+
+
+def confirm_pending_mappings(page: Any) -> None:
+    select_tab(page, "needs_review")
+    while page.locator("#rows .row").count():
+        code = focused_code(page)
+        click_row(page, code)
+        page.get_by_role("button", name="Confirm mapping").click()
+        page.wait_for_selector(f'#rows .row[data-code="{code}"]', state="detached")
+
+
+def test_excel_upload_statements_recalculate_and_company_override_survives_restart(
+    page: Any, upload_server: Any, statement_workbook: Path
+) -> None:
+    path = statement_workbook
+
+    with upload_server() as first:
+        import_workbook(page, first, path, "machine-shop")
+        assert page.locator("#nav-queue").get_attribute("aria-current") == "page"
+        assert page.locator("#nav-balance").is_disabled()
+        assert page.locator("#nav-income").is_disabled()
+        assert page.locator('#rows [data-code="2"]').count() == 0
+        assert (
+            page.locator('#rows [data-code="224001"] .chip').inner_text() == "Automatically mapped"
+        )
+        assert (
+            page.locator('#rows [data-code="282001"] .chip').inner_text() == "Automatically mapped"
+        )
+        select_tab(page, "unmapped")
+        assert page.locator("#rows .row").count() == 1
+        edit_mapping(page, "801001", "category.expenses")
+        confirm_pending_mappings(page)
+
+        assert "6 of 6 required accounts mapped" in page.inner_text("#progress-count")
+        assert page.locator("#nav-balance").is_enabled()
+        assert page.locator("#nav-income").is_enabled()
+        page.click("#nav-balance")
+        assert page.inner_text("#total-assets .n") == "800.00"
+        assert page.inner_text("#total-liabilities-equity .n") == "800.00"
+        assert page.inner_text("#reconciliation .n") == "0.00"
+        assert page.locator('[data-group="inventory"]').count() == 0
+        page.locator('[data-group="fixed_assets"] summary').click()
+        assert "(200.00)" in page.inner_text('[data-group="fixed_assets"] tr:has-text("282001")')
+        assert "1,000.00" in page.inner_text('[data-group="fixed_assets"] tr:has-text("224001")')
+        page.click("#nav-income")
+        assert page.inner_text("#net-result .n") == "100.00"
+
+        page.click("#nav-queue")
+        select_tab(page, "all")
+        edit_mapping(page, "224001", "category.expenses")
+        page.click("#nav-balance")
+        assert page.inner_text("#total-assets .n") == "(200.00)"
+        assert page.inner_text("#total-liabilities-equity .n") == "(200.00)"
+        page.click("#nav-income")
+        assert page.inner_text("#net-result .n") == "(900.00)"
+        page.goto("about:blank")
+
+    with upload_server() as restarted:
+        import_workbook(page, restarted, path, "machine-shop")
+        assert page.locator('#rows [data-code="224001"] .chip').inner_text() == "Manually mapped"
+        page.click("#nav-income")
+        assert page.inner_text("#net-result .n") == "(900.00)"
+        page.click("#nav-queue")
+        click_row(page, "224001")
+        page.get_by_role("button", name="Reset to automatic").click()
+        wait_toast(page, "Automatic mapping restored")
+        page.click("#nav-income")
+        assert page.inner_text("#net-result .n") == "100.00"
+
+        import_workbook(page, restarted, path, "unrelated-company")
+        assert page.locator("#nav-income").is_disabled()
+        assert page.locator('#rows [data-code="801001"] .chip').inner_text() == "Unmapped"
+        page.goto("about:blank")
