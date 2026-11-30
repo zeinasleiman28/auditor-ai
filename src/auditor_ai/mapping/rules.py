@@ -63,6 +63,7 @@ class ClassRule(BaseModel):
 
 
 AccountPrefix = Annotated[QuotedStr, StringConstraints(pattern=r"^[0-9]{2,12}$")]
+AccountNames = Annotated[tuple[QuotedLabel, ...], Field(min_length=1)]
 
 
 class ReferenceRule(BaseModel):
@@ -90,6 +91,7 @@ class ChartSpec(BaseModel):
     """The taxonomy whose line ids the rules use."""
     classes: dict[ChartClass, ClassRule] = Field(min_length=1)
     reference: dict[AccountPrefix, ReferenceRule] = Field(default_factory=dict)
+    account_names: dict[AccountPrefix, AccountNames] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,7 @@ class ChartRules:
     sections_by_class: Mapping[str, frozenset[str]]
     lines_by_class: Mapping[str, frozenset[str]]
     reference: Mapping[str, ReferenceRule] = field(default_factory=dict)
+    account_names: Mapping[str, AccountNames] = field(default_factory=dict)
 
     @classmethod
     def load(
@@ -140,7 +143,7 @@ class ChartRules:
                 raise ChartRulesError(
                     f"reference code {code!r} has invalid destination {entry.line!r}"
                 )
-        return replace(rules, reference=spec.reference)
+        return replace(rules, reference=spec.reference, account_names=spec.account_names)
 
     @classmethod
     def for_taxonomy(

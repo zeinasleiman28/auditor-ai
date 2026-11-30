@@ -81,3 +81,24 @@ def test_postage_and_telecom_suggestion_requires_function_review() -> None:
     (decision,), _ = propose_reference(tb, rules, {"62615001"})
     assert decision.target_line_id == "pl.administrative_expense"
     assert decision.flags == ("Confirm these external services support administration.",)
+
+
+def test_chart_names_explain_recognized_codes_without_an_approved_destination() -> None:
+    tb = trial_balance()
+    row = tb.rows[0].model_copy(update={"account_code": "62611001", "account_name": "Freight"})
+    tb = tb.model_copy(update={"rows": (row, *tb.rows[1:])})
+    rules = ChartRules.load(load_framework("ifrs_full"), "lebanese")
+    decisions, reasons = propose_reference(tb, rules, {"62611001"})
+    assert decisions == []
+    assert reasons["62611001"] == "Chart code 62611: Property transport. Choose a statement line."
+    assert rules.account_names["111"] == ("Legal reserves", "Réserves légale", "احتياطي قانوني")
+
+
+def test_specific_standard_name_can_flag_conflict_with_a_parent_rule() -> None:
+    tb = trial_balance()
+    row = tb.rows[-1].model_copy(update={"account_code": "10120001"})
+    tb = tb.model_copy(update={"rows": (*tb.rows[:-1], row)})
+    rules = ChartRules.load(load_framework("ifrs_full"), "lebanese")
+    decisions, reasons = propose_reference(tb, rules, {"10120001"})
+    assert decisions == []
+    assert "10120001" in reasons

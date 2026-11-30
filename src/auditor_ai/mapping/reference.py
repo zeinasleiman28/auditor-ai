@@ -3,7 +3,7 @@
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 
 from auditor_ai.domain import (
     AccountRef,
@@ -22,6 +22,10 @@ def _words(text: str) -> str:
     return " " + " ".join(re.findall(r"[^\W_]+", unaccented)) + " "
 
 
+def _longest_prefix(code: str, table: Mapping[str, object]) -> str | None:
+    return next((code[:size] for size in range(len(code), 1, -1) if code[:size] in table), None)
+
+
 def propose_reference(
     tb: TrialBalance, rules: ChartRules, codes: Collection[str]
 ) -> tuple[list[MappingDecision], dict[str, str]]:
@@ -34,25 +38,36 @@ def propose_reference(
 
     decisions = []
     unresolved = {}
-    prefixes = sorted(rules.reference, key=len, reverse=True)
     terms = {
         prefix: (tuple(map(_words, rule.names)), tuple(map(_words, rule.conflicts)))
         for prefix, rule in rules.reference.items()
     }
     for code, rows in by_code.items():
-        prefix = next((p for p in prefixes if code.startswith(p)), None)
+        prefix = _longest_prefix(code, rules.reference)
+        catalog_prefix = _longest_prefix(code, rules.account_names)
+        catalog_names = rules.account_names[catalog_prefix] if catalog_prefix else ()
         if prefix is None:
-            unresolved[code] = "No standard account rule covers this code."
+            unresolved[code] = (
+                f"Chart code {catalog_prefix}: {catalog_names[0]}. Choose a statement line."
+                if catalog_names
+                else "No standard account rule covers this code."
+            )
             continue
         rule = rules.reference[prefix]
         names = {_words(row.account_name) for row in rows}
         expected, conflicts = terms[prefix]
-        match = len(names) == 1 and any(term in next(iter(names)) for term in expected)
+        catalog_aliases = set(map(_words, catalog_names))
+        single_name = next(iter(names))
+        exact_catalog_match = catalog_prefix == prefix and single_name in catalog_aliases
+        match = len(names) == 1 and (
+            exact_catalog_match or any(term in single_name for term in expected)
+        )
         conflict = len(names) != 1 or any(term in name for name in names for term in conflicts)
+        catalog_conflict = any(term in name for name in catalog_aliases for term in conflicts)
         sign = rules.taxonomy.sign_of(rule.line)
         matches_side = all((row.debit > row.credit) == (sign is Sign.DEBIT) for row in rows)
         provisional = rule.suggest_by_code_for_review and matches_side
-        if conflict or not (match or provisional):
+        if conflict or (catalog_conflict and not rule.review_reason) or not (match or provisional):
             unresolved[code] = (
                 f"Standard code {prefix} means {rule.meaning}. The account name or balance "
                 "needs confirmation before assigning a line."
@@ -62,6 +77,8 @@ def propose_reference(
         flags = [] if match else ["Code-only suggestion; confirm account classification."]
         if rule.review_reason:
             flags.append(rule.review_reason)
+        if catalog_conflict:
+            flags.append(f"Check the scope of chart code {catalog_prefix}: {catalog_names[0]}.")
         decisions.append(
             MappingDecision(
                 account=AccountRef(code=code, name=rows[0].account_name),
