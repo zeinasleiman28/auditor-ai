@@ -1,5 +1,20 @@
 # CLAUDE.md
 
+## Engineering playbook (read first, since 30 Nov 2026)
+
+Auditor AI is Zeina's startup, not only a course project. Security, privacy, reliability,
+financial accuracy and usability are non-negotiable.
+
+- Before any coding work, read `ENGINEERING_PLAYBOOK.md` at the repository root, in full.
+- Work only on the first stage of its ledger (section 3) that has no accepted PASS. Never
+  skip a gate, and never mark a stage PASS yourself: a separate reviewer verifies it and
+  Zeina accepts it.
+- Follow its security rules (section 2), its budget and API policy, and each stage's
+  acceptance criteria. Evidence goes in `docs/engineering/evidence/`, sanitized.
+- Everything below still applies. Where this file or `docs/plan.md` disagrees with the
+  playbook, follow the stricter rule and tell Zeina; do not settle the conflict yourself.
+- Only Zeina changes the playbook's gates or its ledger.
+
 ## Project context
 
 Read `docs/project-brief.md` for background and decision history; where it
@@ -123,8 +138,9 @@ Run `uv run poe check` before declaring any change done.
   already signed), `next_period` for "Start next period", and the remembered "Prepared by"
   (`prepared-by.txt`). `Workspace.engagement` is the one open in this run; one left open by
   an earlier run waits on Home (`Workspace.waiting`). `POST /api/upload` reads an
-  `ImportForm` (the file's options and the period confirmed on the import screen) and takes
-  the client, the currency and the preparer from the open engagement, never from the request.
+  `ImportForm` (the file's options, and the period and the currency confirmed on the import
+  screen) and takes the client and the preparer from the open engagement, never from the
+  request.
 - The period (ADR 0015): `src/auditor_ai/ingest/period.py` reads it from the rows above the
   column titles, the worksheet name and the file name, by plain code, and proposes nothing
   when they disagree. `src/auditor_ai/web/period.py` builds what the import screen shows for
@@ -141,8 +157,11 @@ Run `uv run poe check` before declaring any change done.
   `GET /api/history/{client}/{period_end}/file` is "Save a copy",
   `POST /api/engagement-file` is "Open an engagement file".
 - `src/auditor_ai/ingest/`: safe CSV/Excel reading into a `TrialBalance` with notes (implemented).
-  `preview.py` describes every worksheet for the import screen (`POST /api/upload/preview`);
-  the accountant confirms the worksheet and the columns before `POST /api/upload` (ADR 0012).
+  `preview.py` describes every worksheet for the import screen (`POST /api/upload/preview`).
+  `content.py` reads a worksheet by what its columns hold and proves the reading with the
+  unchanged loader (`loader.load_sheet`); `web/reading.py` turns that into what the screen
+  states, chooses the worksheet and proposes the currency (ADR 0016, superseding decisions 1
+  and 2 of ADR 0012).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
 - `src/auditor_ai/web/`: the browser review queue over `ReviewSession` (ADR 0007): `queue.py`
   view models (amounts as strings), `events.py` in-memory audit log, `app.py` the FastAPI
@@ -208,8 +227,9 @@ Run `uv run poe check` before declaring any change done.
 - If a step fails three times, write what was tried, revert that step's
   files and move on.
 - Keep docs short; the professor reads them.
-- The week plan is `docs/week-plan.md`. Sessions start with "Read CLAUDE.md and
-  docs/week-plan.md. Do Step X."; update the step's status when it is done.
+- The plan is `docs/plan.md` (29 Nov; `docs/week-plan.md` is historic). Sessions start with
+  "Read CLAUDE.md and docs/plan.md. Do Step N."; a step is done when its "Done when" lines
+  hold and `uv run poe check` and `uv run poe check-browser` are green.
 
 ## Git workflow
 
@@ -296,12 +316,13 @@ Apply these rules to every change under src/auditor_ai/web/ and static/.
 
 6. The trial balance is uploaded in the browser, never passed in a terminal.
    - The program opens on Home (the firm's clients and signed periods). "New engagement" asks
-     once for the client, the currency and the preparer, and for no date. The trial balance is
-     then imported inside the open engagement, in Data: drop or choose the file, confirm the
-     worksheet, the period and the columns, click "Import trial balance". The period is read
-     from the file and shown filled in (ADR 0015); when the file does not say, the accountant
-     types it (a year alone is enough, no calendar). The file's form never asks for the
-     client or the preparer again.
+     once for the client and the preparer (the code is suggested from the name), and for no
+     date and no currency. The trial balance is then imported inside the open engagement, in
+     Data: drop or choose the file, click "Check the file". The next screen states what was
+     read and proven, one line each with "Change": the worksheet, the period, the currency,
+     the columns, and what was checked (debits equal credits, summary accounts, the totals
+     row). Import is ready; a part opens only for what could not be proven (ADR 0015, ADR
+     0016). The file's form never asks for the client or the preparer again.
    - The upload endpoint reuses the existing ingest checks unchanged (10 MB cap, csv/xlsx
      only, zip-bomb check, formulas never evaluated) and keeps the loopback-only bind, the
      per-run token and the CSP. Why: an endpoint that accepts a file is new attack surface.

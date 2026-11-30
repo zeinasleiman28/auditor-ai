@@ -100,6 +100,12 @@ list has not seen.
 - A made-up workbook with the real file's layout imports with no choice made, and the trial
   balance read equals its truth file.
 - A file in which nothing balances asks, and says which row or total did not add up.
+- Seen on 29 Nov with the real file: a column of amounts was used as the currency ("currency an amount differs from the file's currency option USD") and the unlabelled totals row
+  (row 7) was refused as "account name is missing". A column of numbers is never the
+  currency, and a row with no name whose amounts equal the sum of the accounts is the totals
+  row. A test for each.
+- Error messages on screen follow the UI rules: no "option", no field names, one sentence
+  per problem, grouped, not one line per row.
 - A property test: the same accounts under shuffled columns and abbreviated titles read to
   the same trial balance.
 - A new ADR supersedes decisions 1 and 2 of ADR 0012; failure-matrix rows for each refusal.

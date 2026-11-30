@@ -1,5 +1,7 @@
 # One-week build plan (3–9 Nov 2026)
 
+> **Historic.** This plan finished on 9 Nov. The current plan is [`plan.md`](plan.md) (29 Nov).
+
 Plan version `week-plan-v1`, written 2 Nov 2026 (evening, Beirut). Transcribed from the four
 PDFs; prompts are verbatim except where a note says otherwise.
 

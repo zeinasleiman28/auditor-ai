@@ -1,3 +1,19 @@
+## Engineering playbook (read first, since 30 Nov 2026)
+
+Auditor AI is Zeina's startup, not only a course project. Security, privacy, reliability,
+financial accuracy and usability are non-negotiable.
+
+- Before any coding work, read `ENGINEERING_PLAYBOOK.md` at the repository root, in full,
+  then `CLAUDE.md` (the project's rules, which apply to every agent, not only Claude).
+- Work only on the first stage of the playbook's ledger (section 3) that has no accepted
+  PASS. Never skip a gate, and never mark a stage PASS yourself: a separate reviewer
+  verifies it and Zeina accepts it.
+- Follow its security rules (section 2), its budget and API policy, and each stage's
+  acceptance criteria. Evidence goes in `docs/engineering/evidence/`, sanitized.
+- Where `CLAUDE.md` or `docs/plan.md` disagrees with the playbook, follow the stricter rule
+  and tell Zeina; do not settle the conflict yourself.
+- Only Zeina changes the playbook's gates or its ledger.
+
 ## graphify
 
 This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
