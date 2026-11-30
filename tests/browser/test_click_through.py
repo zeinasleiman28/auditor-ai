@@ -409,3 +409,52 @@ def test_excel_upload_statements_recalculate_and_company_override_survives_resta
         assert page.locator("#nav-income").is_disabled()
         assert page.locator('#rows [data-code="801001"] .chip').inner_text() == "Unmapped"
         page.goto("about:blank")
+
+
+def test_vat_mapping_editor_preselects_chart_match_and_unlocks_statements(
+    page: Any, upload_server: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "vat-trial-balance.csv"
+    path.write_text(
+        "Code,Name,Debit,Credit,Currency\n"
+        "4425100000,VAT TO BE PAID,25,0,USD\n"
+        "10130001,Subscribed capital,0,25,USD\n",
+        encoding="utf-8",
+    )
+    with upload_server() as server:
+        import_workbook(page, server, path, "vat-test")
+        assert page.inner_text("#progress-count") == "2 of 2 required accounts mapped"
+        assert page.locator("#nav-balance").is_disabled()
+        page.get_by_role("button", name="Review statement placement").click()
+        assert page.locator("#rows .row").count() == 1
+        vat = page.locator('#rows [data-code="4425100000"]')
+        assert vat.get_by_text("Automatically mapped").is_visible()
+        assert vat.get_by_text("Choose statement section").is_visible()
+
+        page.get_by_role("button", name="Edit mapping").click()
+        page.locator("#edit-subcategory").wait_for()
+        for category in (
+            "equity_liabilities",
+            "fixed_assets",
+            "inventory",
+            "receivables_payables",
+            "financial_accounts",
+            "expenses",
+            "revenues",
+        ):
+            assert page.locator(f'#panel [data-line="category.{category}"]').count() == 1
+        chosen = page.locator('#panel [data-line="category.receivables_payables"]')
+        assert chosen.get_attribute("aria-pressed") == "true"
+        assert page.input_value("#edit-subcategory") == "STATE AND PUBLIC ESTABLISHMENTS"
+        assert page.input_value("#edit-section") == ""
+        page.get_by_label("Statement section").select_option("assets")
+        page.fill("#edit-note", "Selected in the test ledger.")
+        page.get_by_role("button", name="Save mapping").click()
+        wait_toast(page, "Mapping saved")
+
+        assert page.locator("#nav-income").is_enabled()
+        assert "accounting warning" in page.inner_text("#progress-message")
+        page.click("#nav-balance")
+        assert page.inner_text("#reconciliation .n") == "0.00"
+        assert page.inner_text("#total-assets .n") == "25.00"
+        page.goto("about:blank")

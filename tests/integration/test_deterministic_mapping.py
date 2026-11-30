@@ -367,33 +367,71 @@ def test_catalog_subcategories_keep_equity_liabilities_and_contra_balances_separ
 
 
 @pytest.mark.integration
-def test_ambiguous_chart_heading_requires_a_statement_section(upload_settings: None) -> None:
+@pytest.mark.parametrize(("section", "amount"), [("assets", "25"), ("liabilities", "-25")])
+def test_valid_two_digit_vat_mapping_can_be_placed_without_changing_category(
+    upload_settings: None, section: str, amount: str
+) -> None:
     ledger = b"""Code,Name,Debit,Credit
-44250001,VAT payable,25,0
+4425100000,VAT TO BE PAID,25,0
 47410001,Electricity payable,0,5
 10130001,Subscribed capital,0,20
 """
-    review = UploadedReview("ambiguous", workbook=ledger)
+    category = "category.receivables_payables"
+    subcategory = "STATE AND PUBLIC ESTABLISHMENTS"
+    review = UploadedReview("vat", workbook=ledger)
     mapped = review.get("accounts/47410001")["row"]["mapping"]
     assert mapped["subcategory"] == "REGULARIZATION ACCOUNTS"
-    assert mapped["state"] == "automatic"
     assert mapped["section"] == "liabilities"
-    vat = review.get("accounts/44250001")["row"]["mapping"]
-    assert vat["subcategory"] == "STATE AND PUBLIC ESTABLISHMENTS"
-    assert vat["state"] == "needs_review"
-    assert "statement section" in vat["detail"]
-    assert review.client.get(review.route + "api/statements").status_code == 409
-    review.decide(
-        "44250001",
-        action="correct",
-        line_id="category.other_assets",
-        subcategory="Recoverable VAT",
-        note="Verified in tax ledger",
+    vat = review.get("accounts/4425100000")["row"]
+    assert vat["classification"]["chart_code"] == "44"
+    assert vat["mapping"]["category_id"] == category
+    assert vat["mapping"]["subcategory"] == subcategory
+    assert vat["mapping"]["state"] == "automatic"
+    assert vat["mapping"]["placement_required"]
+    assert vat["mapping"]["warnings"]
+    progress = review.get("engagement")["mapping_progress"]
+    assert progress["complete"] == progress["required"] == 3
+    assert progress["needs_review"] == progress["unmapped"] == 0
+    assert progress["placement_pending"] == 1
+    blocked = review.client.get(review.route + "api/statements")
+    assert blocked.status_code == 409
+    assert "statement section" in blocked.json()["detail"]
+
+    before_save = review.client.post(
+        review.route + "api/accounts/4425100000/decision",
+        json={"action": "correct", "line_id": category, "note": "Unplaced"},
     )
-    assert Decimal(review.get("statements")["reconciliation"]["amount"]) == 0
+    assert before_save.status_code == 400
+
+    updated = review.decide(
+        "4425100000",
+        action="correct",
+        line_id=category,
+        section=section,
+        subcategory=subcategory,
+        note="Auditor selected presentation",
+    )
+    assert updated["mapping_progress"]["placement_pending"] == 0
+    assert updated["mapping_progress"]["warnings"] == progress["warnings"]
+    assert updated["row"]["mapping"]["category_id"] == category
+
+    reopened = UploadedReview("vat", workbook=ledger)
+    statements = reopened.get("statements")
+    group = next(
+        g
+        for g in statements["groups"]
+        if g["id"] == "receivables_payables" and g["section"] == section
+    )
+    vat_subcategory = next(item for item in group["subcategories"] if item["title"] == subcategory)
+    assert Decimal(vat_subcategory["amount"]) == Decimal(amount)
+    assert vat_subcategory["accounts"][0]["code"] == "4425100000"
+    assert Decimal(statements["reconciliation"]["amount"]) == 0
+    reset = reopened.decide("4425100000", action="reset")
+    assert reset["row"]["mapping"]["state"] == "automatic"
+    assert reset["mapping_progress"]["placement_pending"] == 1
 
 
-def test_existing_override_database_preserves_rows_when_adding_subcategories(
+def test_existing_override_database_preserves_rows_when_adding_subcategories_and_sections(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "statement-overrides.sqlite3"
@@ -409,7 +447,9 @@ def test_existing_override_database_preserves_rows_when_adding_subcategories(
     store = OverrideStore(path)
     old = MappingOverride("category.banks_cash", "R", "Old")
     assert store.load("client") == {"512": old}
-    changed = MappingOverride("category.banks_cash", "R", "Updated", "Operating bank")
+    changed = MappingOverride(
+        "category.financial_accounts", "R", "Updated", "Operating bank", "assets"
+    )
     store.save("client", "512", changed)
     assert OverrideStore(path).load("client") == {"512": changed}
     assert store.load("different company") == {}

@@ -22,8 +22,9 @@ you change the year or provide a missing currency.
 Account Mapping assigns the main category from the first digit and uses the
 longest matching [Lebanese chart code](taxonomies/charts/lebanese.accounts.yaml)
 for the subcategory. Name differences and unusual balances appear as warnings.
-A missing chart match or unclear statement section needs review. Classes 8 and
-9 remain unassigned by default.
+Missing chart matches need mapping review. If a valid match leaves the
+statement section open, choose **Review statement placement** and set the
+section in **Edit mapping**. Classes 8 and 9 remain unassigned by default.
 
 Use **Edit mapping** to choose a category or detailed line and change the
 subcategory. **Reset to automatic** restores the chart mapping. Overrides save

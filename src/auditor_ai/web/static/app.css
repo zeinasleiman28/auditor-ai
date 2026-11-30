@@ -313,6 +313,9 @@ body{grid-template-rows:52px auto minmax(0,1fr) 28px}
   .selbar kbd,.p-foot kbd{display:none}
 }
 
-.status-cell{display:flex;align-items:center;gap:4px}
+.status-cell{display:flex;align-items:center;flex-wrap:wrap;gap:2px 4px}
 .warning-mark{display:inline-grid;place-items:center;min-width:13px;height:15px;color:var(--amber);font-weight:650}
 #edit-subcategory{width:100%;padding:6px 8px}
+
+.placement-note{font-size:10px;color:var(--amber)}
+#edit-section{width:100%;padding:6px 8px;background:var(--surface);color:var(--fg);border:1px solid var(--border);border-radius:5px}

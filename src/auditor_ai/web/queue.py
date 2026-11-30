@@ -14,10 +14,11 @@ from decimal import Decimal
 from enum import StrEnum
 
 from auditor_ai.mapping import RULE_PREFIX, ChartRules
+from auditor_ai.mapping.overrides import BalanceSheetSection
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review import ReviewSession
 from auditor_ai.statements.categories import CATEGORIES, AccountClassification
-from auditor_ai.statements.presentation import GROUP_BY_ID, MappingSummary
+from auditor_ai.statements.presentation import MappingSummary
 
 
 class QueueStatus(StrEnum):
@@ -71,6 +72,8 @@ class LineOption:
     line_id: str
     title: str
     violates: tuple[str, ...]
+    sections: tuple[BalanceSheetSection, ...] = ()
+    default_section: BalanceSheetSection | None = None
 
 
 def _text(amount: Decimal) -> str:
@@ -207,15 +210,18 @@ def line_options(
     ]
     categories = []
     if include_categories:
-        retained = session.statement_review().assignments[code].retained_category
+        assignment = session.statement_review().assignments[code]
         for category in CATEGORIES.values():
-            if (
-                category.statement is not None
-                and category.id.removeprefix("category.") not in GROUP_BY_ID
-                and category.id != retained
-            ):
-                continue
             title = f"{category.statement or 'Unmapped'} / {category.title}"
             if q.casefold() in title.casefold() or q.casefold() in category.id:
-                categories.append(LineOption(category.id, title, ()))
+                sections = assignment.section_choices(category.id, code)
+                categories.append(
+                    LineOption(
+                        category.id,
+                        title,
+                        (),
+                        sections,
+                        assignment.default_section(category.id, code) if sections else None,
+                    )
+                )
     return categories + options

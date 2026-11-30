@@ -23,7 +23,7 @@ from auditor_ai.domain import (
 )
 from auditor_ai.domain.text import Label, Rationale
 from auditor_ai.mapping import ChartRules, ClientMappings, SavedMappingsError
-from auditor_ai.mapping.overrides import MappingOverride, OverrideStore
+from auditor_ai.mapping.overrides import BalanceSheetSection, MappingOverride, OverrideStore
 from auditor_ai.mapping.reference import propose_reference
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review.models import ReviewAction, SignOff, statements_digest
@@ -44,7 +44,7 @@ from auditor_ai.statements.categories import (
     classify_accounts,
 )
 from auditor_ai.statements.presentation import (
-    COMBINED_CATEGORIES,
+    CATEGORY_SECTIONS,
     StatementReview,
     statement_review,
 )
@@ -172,7 +172,13 @@ class ReviewSession:
         return []
 
     def correct(
-        self, code: str, line_id: str, note: str, *, subcategory: str | None = None
+        self,
+        code: str,
+        line_id: str,
+        note: str,
+        *,
+        subcategory: str | None = None,
+        section: BalanceSheetSection | None = None,
     ) -> list[str]:
         """A correction with the reviewer's reason, kept on the decision's rationale.
 
@@ -190,17 +196,16 @@ class ReviewSession:
                 raise ReviewError(f"invalid subcategory: {exc.errors()[0]['msg']}") from exc
         if line_id in CATEGORIES:
             self._account_name(code)
-            if line_id in COMBINED_CATEGORIES:
-                assignment = self.statement_review().assignments[code]
-                if assignment.retained_category != line_id:
-                    raise ReviewError("Choose a category that identifies the statement section.")
+            section = self._resolve_section(code, line_id, section)
             try:
                 note = _RATIONALE.validate_python(note)
             except ValidationError as exc:
                 raise ReviewError(f"invalid note: {exc.errors()[0]['msg']}") from exc
-            self._save_override(code, line_id, note, subcategory=subcategory)
+            self._save_override(code, line_id, note, subcategory=subcategory, section=section)
             self._set(code, None)
             return []
+        if section is not None:
+            raise ReviewError("A detailed line already determines the statement section.")
         current = next((d for d in self.decisions if d.account.code == code), None)
         decision, warnings = self._human(code, line_id, current)
         prefix = f"{decision.rationale} — note: "
@@ -213,6 +218,23 @@ class ReviewSession:
         self._save_override(code, line_id, noted.rationale, subcategory=subcategory)
         self._set(code, noted)
         return warnings
+
+    def _resolve_section(
+        self, code: str, category_id: str, section: BalanceSheetSection | None
+    ) -> BalanceSheetSection | None:
+        if category_id not in CATEGORY_SECTIONS:
+            if section is not None:
+                raise ReviewError("This category already determines the statement section.")
+            return None
+        assignment = self.statement_review().assignments[code]
+        previous = self.overrides.get(code)
+        if section is None and previous is not None and previous.target == category_id:
+            section = previous.section
+        if section is None and assignment.default_section(category_id, code) is not None:
+            return None
+        if section not in assignment.section_choices(category_id, code):
+            raise ReviewError("Choose a statement section for this category.")
+        return section
 
     def _human(
         self, code: str, line_id: str, current: MappingDecision | None
@@ -243,9 +265,15 @@ class ReviewSession:
         return name
 
     def _save_override(
-        self, code: str, target: str | None, note: str = "", *, subcategory: str | None = None
+        self,
+        code: str,
+        target: str | None,
+        note: str = "",
+        *,
+        subcategory: str | None = None,
+        section: BalanceSheetSection | None = None,
     ) -> None:
-        override = MappingOverride(target, self.reviewer, note, subcategory)
+        override = MappingOverride(target, self.reviewer, note, subcategory, section)
         if self.override_store is not None:
             try:
                 self.override_store.save(self.client_id, code, override)

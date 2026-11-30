@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auditor_ai.ingest import IngestNote
 from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
+from auditor_ai.mapping.overrides import BalanceSheetSection
 from auditor_ai.observability.metrics import RunMetrics
 from auditor_ai.review import (
     ReleaseStore,
@@ -168,6 +169,8 @@ class LineOptionOut(BaseModel):
     line_id: str
     title: str
     violates: tuple[str, ...]
+    sections: tuple[BalanceSheetSection, ...]
+    default_section: BalanceSheetSection | None
 
 
 class DecisionIn(BaseModel):
@@ -175,6 +178,7 @@ class DecisionIn(BaseModel):
     action: Literal["approve", "reject", "correct", "skip", "reset"]
     line_id: str | None = None
     subcategory: Annotated[str, Field(max_length=512)] | None = None
+    section: BalanceSheetSection | None = None
     note: Annotated[str, Field(min_length=1, max_length=500)] | None = None
 
 
@@ -370,9 +374,11 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
             review = state.session.statement_review()
             view = review.view()
             if view is None:
-                raise HTTPException(
-                    409, review.progress.blocker or "Finish mapping the remaining accounts."
-                )
+                progress = review.progress
+                detail = "Finish mapping the remaining accounts."
+                if progress.complete == progress.required and progress.placement_pending:
+                    detail = "Choose a statement section for the remaining accounts."
+                raise HTTPException(409, progress.blocker or detail)
             return view
 
     @api.get("/statement-totals")
@@ -414,7 +420,11 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                     if body.line_id is None or body.note is None:
                         raise HTTPException(422, "a correction needs a line_id and a note")
                     warnings = state.session.correct(
-                        code, body.line_id, body.note, subcategory=body.subcategory
+                        code,
+                        body.line_id,
+                        body.note,
+                        subcategory=body.subcategory,
+                        section=body.section,
                     )
                 elif body.action == "reset":
                     state.session.reset_mapping(code)

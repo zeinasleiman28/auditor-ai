@@ -25,7 +25,7 @@
   const S = {
     engagement: null, rows: [], counts: {}, tab: "all", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
-    options: [], chosen: null, saving: false, release: null, signed: false, progress: null, lastStatement: "balance",
+    options: [], choice: null, section: null, sectionChanged: false, saving: false, release: null, signed: false, progress: null, lastStatement: "balance",
   };
 
   // ---------- api ----------
@@ -99,7 +99,8 @@
 
   function visibleRows() {
     const q = S.filter.trim().toLowerCase();
-    return S.rows.filter((r) => (S.tab === "all" || mappingFilter(r) === S.tab) &&
+    return S.rows.filter((r) => (S.tab === "all" || mappingFilter(r) === S.tab ||
+      (S.tab === "placement" && r.mapping.required && r.mapping.placement_required)) &&
       (!q || r.code.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)));
   }
 
@@ -132,12 +133,16 @@
   }
 
   function statementsReady() {
-    return S.progress && S.progress.complete === S.progress.required && !S.progress.blocker;
+    return S.progress && S.progress.complete === S.progress.required &&
+      !S.progress.placement_pending && !S.progress.blocker;
   }
 
   function renderProgress(progress) {
     S.progress = progress;
-    const { complete, required, needs_review, unmapped, blocker, warnings, warning_accounts } = progress;
+    const { complete, required, needs_review, unmapped, blocker, warnings,
+      warning_accounts, placement_pending } = progress;
+    $("review-placement").classList.toggle("hidden", !placement_pending);
+    if (!placement_pending && S.tab === "placement") S.tab = "all";
     const ready = statementsReady();
     const bar = $("progress-bar");
     bar.max = Math.max(1, required);
@@ -146,6 +151,8 @@
     const remaining = [];
     if (needs_review) remaining.push(needs_review + " to review");
     if (unmapped) remaining.push(unmapped + " to assign");
+    if (placement_pending) remaining.push(placement_pending +
+      (placement_pending === 1 ? " statement placement to choose" : " statement placements to choose"));
     const message = remaining.length
       ? "To unlock both statements: " + remaining.join(" · ") + "."
       : ready ? "Both statements are ready to view." : "";
@@ -161,6 +168,7 @@
   }
 
   function renderTabs() {
+    $("review-placement").setAttribute("aria-pressed", S.tab === "placement");
     $("tabs").innerHTML = TABS.map(([id, title]) =>
       `<button class="tab ${id === S.tab ? "active" : ""}" aria-pressed="${id === S.tab}" type="button" data-tab="${id}">${title} <b>${id === "all" ? S.rows.length : (S.counts[id] || 0)}</b></button>`).join("");
   }
@@ -188,7 +196,8 @@
       <div role="cell" class="cell line" title="${esc(r.mapping.category)}">${esc(r.mapping.category)}</div>
       <div role="cell" class="cell" title="${esc(r.mapping.subcategory)}">${esc(r.mapping.subcategory || "—")}</div>
       <div role="cell" class="cell status-cell">${statusChip(r.mapping)}${r.mapping.warnings.length
-        ? `<span class="warning-mark" title="${esc(r.mapping.warnings.join("\n"))}" aria-label="${r.mapping.warnings.length} accounting warnings">!</span>` : ""}</div>
+        ? `<span class="warning-mark" title="${esc(r.mapping.warnings.join("\n"))}" aria-label="${r.mapping.warnings.length} accounting warnings">!</span>` : ""}
+        ${r.mapping.placement_required ? '<span class="placement-note">Choose statement section</span>' : ""}</div>
     </div>`;
   }
 
@@ -275,19 +284,36 @@
 
   function editHtml(r) {
     const opts = S.options.map((o) => {
-      const chosen = o.line_id === S.chosen;
+      const chosen = o.line_id === S.choice?.line_id;
       const warning = o.violates[0];
       const current = o.line_id === r.line_id ? '<span class="tag">Current</span>' : "";
       return `<button class="popt ${chosen ? "chosen" : ""}" type="button" data-line="${esc(o.line_id)}" aria-pressed="${chosen}" title="${esc(warning || o.line_id)}"><span class="rad"></span><span>${esc(o.title)}</span>${warning ? '<span class="tag">Check classification</span>' : current}</button>`;
     }).join("");
-    const chosenTitle = S.options.find((o) => o.line_id === S.chosen)?.title || "None selected";
+    const chosenTitle = S.choice?.title || "None selected";
     return `<section class="sec"><div class="sec-h">Edit mapping</div>
       <div class="picker"><div class="pf"><input id="pick-q" type="search" aria-label="Search categories or lines" placeholder="Search categories or lines" autocomplete="off"></div><div class="popts">${opts || '<div class="popt faint">No category or line matches.</div>'}</div></div>
+      <div id="edit-placement">${placementHtml()}</div>
       <label class="lbl" for="edit-subcategory">Subcategory</label>
       <input id="edit-subcategory" type="text" value="${esc(r.mapping.subcategory || "")}" maxlength="512" placeholder="Use the chart description" autocomplete="off">
       <label class="lbl" for="edit-note">Reason for change (required)</label>
       <textarea id="edit-note" class="textarea" maxlength="500" placeholder="Add a note for the next review."></textarea>
       <div class="change">Selected <b id="edit-chosen">${esc(chosenTitle)}</b></div></section>`;
+  }
+
+  function placementHtml() {
+    const sections = S.choice?.sections;
+    if (!sections?.length) return "";
+    const options = sections.map((section) => `<option value="${section}" ${S.section === section ? "selected" : ""}>
+      ${section[0].toUpperCase() + section.slice(1)}</option>`).join("");
+    return `<label class="lbl" for="edit-section">Statement section</label>
+      <select id="edit-section"><option value="">Choose a section</option>${options}</select>`;
+  }
+
+  function selectEditOption(option, row) {
+    S.choice = option;
+    S.sectionChanged = false;
+    const currentSection = option?.line_id === row.mapping.category_id ? row.mapping.section : null;
+    S.section = currentSection || option?.default_section || null;
   }
 
   let linesSeq = 0;
@@ -306,28 +332,29 @@
     S.options = options;
     const keepLine = !r.mapping.chart_based || r.mapping.state === "manual";
     const current = (keepLine && r.line_id) || r.mapping.category_id;
-    S.chosen = options.some((option) => option.line_id === current) ? current : null;
+    selectEditOption(options.find((option) => option.line_id === current), r);
     S.editing = true;
     await renderPanel();
     if ($("pick-q")) { $("pick-q").value = q || ""; $("pick-q").focus(); }
   }
 
   function closeEdit() {
-    S.editing = false; S.options = []; S.chosen = null;
+    S.editing = false; S.options = []; S.choice = null; S.section = null;
     renderPanel();
   }
 
   function rerenderEdit(focusNote) {
     for (const option of $("panel").querySelectorAll("[data-line]")) {
-      const selected = option.dataset.line === S.chosen;
+      const selected = option.dataset.line === S.choice?.line_id;
       option.classList.toggle("chosen", selected);
       option.setAttribute("aria-pressed", selected);
     }
     const target = $("edit-chosen");
     if (target) {
-      target.textContent = S.options.find((o) => o.line_id === S.chosen)?.title || S.chosen || "None selected";
+      target.textContent = S.choice?.title || "None selected";
     }
-    if (focusNote) $("edit-note")?.focus();
+    $("edit-placement").innerHTML = placementHtml();
+    if (focusNote) ($("edit-section") || $("edit-note"))?.focus();
   }
 
   // ---------- decisions ----------
@@ -359,12 +386,19 @@
     const r = rowByCode(S.focus);
     const note = ($("edit-note") ? $("edit-note").value : "").trim();
     const subcategory = $("edit-subcategory")?.value.trim() || null;
-    if (!r || !S.chosen) { toast("Choose a category or line first."); return; }
+    if (!r || !S.choice) { toast("Choose a category or line first."); return; }
+    if (S.choice.sections.length && !S.section) {
+      toast("Choose a statement section.");
+      $("edit-section").focus();
+      return;
+    }
     if (!note) { toast("Enter a reason for this change."); $("edit-note").focus(); return; }
     S.saving = true;
     try {
-      await decide(r.code, "correct", { line_id: S.chosen, subcategory, note });
-      S.editing = false; S.options = []; S.chosen = null;
+      // Leave an inferred section automatic unless the auditor explicitly picks a section.
+      const section = S.sectionChanged || S.section !== S.choice.default_section ? S.section : null;
+      await decide(r.code, "correct", { line_id: S.choice.line_id, subcategory, section, note });
+      S.editing = false; S.options = []; S.choice = null; S.section = null;
       if (S.focus === r.code && S.view === "queue") moveFocus(1, false);
       render();
     } finally {
@@ -600,9 +634,19 @@
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
     if (t.id === "so-button") return signOff();
     if (t.id === "so-retry") return exportAgain();
-    if (t.dataset.tab) { S.tab = t.dataset.tab; S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false; return render(); }
+    if (t.dataset.tab) {
+      S.tab = t.dataset.tab;
+      S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false;
+      if (S.tab === "placement") { S.filter = ""; $("filter").value = ""; }
+      return render();
+    }
     if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
-    if (t.dataset.line) { S.chosen = t.dataset.line; return rerenderEdit(true); }
+    if (t.dataset.line) {
+      if (t.dataset.line !== S.choice?.line_id) {
+        selectEditOption(S.options.find((option) => option.line_id === t.dataset.line), rowByCode(S.focus));
+      }
+      return rerenderEdit(true);
+    }
     if (t.dataset.act) {
       const act_ = t.dataset.act;
       if (act_ === "edit") return openEdit("");
@@ -628,6 +672,13 @@
 
   $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.selected.clear(); S.editing = false; S.anchor = null; render(); });
 
+  document.addEventListener("change", (ev) => {
+    if (ev.target.id === "edit-section") {
+      S.section = ev.target.value || null;
+      S.sectionChanged = true;
+    }
+  });
+
   document.addEventListener("input", guarded(async (ev) => {
     if (ev.target.id === "pick-q") {
       const q = ev.target.value;
@@ -635,7 +686,6 @@
       const options = await fetchLines(code, q);
       if (options === null || !S.editing || S.focus !== code) return;
       S.options = options;
-      if (!options.some((option) => option.line_id === S.chosen)) S.chosen = null;
       await renderPanel();
       const input = $("pick-q");
       if (input) { input.value = q; input.focus(); input.setSelectionRange(q.length, q.length); }
@@ -653,9 +703,9 @@
     if (typing) {
       if (ev.target.id === "pick-q" && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
         ev.preventDefault();
-        const i = S.options.findIndex((o) => o.line_id === S.chosen);
+        const i = S.options.findIndex((o) => o.line_id === S.choice?.line_id);
         const j = Math.min(S.options.length - 1, Math.max(0, i + (ev.key === "ArrowDown" ? 1 : -1)));
-        if (S.options[j]) { S.chosen = S.options[j].line_id; rerenderEdit(false); }
+        if (S.options[j]) { selectEditOption(S.options[j], rowByCode(S.focus)); rerenderEdit(false); }
       }
       if (ev.target.id === "edit-note" && ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); return saveEdit(); }
       return;
