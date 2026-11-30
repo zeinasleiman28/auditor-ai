@@ -480,7 +480,7 @@ def test_an_unbalanced_tb_is_refused_with_a_plain_message_and_the_row_problems(
     body = reply.json()
     assert body["detail"] == "the file was refused"
     assert "could not be read as a trial balance" in body["message"]
-    assert any("does not balance" in p for p in body["problems"])
+    assert body["problems"] == ["The debits do not equal the credits in USD."]
     status = client.get("/api/status").json()
     assert status["phase"] == "failed"
     assert status["problems"] == body["problems"]
@@ -494,7 +494,7 @@ def test_an_unreadable_amount_names_its_row(client: TestClient) -> None:
     text = "account code,account name,debit,credit\n512,Bank,abc,0\n101,Capital,0,10\n"
     reply = upload(client, text.encode("utf-8"))
     assert reply.status_code == 422
-    assert reply.json()["problems"][0].startswith("row 2: debit:")
+    assert reply.json()["problems"][0].startswith("Row 2: the debit is not an amount")
 
 
 def test_a_zip_bomb_is_refused(

@@ -124,7 +124,7 @@ def wait_toast(page: Any, text: str) -> None:
     )
 
 
-def upload_the_sample(page: Any, url: str) -> None:
+def upload_the_sample(page: Any, url: str) -> None:  # noqa: PLR0915 (the path, step by step)
     # The program opens on the firm's home: nothing signed yet, so one sentence and one button.
     page.goto(url)
     page.wait_for_selector("#home:not(.hidden)")
@@ -134,8 +134,8 @@ def upload_the_sample(page: Any, url: str) -> None:
     assert page.locator("#home .btn-accent").count() == 1
     assert page.inner_text("#home .btn-accent") == "New engagement"
     assert page.is_hidden("#start")  # the upload form is not a screen of its own
-    # New engagement: the client, once, and no file yet. No date is asked: the period is
-    # read from the trial balance and confirmed with it.
+    # New engagement: the client and its year end, once, and no file yet (ADR 0018,
+    # decision 5). The year end is typed: no calendar.
     page.click("#new-engagement")
     page.wait_for_selector("#start:not(.hidden)")
     assert page.locator("#start .btn-accent").count() == 1
@@ -144,27 +144,33 @@ def upload_the_sample(page: Any, url: str) -> None:
     page.fill("#f-entity", "Sample Trading SAL")
     page.fill("#f-client", "Browser-Upload")  # lowercased before it is stored
     assert page.locator("#start input[type=date]").count() == 0  # no calendar anywhere
-    assert page.locator("#start input").count() == 4
-    page.fill("#f-currency", "USD")
+    assert page.locator("#start input").count() == 4  # name, code, year end, preparer
+    page.fill("#f-year-end", "31/12/2025")
     page.fill("#f-reviewer", "Zeina")
     page.click("#eng-create")
-    # The engagement opens on the navy workspace, in Data, with the client in the top bar and
-    # no period yet; the trial balance is imported here.
+    # The engagement opens on the navy workspace, in Data, with the client and the period in
+    # the top bar; the trial balance is imported here.
     page.wait_for_selector("#import-view:not(.hidden)")
     assert page.is_hidden("#home")
     assert page.inner_text("#eng-entity") == "Sample Trading SAL"
-    assert page.inner_text("#eng-period") == "Period not set yet"
-    assert page.inner_text("#eng-ccy") == "USD"
+    assert page.inner_text("#eng-period") == "2025-01-01 to 2025-12-31"
+    assert page.inner_text("#eng-ccy") == ""  # the currency is read from the file
     assert page.inner_text("#reviewer") == "Zeina"
     assert page.inner_text(".topbar .nav button.active").startswith("Data")
     assert page.inner_text("#import-view h2") == "Import the trial balance"
     assert page.locator("#import-view .btn-accent").count() == 1
     assert page.inner_text("#guide").startswith("Import this period's trial balance")
     check_file(page, FIXTURE)
-    # The period was read from the file's heading and is already filled in. One that ends
-    # before it starts is refused here, beside what was typed, and the import stays off.
+    # The period is the engagement's and is stated. Changed to one that ends before it
+    # starts, it is refused here, beside what was typed, and the import stays off.
     page.wait_for_selector("#confirm:not(.hidden)")
-    assert page.inner_text("#cf-period-note") == "Found in the file's heading"
+    assert "The period of this engagement." in page.inner_text("#cf-line-period")
+    assert page.inner_text("#cf-currency-note") == (
+        "The file does not say its currency. Type it, for example LBP or USD."
+    )
+    assert page.is_disabled("#cf-import")  # nothing is assumed: a currency is typed
+    page.fill("#cf-currency", "USD")
+    page.click('[data-change="period"]')
     assert (page.input_value("#cf-from"), page.input_value("#cf-to")) == (
         "01/01/2025",
         "31/12/2025",

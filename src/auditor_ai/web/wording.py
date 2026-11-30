@@ -15,7 +15,7 @@ is hidden by a rewording that failed.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from auditor_ai.config import Settings, get_settings
@@ -486,3 +486,150 @@ def plain_ingest_problem(text: str, sheet: str | None = None) -> str:
     if not sheet:
         return text
     return f'Worksheet "{sheet}"{", " if text.startswith("row ") else ": "}{text}'
+
+
+# --- The import's problems, grouped (plan of 29 Nov, step 1) -------------------------------------
+
+SUMMARY_DIFFERS = (
+    "a summary account does not equal the sum of the accounts under it. Check those rows in "
+    "the file; if they are accounts you post to, untick 'Skip summary accounts' where you "
+    "choose the file."
+)
+TOTALS_DIFFER = (
+    "the totals row does not equal the sum of the accounts. The export may be cut short: "
+    "export it again."
+)
+NAME_INVISIBLE = (
+    "the account name holds an invisible character that is not allowed. Retype the name in "
+    "the file."
+)
+CURRENCY_MISSING = (
+    "the currency is missing. Type the file's currency on the screen that checks the file."
+)
+NOT_WRITTEN_AS = (
+    "the {1} is not an amount written as {2}. If the file writes its amounts another way, "
+    "choose how where you choose the file."
+)
+NO_SAVED_RESULT = (
+    "column {1} holds a formula with no saved result. Open the file in Excel, save it, and "
+    "choose it again."
+)
+SEVERAL_CURRENCIES_TOTALS = (
+    "the totals row cannot be checked in a file with several currencies. Delete it, or "
+    "export one currency per file."
+)
+AMOUNTS_AS_CURRENCY = (
+    "column {1} holds amounts, so it cannot be the currency column. Choose another column "
+    "for the currency, or none."
+)
+SUBTOTAL_ROW = "a subtotal row. Export the trial balance without subtotals, or delete these rows."
+
+_AMOUNT_WORDS = {
+    "debit": "debit",
+    "credit": "credit",
+    "balance": "balance",
+    "totals debit": "total of the debits",
+    "totals credit": "total of the credits",
+}
+_AMOUNT = r"(debit|credit|balance|totals debit|totals credit)"
+_PROBLEM_KINDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (re.compile(pattern), sentence)
+    for pattern, sentence in (
+        (r"^a parent account with ", SUMMARY_DIFFERS),
+        (r"^totals row does not equal the sum of the account rows", TOTALS_DIFFER),
+        (r"^account code is missing$", "the account code is missing."),
+        (r"^account name is missing$", "the account name is missing."),
+        (
+            r"^account code is a number with a fraction",
+            "the account code is a number with decimals, not a whole number.",
+        ),
+        (r"^account code is a \w+, not text", "the account code is not text or a whole number."),
+        (r"^account name contains format character", NAME_INVISIBLE),
+        (r"^currency is missing", CURRENCY_MISSING),
+        (
+            r"^currency \S+ differs from the file's currency option (\S+)$",
+            "the currency column does not hold {1}, the currency of this file.",
+        ),
+        (rf"^{_AMOUNT}: not an amount in format (.+)$", NOT_WRITTEN_AS),
+        (
+            rf"^{_AMOUNT}: more than \d+ decimal place",
+            "the {1} has more decimal places than the currency allows.",
+        ),
+        (rf"^{_AMOUNT}: ", "the {1} cannot be read as an amount."),
+        (
+            r"^duplicate account code in (\S+)",
+            "the account code is already used on an earlier row ({1}).",
+        ),
+        (r"^looks like a subtotal row", SUBTOTAL_ROW),
+        (r"^column (\w+): formula has no cached value", NO_SAVED_RESULT),
+        (
+            r"^the account code and name are read from one column",
+            "the cell does not start with an account code followed by its name.",
+        ),
+        (r"^currency '(\w+)' is not supported", "the currency {1} is not one the program knows."),
+        (r"^trial balance does not balance: (\S+)", "the debits do not equal the credits in {1}."),
+        (
+            r"^more than one totals row \(rows (.+)\)",
+            "rows {1} each look like a totals row. Keep one in the file and choose it again.",
+        ),
+        (r"^a totals row cannot be checked in a file with", SEVERAL_CURRENCIES_TOTALS),
+        (
+            r"^no account rows found below the header",
+            "no accounts were found below the column titles.",
+        ),
+        (r"^column (\w+) is chosen as the currency, but it holds amounts", AMOUNTS_AS_CURRENCY),
+    )
+)
+_ROW = re.compile(r"^row (\d+): (.*)$", re.DOTALL)
+ROWS_LISTED = 10
+"""Rows named one by one in a sentence; the rest are counted."""
+
+
+def _kind(text: str) -> str | None:
+    """The plain sentence for one problem, or None when it is not one of the import's own."""
+    for pattern, sentence in _PROBLEM_KINDS:
+        found = pattern.match(text)
+        if found is not None:
+            parts = [_AMOUNT_WORDS.get(g, g) for g in found.groups()]
+            return sentence.format("", *parts)
+    return None
+
+
+def _rows_phrase(rows: Sequence[int]) -> str:
+    shown = [str(n) for n in rows[:ROWS_LISTED]]
+    more = len(rows) - len(shown)
+    if more:
+        return f"rows {', '.join(shown)} and {more} more"
+    if len(shown) == 1:
+        return f"row {shown[0]}"
+    return f"rows {', '.join(shown[:-1])} and {shown[-1]}"
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def plain_problems(errors: Sequence[str], sheet: str | None = None) -> tuple[str, ...]:
+    """The import's problems as the page shows them: one sentence per kind of problem, naming
+    every row it was found on, in plain words (no field name, no setting name), in the order
+    the kinds were first met. A problem that is not one of the import's own keeps the words
+    of ``plain_ingest_problem``. No value from the file is quoted."""
+    grouped: dict[str, list[int]] = {}
+    alone: list[str] = []
+    for error in errors:
+        found = _ROW.match(error)
+        row, text = (int(found[1]), found[2]) if found else (None, error)
+        sentence = _kind(text)
+        if sentence is None:
+            alone.append(plain_ingest_problem(error, sheet))
+            continue
+        rows = grouped.setdefault(sentence, [])
+        if row is not None and row not in rows:
+            rows.append(row)
+    out = []
+    for sentence, rows in grouped.items():
+        said = f"{_rows_phrase(rows)}: {sentence}" if rows else sentence
+        out.append(
+            f'Worksheet "{sheet}"{", " if rows else ": "}{said}' if sheet else _capital(said)
+        )
+    return (*out, *alone)

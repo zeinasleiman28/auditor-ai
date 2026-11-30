@@ -88,3 +88,58 @@ def multi_sheet(path: Path) -> Path:
         "Old notes": [["Superseded, do not use"], ["Draft of 2024"]],
     }
     return save(workbook(sheets, hidden=("Old notes",)), path)
+
+
+# --- The layout of a firm's export seen on 29 Nov (made up here; no client figure) -------------
+
+FIRM_TITLES = (None, "Account Name", None, "DB LL", "CR LL", "DB Bal LL", "CR Bal LL")
+"""Column A (the account codes) has no title; column C is empty."""
+FIRM_ACCOUNTS: tuple[tuple[str, str, int, int, int, int], ...] = (
+    ("1010000001", "Subscribed capital", 0, 500000, 0, 500000),
+    ("1380000001", "Other reserves", 0, 20000, 0, 20000),
+    ("4010000001", "Supplier Alpha", 120000, 200000, 0, 80000),
+    ("4110000001", "Customer Beta", 400000, 250000, 150000, 0),
+    ("5120000001", "Bank current account", 900000, 600000, 300000, 0),
+    ("5120000002", "Bank deposit account", 50000, 0, 50000, 0),
+    ("6010000001", "Purchases of goods", 400000, 0, 400000, 0),
+    ("7010000001", "Sales of goods", 0, 300000, 0, 300000),
+)
+"""The lowest-level accounts: code, name, movement debit and credit, closing debit and
+credit. The closing balances are the truth of the file: debits 900,000, credits 900,000."""
+FIRM_LEVELS = (1, 2, 3, 4)
+"""Lengths of the summary codes above each account: 1, 13, 138, 1380 over 1380000001."""
+
+
+def firm_rows(levels: Sequence[int] = FIRM_LEVELS, *, accounts: bool = True) -> Rows:
+    """Blank rows, the titles, a totals row with no label, then every summary account and
+    (``accounts``) every account, in code order. A summary account's movement is the sum of
+    its accounts'; its closing balance is their net, on one side."""
+    lines: dict[str, list[int]] = {}
+    names: dict[str, str] = {}
+    for code, _, *amounts in FIRM_ACCOUNTS:
+        for level in levels:
+            sums = lines.setdefault(code[:level], [0, 0])
+            sums[0] += amounts[0]
+            sums[1] += amounts[1]
+            names.setdefault(code[:level], f"Summary {code[:level]}")
+    table: dict[str, list[object]] = {}
+    for code, (debit, credit) in lines.items():
+        net = debit - credit
+        table[code] = [names[code], debit, credit, max(net, 0), max(-net, 0)]
+    if accounts:
+        for code, name, *amounts in FIRM_ACCOUNTS:
+            table[code] = [name, *amounts]
+    lowest = [row for code, row in table.items() if len(code) == max(map(len, table))]
+    totals = [sum(int(str(row[i])) for row in lowest) for i in range(1, 5)]
+    rows: Rows = [[], [], list(FIRM_TITLES), [None, None, None, *totals]]
+    for code in sorted(table):
+        name, *amounts = table[code]
+        rows.append([int(code), name, None, *[amount or None for amount in amounts]])
+    return rows
+
+
+def firm_export(path: Path) -> Path:
+    """Two worksheets that both hold the trial balance: the first down to four-digit codes,
+    the second, "4 level", down to the accounts. Save under a name ending 31DEC18."""
+    sheets = {"TB": firm_rows(accounts=False), "4 level": firm_rows()}
+    return save(workbook(sheets), path)

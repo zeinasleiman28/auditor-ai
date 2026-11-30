@@ -240,7 +240,7 @@
     showScreen(null);
     $("eng-entity").textContent = e.entity;
     $("eng-period").textContent = periodWords(e);
-    $("eng-ccy").innerHTML = `<span>${esc(e.currency)}</span>`;
+    $("eng-ccy").innerHTML = e.currency ? `<span>${esc(e.currency)}</span>` : ""; // read at the import
     $("eng-file").textContent = "";
     $("reviewer").textContent = e.prepared_by;
     $("avatar").textContent = initials(e.prepared_by);
@@ -1039,6 +1039,8 @@
     if (t.dataset.homeClient) { S.openClient = S.openClient === t.dataset.homeClient ? null : t.dataset.homeClient; return renderHome(); }
     if (t.id === "cf-import") return importNow();
     if (t.dataset.periodEnd) return choosePeriod(t.dataset.periodStart, t.dataset.periodEnd);
+    if (t.dataset.change) return changePart(t.dataset.change);
+    if (t.dataset.currency) return chooseCurrency(t.dataset.currency);
     if (t.id === "without-last") { await api("POST", "/api/upload/continue-without-last-period"); return refreshStatus(); }
     if (t.id === "saved-continue") return continueSaved();
     if (t.id === "saved-discard") return showUnfinished(true);
@@ -1175,9 +1177,10 @@
     };
   }
 
-  function previewRequest(file, encoding) {
-    // The same file, sent to be looked at: nothing is imported and nothing is kept.
-    const request = uploadRequest(file, { encoding });
+  function previewRequest(file, fields) {
+    // The same file, sent to be looked at: nothing is imported and nothing is kept. How the
+    // amounts are read goes with it, so the columns are proven as they will be imported.
+    const request = uploadRequest(file, fields);
     request.url = request.url.replace("/api/upload?", "/api/upload/preview?");
     return request;
   }
@@ -1242,18 +1245,28 @@
     showScreen("unfinished");
   }
 
-  const DIALOG_LEAD = "Enter the client once. The period is read from the trial balance when you import it.";
+  const DIALOG_LEAD = "Enter the client and its year end once. The currency is read from the trial balance when you import it.";
+  const YEAR_END_PROBLEM = "The year end is not a date the program can use. Type the day, the month and the year, for example 31/12/2025, or the year alone.";
 
   function dialogValues(client, preparedBy) {
     // What the New engagement dialog opens with. For a client signed off before ("Start next
-    // period"): its name, its code and its currency, and one sentence naming the period that
-    // follows its last signed one, as the server worked it out. Otherwise nothing but the
-    // remembered name. No date is asked here: the period is confirmed at the import.
-    if (!client) return { known: "", entity: "", code: "", currency: "", preparedBy, lead: DIALOG_LEAD };
+    // period"): its name and its code, and one sentence naming the period that follows its
+    // last signed one, as the server worked it out. Otherwise nothing but the remembered name.
+    // The year end is asked here, once (ADR 0018); the currency is read from the file.
+    if (!client) return { known: "", entity: "", code: "", yearEnd: "", preparedBy, lead: DIALOG_LEAD };
     return {
-      known: client.client_id, entity: client.entity, code: client.client_id, currency: client.currency, preparedBy,
-      lead: `The next period for this client: ${longDate(client.next_period_start)} to ${longDate(client.next_period_end)}. It is checked against the trial balance when you import it.`,
+      known: client.client_id, entity: client.entity, code: client.client_id, preparedBy,
+      yearEnd: shortDate(client.next_period_end),
+      lead: `The next period for this client: ${longDate(client.next_period_start)} to ${longDate(client.next_period_end)}.`,
     };
+  }
+
+  function codeFrom(name) {
+    // A client code suggested from the name: "Cedar Stores S.A.R.L." becomes cedar-stores-s-a-r-l.
+    // Letters without accents, digits and hyphens, at most 64; empty for a name with none
+    // (an Arabic name): the accountant types the code then.
+    return name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/, "");
   }
 
   function lockCode(known) {
@@ -1273,9 +1286,11 @@
     $("f-known").value = v.known;
     $("f-entity").value = v.entity;
     $("f-client").value = v.code;
-    $("f-currency").value = v.currency;
+    S.codeTyped = Boolean(v.known); // a new client's code follows its name until it is typed
     $("eng-lead").textContent = v.lead;
     S.nextFor = v.known; // "Start next period" for this client; "" for a plain new engagement
+    S.nextEnd = v.yearEnd; // the year end that follows the last signed period, as filled in
+    $("f-year-end").value = v.yearEnd;
     $("f-reviewer").value = v.preparedBy;
     lockCode(Boolean(v.known));
     $("eng-problem").classList.add("hidden");
@@ -1287,14 +1302,23 @@
     // server refuses is said in the dialog, beside what was typed.
     ev.preventDefault();
     const known = $("f-known").value;
+    const typed = $("f-year-end").value.trim();
+    const end = typedDate(typed, "to", { first_year: 1990, last_year: new Date().getFullYear() + 1 });
+    if (!end) {
+      $("eng-problem").textContent = YEAR_END_PROBLEM;
+      $("eng-problem").classList.remove("hidden");
+      return;
+    }
+    // "Start next period" with the year end left as filled in: the server works the period out.
+    const next = Boolean(known) && known === S.nextFor && typed === S.nextEnd;
     const body = {
       known_client: known || null,
       client_code: known ? "" : $("f-client").value.trim(),
       entity: $("f-entity").value.trim(),
-      next_period: Boolean(known) && known === S.nextFor,
-      currency: $("f-currency").value.trim().toUpperCase(),
+      next_period: next,
       prepared_by: $("f-reviewer").value.trim(),
     };
+    if (!next) body.period_end = end;
     $("eng-create").disabled = true;
     try {
       await api("POST", "/api/engagement/open", body);
@@ -1313,7 +1337,7 @@
     // is chosen for the accountant.
     const label = (c) => `${c.entity ? `${c.entity} (${c.client_id})` : c.client_id}, last signed off for the year ending ${c.period_end}`;
     return '<option value="">New client</option>' +
-      clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}" data-currency="${esc(c.currency || "")}">${esc(label(c))}</option>`).join("");
+      clients.map((c) => `<option value="${esc(c.client_id)}" data-entity="${esc(c.entity)}">${esc(label(c))}</option>`).join("");
   }
 
   function showWorking(status) {
@@ -1380,9 +1404,9 @@
   }
 
   function formFields() {
-    // Only how the file is read. The client, the currency and the preparer are the open
-    // engagement's: the server takes them from it, never from here. The period is confirmed
-    // on the next screen and sent with the import.
+    // Only how the file is read. The client and the preparer are the open engagement's: the
+    // server takes them from it, never from here. The period and the currency are read from
+    // the file, confirmed on the next screen and sent with the import.
     const fields = {
       number_format: $("f-format").value,
       encoding: $("f-cp1256").checked ? "cp1256" : "utf-8",
@@ -1403,17 +1427,54 @@
     showWorking({ done: 0, total: 0 });
     let reply;
     try {
-      reply = await sendFile(previewRequest(file, fields.encoding));
+      reply = await sendFile(previewRequest(file, fields));
     } finally {
       $("start-button").disabled = false;
     }
     if (!reply.ok) { showFailed(refusal(reply.data)); return; }
     const preview = reply.data;
-    const first = preview.suggested === null ? null : preview.sheets.find((s) => s.name === preview.suggested);
-    S.importing = { file, fields, preview, choice: sheetChoice(first || null), period: sheetPeriod(preview, first || null) };
+    const named = preview.chosen ? preview.chosen.name : preview.suggested;
+    const first = named === null ? null : preview.sheets.find((s) => s.name === named) || null;
+    S.importing = { file, fields, preview };
+    startSheet(first);
     showConfirm();
-    // The file does not say its period: the cursor waits where the year is typed.
+    // The file does not say its period: the cursor waits where the year is typed. Else its
+    // currency, if that is asked.
     if (first && !S.importing.period.to) $("cf-to").focus();
+    else if ($("cf-currency")) $("cf-currency").focus();
+  }
+
+  function startSheet(sheet) {
+    // Everything the screen states for one worksheet, from what the server read and proved.
+    const I = S.importing;
+    const reading = readingOf(I.preview, sheet);
+    I.choice = sheetChoice(sheet, reading);
+    I.period = sheetPeriod(I.preview, sheet);
+    I.money = sheetCurrency(I.preview, sheet);
+    I.open = openParts(I.preview, sheet, reading, I.period, I.money);
+  }
+
+  function readingOf(preview, sheet) {
+    const i = sheet && preview.readings ? preview.sheets.indexOf(sheet) : -1;
+    return i >= 0 ? preview.readings[i] : null;
+  }
+
+  function sheetCurrency(preview, sheet) {
+    const i = sheet && preview.currencies ? preview.sheets.indexOf(sheet) : -1;
+    if (i < 0) return null;
+    return Object.assign({}, preview.currencies[i]);
+  }
+
+  function openParts(preview, sheet, reading, period, money) {
+    // A part of the screen is open (its controls shown) when it holds a question; else it
+    // is one line with Change. Nothing proven is asked again.
+    const proven = Boolean(reading && reading.proven);
+    return {
+      sheet: Boolean(preview.workbook) && !(sheet && proven),
+      period: !period.to || period.choices.length > 0,
+      currency: Boolean(money) && (money.ask || (!money.value && !money.from_column)),
+      columns: !proven,
+    };
   }
 
   // ---------- the import screen: the worksheet, the column titles and the columns ----------
@@ -1433,20 +1494,24 @@
     return out;
   }
 
-  function sheetChoice(sheet) {
-    // Where the screen starts for one worksheet: the layout confirmed at this client's last
-    // import of a file with the same titles, or else what was recognised on it, to confirm or
-    // correct. No worksheet (null) when the accountant must choose one first.
-    const kept = sheet && sheet.remembered ? sheet.remembered : null;
-    const cols = kept ? kept.columns : sheet ? sheet.columns : {};
-    const headerRow = kept ? kept.header_row : sheet && sheet.header_row ? sheet.header_row : null;
+  function sheetChoice(sheet, reading) {
+    // Where the screen starts for one worksheet: what the server read on it by its content
+    // and proved (or this client's layout of last time, proved again); failing that, the
+    // layout confirmed at this client's last import of a file with the same titles, or what
+    // was recognised on it, to confirm or correct. No worksheet (null) when the accountant
+    // must choose one first.
+    const read = reading && reading.columns && reading.header_row ? reading : null;
+    const kept = !read && sheet && sheet.remembered ? sheet.remembered : null;
+    const cols = read ? read.columns : kept ? kept.columns : sheet ? sheet.columns : {};
+    const headerRow = read ? read.header_row : kept ? kept.header_row : sheet && sheet.header_row ? sheet.header_row : null;
     return {
       sheet: sheet ? sheet.name : null,
       headerRow,
       amounts: cols.balance === undefined ? "dc" : "balance",
       cols: Object.assign({}, cols),
-      sign: kept ? kept.balance_sign : null,
-      remembered: Boolean(kept),
+      sign: read ? read.balance_sign || null : kept ? kept.balance_sign : null,
+      remembered: read ? Boolean(read.remembered) : Boolean(kept),
+      edited: false,
     };
   }
 
@@ -1657,7 +1722,7 @@
       $(`cf-${id}-problem`).textContent = problem;
     }
     $("cf-period-problem").textContent = c.problem;
-    $("cf-import").disabled = Boolean(importProblem(I.choice) || !c.ok);
+    $("cf-import").disabled = Boolean(importBlocked(I));
   }
 
   function separated(digits) {
@@ -1670,6 +1735,7 @@
     // A date typed with its own separators (1/2/2022, 31-12-22) is left exactly as typed.
     const input = ev.target;
     const I = S.importing;
+    if (I && input.id === "cf-currency") { typeCurrency(input); return; }
     if (!I || !["cf-from", "cf-to"].includes(input.id)) return;
     const v = input.value;
     const digits = v.replace(/\//g, "");
@@ -1688,8 +1754,9 @@
     // becomes the whole year; an end typed alone gets its start. True when the period can
     // be imported as it now stands.
     const I = S.importing;
-    if (!I || !$("cf-to")) return false;
+    if (!I) return false;
     const c = periodCheck(I.period, I.preview.period_rules);
+    if (!$("cf-to")) return c.ok; // stated on one line: already a whole period
     if (c.to) I.period.to = shortDate(c.to);
     if (c.from) I.period.from = shortDate(c.from);
     $("cf-from").value = I.period.from;
@@ -1712,16 +1779,131 @@
     return e.period_start && e.period_end ? `${e.period_start} to ${e.period_end}` : "Period not set yet";
   }
 
-  function confirmHtml(preview, choice, fileName, currency, period) {
+  const ALL_OPEN = { open: { sheet: true, period: true, currency: false, columns: true }, money: null, reading: null };
+  const BAD_CURRENCY = "This currency is not one the program knows. Type its three-letter code, for example LBP or USD.";
+
+  function lineHtml(part, what, value, how) {
+    // One thing that was read, stated: what it is, its value, how it was found, and Change.
+    return `<div class="cf-line" id="cf-line-${part}"><span class="cf-what">${esc(what)}</span>` +
+      `<span class="cf-value">${esc(value)}</span><span class="cf-how">${esc(how)}</span>` +
+      `<button class="btn cf-change" type="button" data-change="${part}">Change</button></div>`;
+  }
+
+  function currencyCheck(money, choice, preview) {
+    // The currency as it will be imported, and what is wrong with it, if anything.
+    if (!money) return { ok: true, problem: "" };
+    if (money.from_column && choice.cols.currency !== undefined) return { ok: true, problem: "" };
+    const code = (money.value || "").trim().toUpperCase();
+    if (!code) return { ok: false, problem: "" };
+    const known = (preview.known_currencies || []).includes(code);
+    return { ok: known, problem: known ? "" : BAD_CURRENCY };
+  }
+
+  function currencyHtml(money, choice, preview) {
+    const c = currencyCheck(money, choice, preview);
+    const choices = (money.choices || []).map((code) =>
+      `<button class="btn" type="button" data-currency="${esc(code)}">Use ${esc(code)}</button>`).join("");
+    return `<h2>Currency</h2><p class="cf-from-file" id="cf-currency-note" role="note">${esc(money.note)}</p>` +
+      (choices ? `<div class="cf-choice">${choices}</div>` : "") +
+      '<div class="fields cf-period"><label>Currency<input id="cf-currency" type="text" autocomplete="off" maxlength="8" ' +
+      `placeholder="LBP or USD" value="${esc(money.value || "")}"></label></div>` +
+      `<p class="cf-wrong" id="cf-currency-problem" role="status">${esc(c.problem)}</p>`;
+  }
+
+  function columnsWords(sheet, choice) {
+    // "Account code A · Account name B · Debit F (DB Bal LL) · Credit G (CR Bal LL)".
+    const titles = choice.headerRow === sheet.header_row && (sheet.titles || []).length ? sheet.titles
+      : ((sheet.rows.find((r) => r.number === choice.headerRow) || {}).cells || []);
+    const fields = ["code", "name"].concat(amountFields(choice)).concat(choice.cols.currency === undefined ? [] : ["currency"]);
+    const seen = new Set();
+    return fields.filter((f) => choice.cols[f] !== undefined).map((f) => {
+      const c = choice.cols[f];
+      const both = f === "code" && choice.cols.name === c;
+      if (f === "name" && seen.has(c)) return null;
+      seen.add(c);
+      const title = titles[c] ? ` (${titles[c]})` : "";
+      return `${both ? "Account code and name" : FIELD_WORDS[f]} ${columnLetter(c)}${title}`;
+    }).filter(Boolean).join(" · ");
+  }
+
+  function proofHtml(reading, choice) {
+    // What the figures proved, when the columns imported are the ones that were proven.
+    if (!reading || !reading.proven) return "";
+    if (choice.edited) return '<p class="cf-proof" id="cf-proof">Your choice of columns is checked when you import.</p>';
+    const parts = [`${reading.accounts} accounts read`, "debits equal credits"];
+    if (reading.summary_accounts) parts.push(`${reading.summary_accounts} summary accounts equal their sub-accounts and are not counted twice`);
+    if (reading.totals_checked) parts.push("the totals row equals the accounts");
+    return `<p class="cf-proof" id="cf-proof"><b>Checked:</b> ${esc(parts.join("; "))}.</p>`;
+  }
+
+  function questionsHtml(reading, choice, sheet) {
+    // What did not add up, or could not be decided, for the columns as the server read them.
+    // A sentence the worksheet's own notes already say is not said twice.
+    if (!reading || choice.edited || !reading.questions.length) return "";
+    const said = new Set((sheet && sheet.messages) || []);
+    return reading.questions.filter((q) => !said.has(q)).map((q) => `<p class="cf-wrong" role="alert">${esc(q)}</p>`).join("");
+  }
+
+  function sheetPart(preview, choice, view) {
+    const chosen = preview.chosen || { name: preview.suggested, note: "" };
+    const sheet = preview.sheets.find((s) => s.name === choice.sheet) || null;
+    if (view.open.sheet || !sheet) {
+      const asked = chosen.name === null && chosen.note ? `<p class="cf-wrong" role="alert">${esc(chosen.note)}</p>` : "";
+      return sheetsHtml(preview, choice) + asked;
+    }
+    const how = chosen.note || (preview.sheets.length > 1 ? "The worksheet whose figures add up" : "The only worksheet");
+    return lineHtml("sheet", "Worksheet", sheet.label, how);
+  }
+
+  function periodPart(period, preview, view) {
+    const c = periodCheck(period, preview.period_rules);
+    if (view.open.period || !c.ok) return periodHtml(period, preview.period_rules);
+    return lineHtml("period", "Period", `${longDate(c.from)} to ${longDate(c.to)}`, period.note);
+  }
+
+  function currencyPart(money, choice, preview, view) {
+    if (!money) return "";
+    if (view.open.currency || !currencyCheck(money, choice, preview).ok) return currencyHtml(money, choice, preview);
+    const value = money.from_column && choice.cols.currency !== undefined ? `Column ${columnLetter(choice.cols.currency)}` : money.value;
+    return lineHtml("currency", "Currency", value, money.note);
+  }
+
+  function columnsPart(sheet, choice, money, view) {
+    const reading = view.reading;
+    const label = money && money.value ? money.value : "the currency above";
+    if (view.open.columns) {
+      return questionsHtml(reading, choice, sheet) + notesHtml(sheet, choice) + columnsHtml(sheet, choice, money ? label : view.currency) + previewHtml(sheet, choice);
+    }
+    const how = reading && reading.notes.length ? reading.notes.join(" ") : "Found by what each column holds";
+    return lineHtml("columns", "Columns", columnsWords(sheet, choice), how);
+  }
+
+  function importBlocked(I) {
+    // Why the import button is off, or "" when it is on. Columns whose figures did not add up
+    // keep it off until something is changed: the import would be refused for the same reason.
+    const period = periodCheck(I.period, I.preview.period_rules);
+    const money = currencyCheck(I.money, I.choice, I.preview);
+    const sheet = I.preview.sheets.find((s) => s.name === I.choice.sheet) || null;
+    const reading = readingOf(I.preview, sheet);
+    const failed = Boolean(reading && !reading.proven && reading.questions && reading.questions.length && !I.choice.edited);
+    return importProblem(I.choice) || (!period.ok ? "period" : "") || (!money.ok ? "currency" : "") || (failed ? "figures" : "");
+  }
+
+  function confirmHtml(preview, choice, fileName, currency, period, view) {
+    // What was read from the file, stated part by part. A part that holds a question shows
+    // its controls; a part that was proven is one line with Change. With no ``view`` (an
+    // earlier caller), every part is shown open.
+    const v = Object.assign({ currency }, view || ALL_OPEN);
     const sheet = preview.sheets.find((s) => s.name === choice.sheet) || null;
     const problem = importProblem(choice);
-    const off = problem || !sheet || !periodCheck(period, preview.period_rules).ok;
+    const blocked = importBlocked({ preview, choice, period, money: v.money });
+    const off = Boolean(blocked) || !sheet;
     return "<h1>Check the file before importing</h1>" +
-      '<p class="lead">Check that the right worksheet, period and columns are read, then import. This only says where the figures are in your file. ' +
+      '<p class="lead">This is what was read from your file. Check it, change what is wrong, then import. This only says where the figures are in your file. ' +
       "Which statement line each account goes to is checked on the next screen.</p>" +
       `<p class="cf-file">${esc(fileName)}</p>` +
-      (preview.workbook ? sheetsHtml(preview, choice) : "") +
-      (sheet ? periodHtml(period, preview.period_rules) + notesHtml(sheet, choice) + columnsHtml(sheet, choice, currency) + previewHtml(sheet, choice) : "") +
+      (preview.workbook ? sheetPart(preview, choice, v) : "") +
+      (sheet ? periodPart(period, preview, v) + currencyPart(v.money, choice, preview, v) + columnsPart(sheet, choice, v.money, v) + proofHtml(v.reading, choice) : "") +
       (problem ? `<p class="cf-todo" role="status">${esc(problem)}</p>` : "") +
       '<div class="actions"><button class="btn" id="cf-back" type="button">Back</button>' +
       `<button class="btn btn-accent" id="cf-import" type="button"${off ? " disabled" : ""}>Import trial balance</button></div>`;
@@ -1729,8 +1911,33 @@
 
   function showConfirm() {
     const I = S.importing;
-    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, S.open.currency, I.period);
+    const view = { open: I.open, money: I.money, reading: readingOf(I.preview, I.preview.sheets.find((s) => s.name === I.choice.sheet) || null) };
+    $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, I.money && I.money.value, I.period, view);
     showScreen("confirm");
+  }
+
+  function changePart(part) {
+    // "Change" on one line: that part's controls are shown, its first one in focus.
+    const I = S.importing;
+    I.open[part] = true;
+    showConfirm();
+    const first = { sheet: 'input[name="cf-sheet"]:checked', period: "#cf-to", currency: "#cf-currency", columns: "#cf-header" }[part];
+    const control = $("confirm-card").querySelector(first) || $("confirm-card").querySelector('input[name="cf-sheet"]');
+    if (control) control.focus();
+  }
+
+  function chooseCurrency(code) {
+    // One of the two currencies offered when the titles and the engagement disagree.
+    S.importing.money.value = code;
+    showConfirm();
+    $("cf-import").focus();
+  }
+
+  function typeCurrency(input) {
+    const I = S.importing;
+    I.money.value = input.value.trim().toUpperCase();
+    $("cf-currency-problem").textContent = input.value.trim() ? currencyCheck(I.money, I.choice, I.preview).problem : "";
+    $("cf-import").disabled = Boolean(importBlocked(I));
   }
 
   function changeImport(target) {
@@ -1740,9 +1947,10 @@
     if (!I) return;
     const choice = I.choice;
     if (target.id === "cf-from" || target.id === "cf-to") { commitPeriod(); return; }
+    if (target.id === "cf-currency") return;
     if (target.name === "cf-sheet") {
-      I.choice = sheetChoice(I.preview.sheets[Number(target.value)]);
-      I.period = sheetPeriod(I.preview, I.preview.sheets[Number(target.value)]);
+      startSheet(I.preview.sheets[Number(target.value)]);
+      I.open.sheet = true; // the list stays in view after a choice made in it
     }
     else if (target.id === "cf-header") choice.headerRow = target.value ? Number(target.value) : null;
     else if (target.name === "cf-amounts") choice.amounts = target.value;
@@ -1750,6 +1958,7 @@
     else if (target.dataset.col && target.value === "") delete choice.cols[target.dataset.col];
     else if (target.dataset.col) choice.cols[target.dataset.col] = Number(target.value);
     else return;
+    if (target.name !== "cf-sheet") choice.edited = true; // what was proven no longer applies
     const again = target.id ? `#${target.id}` : target.dataset.col ? `[data-col="${target.dataset.col}"]` : `[name="${target.name}"][value="${target.value}"]`;
     showConfirm();
     const control = $("confirm-card").querySelector(again);
@@ -1777,8 +1986,11 @@
     const I = S.importing;
     if (!I) return;
     const periodOk = commitPeriod();
-    if (importProblem(I.choice) || !periodOk) return;
+    if (!periodOk || importBlocked(I)) return;
     const period = { period_from: I.period.from, period_to: I.period.to };
+    if (I.money && I.money.value && !(I.money.from_column && I.choice.cols.currency !== undefined)) {
+      period.confirmed_currency = I.money.value;
+    }
     showWorking({ done: 0, total: 0 });
     const reply = await sendFile(uploadRequest(I.file, Object.assign({}, I.fields, importFields(I.preview, I.choice), period)));
     if (!reply.ok) { showFailed(refusal(reply.data)); return; }
@@ -1790,8 +2002,8 @@
   $("confirm-card").addEventListener("change", (ev) => changeImport(ev.target));
   $("confirm-card").addEventListener("input", typePeriod);
   $("confirm-card").addEventListener("keydown", guarded(async (ev) => {
-    // Enter in From or To does what the import button does, once the period is right.
-    if (ev.key !== "Enter" || !["cf-from", "cf-to"].includes(ev.target.id)) return;
+    // Enter in From, To or Currency does what the import button does, once all is right.
+    if (ev.key !== "Enter" || !["cf-from", "cf-to", "cf-currency"].includes(ev.target.id)) return;
     ev.preventDefault();
     await importNow();
   }));
@@ -1809,8 +2021,13 @@
     if (!chosen || !chosen.value) return; // "New client": what was typed stays as it is
     $("f-client").value = chosen.value;
     if (chosen.dataset.entity) $("f-entity").value = chosen.dataset.entity;
-    if (chosen.dataset.currency) $("f-currency").value = chosen.dataset.currency;
   });
+  $("f-entity").addEventListener("input", () => {
+    // A new client's code is suggested from its name while the code has not been typed.
+    if ($("f-known").value || S.codeTyped) return;
+    $("f-client").value = codeFrom($("f-entity").value);
+  });
+  $("f-client").addEventListener("input", () => { S.codeTyped = true; });
   $("f-file").addEventListener("change", () => {
     const file = chosenFile();
     $("drop-name").textContent = file ? file.name : NO_FILE_YET;

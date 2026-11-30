@@ -3,8 +3,9 @@ name: "tb_subtotal_rows"
 description: >-
   A French export with a "Total classe N" row after each class. The label
   sits in the code column, so each such row would be read as an account and
-  double-count its class while the TB still balanced. Both rows are refused
-  (failure matrix row 17); checked skipping waits for the firm's layout.
+  double-count its class while the TB still balanced. A subtotal row is
+  never an account: each is left out with a note (ADR 0018, decision 4;
+  failure matrix row 17).
 provenance: >-
   Typed by hand for this project. Fabricated: no client data.
 file: "tb_subtotal_rows.csv"
@@ -13,8 +14,14 @@ period_start: "2025-01-01"
 period_end: "2025-12-31"
 ingest:
   currency: "USD"
-outcome: "ingest_error"
-expected_errors:
-  - "row 3: looks like a subtotal row"
-  - "row 5: looks like a subtotal row"
-  - "subtotal rows are not supported yet: export without them or remove them"
+mappings:
+  "101": "sofp.issued_capital"
+  "512": "sofp.cash_and_cash_equivalents"
+outcome: "ready"
+figures:
+  assets: "50000.00"
+  liabilities: "0.00"
+  profit: "0.00"
+  equity_including_profit: "50000.00"
+expected_notes:
+  - "subtotal row not counted"

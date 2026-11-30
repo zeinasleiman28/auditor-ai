@@ -247,31 +247,42 @@ def test_totals_row_named_in_the_name_column(tmp_path: Path) -> None:
     assert len(result.trial_balance.rows) == 2
 
 
-def test_mismatched_totals_row_is_an_error(tmp_path: Path) -> None:
+def test_mismatched_totals_row_is_not_counted_with_a_note(tmp_path: Path) -> None:
+    # ADR 0018: only debits that do not equal credits refuse a file.
     text = HEADER + "512,Bank,100,\n101,Cap,,100\nTotal,,150,150\n"
-    expected = "row 4: totals row does not equal the sum of the account rows (truncated export?)"
-    assert errors_of(write_csv(tmp_path, text)) == (expected,)
+    result = load(write_csv(tmp_path, text))
+    assert len(result.trial_balance.rows) == 2
+    assert (4, "totals row not counted: it does not equal the sum of the account rows") in (
+        notes_of(result)
+    )
 
 
-def test_two_totals_rows_are_an_error(tmp_path: Path) -> None:
-    text = HEADER + "512,Bank,1,\n101,Cap,,1\nTotal,,1,1\nTotal,,1,1\n"
-    assert "more than one totals row (rows 4, 5)" in errors_of(write_csv(tmp_path, text))[0]
+def test_two_totals_rows_each_get_a_note(tmp_path: Path) -> None:
+    text = HEADER + "512,Bank,1,\n101,Cap,,1\nTotal,,1,1\nTotal,,2,2\n"
+    notes = notes_of(load(write_csv(tmp_path, text)))
+    assert (4, "totals row skipped; it matches the sum of the account rows") in notes
+    assert (5, "totals row not counted: it does not equal the sum of the account rows") in notes
 
 
-def test_unreadable_totals_row_is_an_error(tmp_path: Path) -> None:
+def test_unreadable_totals_row_is_not_counted_with_a_note(tmp_path: Path) -> None:
     text = HEADER + "512,Bank,1,\n101,Cap,,1\nTotal,,n/a,1\n"
-    assert errors_of(write_csv(tmp_path, text))[0].startswith("row 4: totals debit:")
+    result = load(write_csv(tmp_path, text))
+    assert (4, "totals row not counted: it does not equal the sum of the account rows") in (
+        notes_of(result)
+    )
 
 
-def test_totals_row_in_a_two_currency_file_is_an_error(tmp_path: Path) -> None:
+def test_totals_row_in_a_two_currency_file_is_not_counted_with_a_note(tmp_path: Path) -> None:
     text = (
         "code,name,debit,credit,currency\n512,Bank,1,,USD\n101,Cap,,1,USD\n"
         "512,Bank,9,,LBP\n101,Cap,,9,LBP\nTotal,,10,10,\n"
     )
+    result = load(write_csv(tmp_path, text), currency=None)
+    assert len(result.trial_balance.rows) == 4
     assert (
-        "cannot be checked in a file with 2 currencies"
-        in errors_of(write_csv(tmp_path, text), currency=None)[0]
-    )
+        6,
+        "totals row not counted: it cannot be checked in a file with several currencies",
+    ) in notes_of(result)
 
 
 # --- Subtotal rows --------------------------------------------------------------------
@@ -288,16 +299,11 @@ def test_totals_row_in_a_two_currency_file_is_an_error(tmp_path: Path) -> None:
         "Subtotal 51,,100,",
     ],
 )
-def test_subtotal_row_is_an_error(tmp_path: Path, row: str) -> None:
+def test_subtotal_row_is_not_counted_with_a_note(tmp_path: Path, row: str) -> None:
     text = HEADER + f"512,Bank,100,\n{row}\n101,Cap,,100\n"
-    expected = (
-        "row 3: looks like a subtotal row; subtotal rows are not supported "
-        "yet: export without them or remove them"
-    )
-    errors = errors_of(write_csv(tmp_path, text))
-    assert errors == (expected,)
-    assert "classe" not in errors[0]  # the label is never echoed
-    assert "51" not in errors[0]
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["512", "101"]
+    assert (3, "subtotal row not counted") in notes_of(result)
 
 
 def test_account_named_total_with_a_code_is_an_account(tmp_path: Path) -> None:
@@ -378,14 +384,39 @@ def test_parent_heading_without_a_balance_is_skipped_with_a_note(tmp_path: Path)
     assert (2, "parent account 60 skipped: a heading with no balance") in notes_of(result)
 
 
-def test_parent_that_does_not_equal_its_sub_accounts_is_an_error(tmp_path: Path) -> None:
-    text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1900,\n101,Cap,,1000\n"
-    expected = (
-        "row 2: a parent account with 1 sub-account(s) whose net balance differs from their "
-        "sum; is it a summary row that does not add up, or a posting account? If the chart "
-        "has posting accounts with sub-accounts, set detect_parent_accounts=False"
+def test_parent_that_does_not_equal_its_sub_accounts_is_skipped_with_a_note(
+    tmp_path: Path,
+) -> None:
+    # The lowest-level accounts balance on their own, so they are the trial balance; the
+    # summary that does not add up is said, not refused (ADR 0018).
+    text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1000,\n"
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["401", "512"]
+    assert (
+        2,
+        "parent account 40 skipped: it does not equal the sum of its 1 sub-account(s)",
+    ) in notes_of(result)
+
+
+def test_parent_that_is_posted_to_is_read_when_only_that_balances(tmp_path: Path) -> None:
+    # 40 holds its own 900 beside sub-account 401: without it debits do not equal credits.
+    text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1900,\n"
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["40", "401", "512"]
+    assert (
+        2,
+        (
+            "account 40 read as an account although 1 code(s) start with its code: it does not "
+            "equal their sum, and debits equal credits only with it"
+        ),
+    ) in notes_of(result)
+
+
+def test_parent_that_does_not_add_up_in_a_file_that_never_balances(tmp_path: Path) -> None:
+    text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1500,\n"
+    assert errors_of(write_csv(tmp_path, text)) == (
+        "trial balance does not balance: USD (debits and credits differ)",
     )
-    assert errors_of(write_csv(tmp_path, text)) == (expected,)
 
 
 def test_parent_detection_can_be_turned_off_with_a_note(tmp_path: Path) -> None:
@@ -447,10 +478,53 @@ def test_unsupported_currency_is_an_error(tmp_path: Path) -> None:
     assert errors[0].startswith("row 2: currency 'XYZ' is not supported")
 
 
-def test_amount_with_more_decimals_than_the_currency_allows(tmp_path: Path) -> None:
-    errors = errors_of(write_csv(tmp_path, HEADER + "512,Bank,1.005,\n101,Cap,,1.005\n"))
-    assert errors[0] == "row 2: debit: more than 2 decimal place(s), the currency's minor unit"
-    assert load(write_csv(tmp_path, HEADER + "512,Bank,1.005,\n101,Cap,,1.005\n"), currency="KWD")
+def test_amount_with_more_decimals_than_the_currency_is_kept_with_a_note(
+    tmp_path: Path,
+) -> None:
+    # ADR 0018: the amounts the file holds are the amounts read.
+    result = load(write_csv(tmp_path, HEADER + "512,Bank,1.005,\n101,Cap,,1.005\n"))
+    assert [(r.debit, r.credit) for r in result.trial_balance.rows] == [
+        (D("1.005"), D(0)),
+        (D(0), D("1.005")),
+    ]
+    assert (
+        None,
+        (
+            "2 row(s) hold an amount with more decimal places than the currency uses; the "
+            "amounts are kept as the file holds them: rows 2, 3"
+        ),
+    ) in notes_of(result)
+
+
+def test_amount_with_more_than_six_decimals_is_an_error(tmp_path: Path) -> None:
+    errors = errors_of(write_csv(tmp_path, HEADER + "512,Bank,1.0000005,\n101,Cap,,1\n"))
+    assert errors[0] == "row 2: debit: more than 6 decimal place(s), the currency's minor unit"
+
+
+def test_excel_amount_with_three_decimals_and_binary_noise_is_kept(tmp_path: Path) -> None:
+    noisy = 15572.475000000002  # as a rate calculation leaves 15572.475 in Excel
+    rows: list[list[object]] = [
+        ["code", "name", "debit", "credit"],
+        [512, "Bank", noisy, None],
+        [101, "Cap", None, 15572.475],
+    ]
+    _, path = xlsx(tmp_path, rows)
+    read = load(path, currency="LBP").trial_balance.rows
+    assert read[0].debit == read[1].credit == D("15572.475")
+
+
+def test_row_with_amounts_and_no_name_is_not_counted_and_named_when_unbalanced(
+    tmp_path: Path,
+) -> None:
+    text = HEADER + "512,Bank,100,\n7,,40,\n101,Cap,,100\n"
+    result = load(write_csv(tmp_path, text))
+    assert [r.account_code for r in result.trial_balance.rows] == ["512", "101"]
+    assert (3, "amounts and no account name: not counted") in notes_of(result)
+    unbalanced = HEADER + "512,Bank,100,\n7,,40,\n101,Cap,,140\n"
+    assert errors_of(write_csv(tmp_path, unbalanced, "b.csv")) == (
+        "trial balance does not balance: USD (debits and credits differ)",
+        "row 3: amounts and no account name, so the row was not counted",
+    )
 
 
 # --- Errors are reported per row, all at once ----------------------------------------

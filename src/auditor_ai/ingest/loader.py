@@ -33,6 +33,13 @@ Row handling:
   turns this off for charts whose posting accounts have sub-accounts.
 * A totals row is skipped, but only after checking that its figures equal
   the sum of the account rows; a mismatch (a truncated export?) is an error.
+  A row with amounts and neither a code nor a name is a totals row with no
+  label, and is checked the same way. A row with a code, amounts and no name
+  is the totals row when its amounts equal the sum of the accounts (some
+  exports put a count or a level in the code column); otherwise it is an
+  account with its name missing.
+* A column of amounts is never the currency: found by its title, it is not
+  read as the currency, with a note; chosen by the reviewer, it is refused.
 * A subtotal row ("Total classe 5", "Sous-total", "مجموع الصنف 5") is an
   error for now: its label sits where the code goes, so it would otherwise be
   read as an account.
@@ -119,6 +126,9 @@ SUBTOTAL_WORDS = frozenset(
 DELIMITER_NAMES = {",": "comma", ";": "semicolon", "\t": "tab"}
 STRIPPED_INVISIBLES = frozenset("\u200b\u2060\ufeff\u00ad")
 """Zero-width space, word joiner, zero-width no-break space, soft hyphen: stripped with a note."""
+PLACES_WHEN_UNKNOWN = 6
+"""The most decimal places an amount is read with, whatever the currency (ADR 0018)."""
+MAX_ROWS_IN_A_NOTE = 20
 BalanceSign = Literal["debit_positive", "credit_positive"]
 """In a one-balance-column file: which side a positive amount is on."""
 BALANCE_SIGNS: tuple[BalanceSign, ...] = ("debit_positive", "credit_positive")
@@ -208,6 +218,14 @@ class _State:
     totals: list[_Totals] = field(default_factory=list)
     blank_rows: list[int] = field(default_factory=list)
     no_amount_rows: list[int] = field(default_factory=list)
+    nameless: list[RawRow] = field(default_factory=list)
+    """Rows with a code and amounts but no name: the totals row when they equal the accounts,
+    otherwise not counted. Decided once the accounts are summed (``_settle_nameless``)."""
+    uncounted: list[int] = field(default_factory=list)
+    """Rows with amounts and no name that are not the totals row: named when the trial
+    balance does not balance, since one of them may be an account."""
+    extra_places: list[int] = field(default_factory=list)
+    """Rows holding an amount with more decimal places than the currency uses (ADR 0018)."""
 
     def note(self, row: int | None, message: str) -> None:
         self.notes.append(IngestNote(row=row, message=message))
@@ -354,6 +372,47 @@ def _chosen_header(sheet: RawSheet, options: IngestOptions) -> tuple[HeaderMap, 
     return HeaderMap(row_index=index, columns=dict(columns)), note
 
 
+def _holds_amounts(sheet: RawSheet, header: HeaderMap, column: int) -> bool:
+    """Whether the column holds numbers below the titles, and nothing else."""
+    cells = [
+        r.cells[column]
+        for r in sheet.rows[header.row_index + 1 :]
+        if column < len(r.cells) and not _is_blank(r.cells[column])
+    ]
+    if not cells:
+        return False
+    for cell in cells:
+        if isinstance(cell, bool) or (isinstance(cell, str) and cell.strip().isalpha()):
+            return False
+        try:
+            parse_amount(cell, number_format=ENGLISH, minor_unit=PLACES_WHEN_UNKNOWN)
+        except AmountError:
+            return False
+    return True
+
+
+def _without_an_amount_currency(
+    sheet: RawSheet, header: HeaderMap, *, chosen: bool
+) -> tuple[HeaderMap, list[IngestNote]]:
+    """A column of amounts is never the currency. Found by its title it is set aside, with a
+    note; chosen by the reviewer it is refused, in words."""
+    column = header.columns.get("currency")
+    if column is None or not _holds_amounts(sheet, header, column):
+        return header, []
+    letter = get_column_letter(column + 1)
+    if chosen:
+        raise HeaderError(
+            f"column {letter} is chosen as the currency, but it holds amounts, not currency codes"
+        )
+    columns = {f: c for f, c in header.columns.items() if f != "currency"}
+    note = IngestNote(
+        row=None,
+        message=f"column {letter} has a currency title but holds amounts; it is not read as "
+        "the currency",
+    )
+    return HeaderMap(row_index=header.row_index, columns=columns), [note]
+
+
 def _header(
     sheet: RawSheet, found: HeaderMap | None, options: IngestOptions
 ) -> tuple[HeaderMap, list[IngestNote]]:
@@ -364,6 +423,8 @@ def _header(
         notes.append(note)
     else:
         header = found or find_header([r.cells for r in sheet.rows])
+    header, currency_notes = _without_an_amount_currency(sheet, header, chosen=bool(notes))
+    notes += currency_notes
     one_balance = BALANCE_FIELD in header.columns
     if one_balance and options.balance_sign not in BALANCE_SIGNS:
         raise HeaderError(
@@ -476,15 +537,24 @@ def _currency(value: object, state: _State, row: int) -> str:
 
 
 def _amount(value: object, label: str, places: int, state: _State, row: int) -> Decimal:
-    try:
-        amount, notes = parse_amount(
-            value, number_format=state.options.number_format, minor_unit=places
-        )
-    except AmountError as exc:
-        raise _CellError(f"{label}: {exc}") from exc
-    for message in notes:
-        state.note(row, f"{label}: {message}")
-    return amount
+    """The cell as an amount, kept as the file holds it (ADR 0018): read with the currency's
+    decimal places when it has no more, otherwise with the fewest places that hold it, up to
+    ``PLACES_WHEN_UNKNOWN``. The row is then listed in one note for the whole file."""
+    error: AmountError | None = None
+    for allowed in range(places, max(places, PLACES_WHEN_UNKNOWN) + 1):
+        try:
+            amount, notes = parse_amount(
+                value, number_format=state.options.number_format, minor_unit=allowed
+            )
+        except AmountError as exc:
+            error = exc
+            continue
+        for message in notes:
+            state.note(row, f"{label}: {message}")
+        if allowed > places and row not in state.extra_places[-1:]:
+            state.extra_places.append(row)
+        return amount
+    raise _CellError(f"{label}: {error}") from error
 
 
 def _columns_note(columns: Sequence[int], header: HeaderMap) -> list[str]:
@@ -496,10 +566,31 @@ def _columns_note(columns: Sequence[int], header: HeaderMap) -> list[str]:
 
 
 def _is_totals_row(state: _State, raw: RawRow) -> bool:
+    """A row labelled as the totals, or a row with amounts and neither a code nor a name
+    (a totals row with no label). Either is only skipped once ``_check_totals`` has found
+    it equal to the sum of the account rows."""
     code, name = state.cell(raw, "code"), state.cell(raw, "name")
     if normalize_header(code) in TOTAL_WORDS:
         return True
-    return _is_blank(code) and normalize_header(name) in TOTAL_WORDS
+    if not _is_blank(code):
+        return False
+    if normalize_header(name) in TOTAL_WORDS:
+        return True
+    return _is_blank(name) and _only_amounts(state, raw)
+
+
+def _only_amounts(state: _State, raw: RawRow) -> bool:
+    """Whether the row's amount cells hold at least one amount and nothing that is not one.
+    A cell that cannot be read as an amount keeps the row an account row, so it is reported
+    with its missing code and name, never set aside."""
+    cells = [state.cell(raw, f) for f in ("debit", "credit", BALANCE_FIELD)]
+    filled = [cell for cell in cells if not _is_blank(cell)]
+    try:
+        for cell in filled:
+            parse_amount(cell, number_format=state.options.number_format, minor_unit=6)
+    except AmountError:
+        return False
+    return bool(filled)
 
 
 def _subtotal_label(state: _State, raw: RawRow) -> str | None:
@@ -640,77 +731,78 @@ def _parents(rows: Sequence[TrialBalanceRow]) -> dict[tuple[str, str], list[Tria
     return parents
 
 
-def _check_parent(state: _State, parent: TrialBalanceRow, leaves: list[TrialBalanceRow]) -> None:
+def _check_parent(state: _State, parent: TrialBalanceRow, leaves: list[TrialBalanceRow]) -> bool:
+    """Whether the parent equals its sub-accounts (or is a heading), with a note when it does."""
     n = state.first_seen[(parent.account_code, parent.currency)]
     code = parent.account_code
     if parent.debit == 0 and parent.credit == 0:
         state.note(n, f"parent account {code} skipped: a heading with no balance")
-        return
+        return True
     net = parent.debit - parent.credit
     total = sum((leaf.debit - leaf.credit for leaf in leaves), Decimal(0))
     if net == total:
         message = f"it equals the sum of its {len(leaves)} sub-account(s)"
         state.note(n, f"parent account {code} skipped: {message}")
-        return
-    state.errors.append(
-        f"row {n}: a parent account with {len(leaves)} sub-account(s) whose net balance "
-        "differs from their sum; is it a summary row that does not add up, or a posting "
-        "account? If the chart has posting accounts with sub-accounts, set "
-        "detect_parent_accounts=False"
-    )
+    return net == total
+
+
+def _balanced(rows: Sequence[TrialBalanceRow]) -> bool:
+    """Whether debits equal credits in every currency."""
+    net: dict[str, Decimal] = {}
+    for row in rows:
+        net[row.currency] = net.get(row.currency, Decimal(0)) + row.debit - row.credit
+    return not any(net.values())
 
 
 def _skip_parent_accounts(state: _State) -> None:
-    """Check each parent against its sub-accounts that are not parents themselves, then drop it."""
+    """Set the parent accounts aside (ADR 0018). The accounts are the lowest-level codes. A
+    parent that does not equal its sub-accounts is set aside too, with a note, unless the
+    lowest-level accounts alone do not balance and do balance with those parents: then they
+    are accounts that are posted to, and they are read."""
     if not state.options.detect_parent_accounts:
         state.note(None, "parent-account detection is off: every code is read as an account")
         return
     parents = _parents(state.rows)
+    unequal: dict[tuple[str, str], int] = {}
     for row in state.rows:
-        subs = parents.get((row.account_code, row.currency))
+        key = (row.account_code, row.currency)
+        subs = parents.get(key)
         if subs is not None:
             leaves = [r for r in subs if (r.account_code, r.currency) not in parents]
-            _check_parent(state, row, leaves)
-    state.rows = [r for r in state.rows if (r.account_code, r.currency) not in parents]
+            if not _check_parent(state, row, leaves):
+                unequal[key] = len(leaves)
+    lowest = [r for r in state.rows if (r.account_code, r.currency) not in parents]
+    posted = [
+        r
+        for r in state.rows
+        if (r.account_code, r.currency) not in parents or (r.account_code, r.currency) in unequal
+    ]
+    read = bool(unequal) and not _balanced(lowest) and _balanced(posted)
+    for key, count in unequal.items():
+        said = (
+            f"account {key[0]} read as an account although {count} code(s) start with its "
+            "code: it does not equal their sum, and debits equal credits only with it"
+            if read
+            else f"parent account {key[0]} skipped: it does not equal the sum of its "
+            f"{count} sub-account(s)"
+        )
+        state.note(state.first_seen[key], said)
+    state.rows = posted if read else lowest
 
 
 def _check_totals(state: _State) -> None:
-    if not state.totals:
-        return
-    if len(state.totals) > 1:
-        rows = ", ".join(str(t.row) for t in state.totals)
-        state.errors.append(
-            f"more than one totals row (rows {rows}); which one to check is unclear"
-        )
-        return
-    totals = state.totals[0]
-    currencies = {row.currency for row in state.rows}
-    if len(currencies) != 1:
-        state.errors.append(
-            f"row {totals.row}: a totals row cannot be checked in a file with "
-            f"{len(currencies)} currencies"
-        )
-        return
-    places = minor_unit(next(iter(currencies)))
-    try:
-        debit = _amount(totals.debit, "totals debit", places, state, totals.row)
-        credit = _amount(totals.credit, "totals credit", places, state, totals.row)
-    except _CellError as exc:
-        state.errors.append(f"row {totals.row}: {exc}")
-        return
-    sum_debit = sum((r.debit for r in state.rows), Decimal(0))
-    sum_credit = sum((r.credit for r in state.rows), Decimal(0))
-    expected = (sum_debit, sum_credit)
-    if BALANCE_FIELD in state.header.columns:  # one figure: the net, in the file's own sign
-        net = sum_debit - sum_credit
-        expected = (net if state.options.balance_sign == "debit_positive" else -net, Decimal(0))
-    if (debit, credit) != expected:
-        state.errors.append(
-            f"row {totals.row}: totals row does not equal the sum of the account rows "
-            "(truncated export?)"
-        )
-        return
-    state.note(totals.row, "totals row skipped; it matches the sum of the account rows")
+    """A totals row is never an account. One that equals the accounts says so in its note;
+    one that does not, or cannot be compared, is not counted and its note says that
+    (ADR 0018: only debits that do not equal credits refuse a file)."""
+    expected = _account_sums(state)
+    for totals in state.totals:
+        if expected is None:
+            said = "totals row not counted: it cannot be checked in a file with several currencies"
+        elif _figures(state, totals) == expected:
+            said = "totals row skipped; it matches the sum of the account rows"
+        else:
+            said = "totals row not counted: it does not equal the sum of the account rows"
+        state.note(totals.row, said)
 
 
 def _totals(state: _State, raw: RawRow) -> _Totals:
@@ -728,10 +820,9 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
         elif _is_totals_row(state, raw):
             state.totals.append(_totals(state, raw))
         elif _subtotal_label(state, raw) is not None:
-            state.errors.append(
-                f"row {raw.number}: looks like a subtotal row; subtotal rows are not "
-                "supported yet: export without them or remove them"
-            )
+            state.note(raw.number, "subtotal row not counted")
+        elif _is_blank(state.cell(raw, "name")) and _only_amounts(state, raw):
+            state.nameless.append(raw)
         else:
             _parse_row(state, raw)
     if state.blank_rows:
@@ -741,11 +832,68 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
         state.note(None, f"rows with no amount, read as zero: {rows_listed}")
     if not state.rows and not state.errors:
         state.errors.append("no account rows found below the header")
+    if state.extra_places:
+        shown = ", ".join(map(str, state.extra_places[:MAX_ROWS_IN_A_NOTE]))
+        more = len(state.extra_places) - MAX_ROWS_IN_A_NOTE
+        state.note(
+            None,
+            f"{len(state.extra_places)} row(s) hold an amount with more decimal places than "
+            f"the currency uses; the amounts are kept as the file holds them: rows {shown}"
+            + (f" and {more} more" if more > 0 else ""),
+        )
     if state.rows:
         _skip_parent_accounts(state)
         _check_totals(state)
+    _settle_nameless(state)
     if not state.errors:
         _check_balanced(state)
+
+
+def _settle_nameless(state: _State) -> None:
+    """Each row with a code, amounts and no name: the totals row when its amounts equal the
+    sum of the accounts read; otherwise not counted, with a note. If it was an account, the
+    debits no longer equal the credits and ``_check_balanced`` names the row."""
+    expected = _account_sums(state)
+    for raw in state.nameless:
+        if expected is not None and _figures(state, _totals(state, raw)) == expected:
+            state.note(
+                raw.number,
+                "no account name, and its amounts equal the sum of the accounts: read as the "
+                "totals row and skipped",
+            )
+            continue
+        state.uncounted.append(raw.number)
+        state.note(raw.number, "amounts and no account name: not counted")
+
+
+def _account_sums(state: _State) -> tuple[Decimal, Decimal] | None:
+    """What a totals row must hold: the sums of the debits and the credits of the accounts
+    read (in a one-balance-column file, their net in the file's sign, and zero); None when
+    there is nothing to compare (no account, or several currencies)."""
+    if len({row.currency for row in state.rows}) != 1:
+        return None
+    sum_debit = sum((r.debit for r in state.rows), Decimal(0))
+    sum_credit = sum((r.credit for r in state.rows), Decimal(0))
+    if BALANCE_FIELD in state.header.columns:
+        net = sum_debit - sum_credit
+        return (net if state.options.balance_sign == "debit_positive" else -net, Decimal(0))
+    return sum_debit, sum_credit
+
+
+def _figures(state: _State, totals: _Totals) -> tuple[Decimal, Decimal] | None:
+    """A totals row's figures as amounts; None when one cannot be read."""
+    places = PLACES_WHEN_UNKNOWN
+    try:
+        return (
+            parse_amount(
+                totals.debit, number_format=state.options.number_format, minor_unit=places
+            )[0],
+            parse_amount(
+                totals.credit, number_format=state.options.number_format, minor_unit=places
+            )[0],
+        )
+    except AmountError:
+        return None
 
 
 def _check_balanced(state: _State) -> None:
@@ -762,6 +910,11 @@ def _check_balanced(state: _State) -> None:
             state.errors.append(
                 f"trial balance does not balance: {currency} (debits and credits differ)"
             )
+    if state.errors:
+        state.errors += [
+            f"row {n}: amounts and no account name, so the row was not counted"
+            for n in state.uncounted
+        ]
 
 
 # --- Entry point ------------------------------------------------------------------
@@ -781,6 +934,32 @@ def load_trial_balance(
         sheet, found, notes = _open(Path(path), opts)
     except (ReadError, HeaderError) as exc:
         raise IngestError([str(exc)]) from exc
+    return load_sheet(
+        sheet,
+        entity=entity,
+        period_start=period_start,
+        period_end=period_end,
+        options=opts,
+        found=found,
+        notes=notes,
+    )
+
+
+def load_sheet(  # noqa: PLR0913 (one worksheet, its engagement details and how to read it)
+    sheet: RawSheet,
+    *,
+    entity: str,
+    period_start: date,
+    period_end: date,
+    options: IngestOptions,
+    found: HeaderMap | None = None,
+    notes: Sequence[IngestNote] = (),
+) -> IngestResult:
+    """One worksheet, already read by the safe reader, as a validated trial balance: every
+    check of ``load_trial_balance`` from the header on. This is also how a reading of the
+    columns is proven before the accountant sees it (``content.read_by_content``)."""
+    opts = options
+    notes = list(notes)
     name = sheet.name or None
     try:
         header, header_notes = _header(sheet, found, opts)

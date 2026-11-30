@@ -148,6 +148,14 @@ def test_a_year_only_in_the_file_name() -> None:
     assert resolve(found, [END_2022]) == (date(2022, 1, 1), END_2022)
 
 
+@pytest.mark.parametrize(
+    "name", ["TB 31DEC18", "TB 31-Dec-18", "TB 31DEC2018", "tb_31dec18", "31Dec.18"]
+)
+def test_a_day_a_month_name_and_a_year_written_together(name: str) -> None:
+    found = read(file=f"{name}.xlsx")
+    assert found == FoundPeriod(None, date(2018, 12, 31), 2018, PeriodSource.FILE)
+
+
 def test_a_date_in_the_file_name_with_its_extension() -> None:
     found = read(file="TB_31.12.2022.xlsx")
     assert found == FoundPeriod(None, END_2022, 2022, PeriodSource.FILE)
@@ -205,8 +213,10 @@ def test_the_date_a_report_was_printed_is_not_the_period() -> None:
     assert found.end == END_2022
 
 
-def test_a_year_beside_a_full_date_in_the_same_place_is_not_a_second_period() -> None:
-    found = read(heading("Societe 2000 SARL", "Au 31/12/2022"))
+def test_a_year_beside_a_date_of_another_year_in_the_same_place_proposes_nothing() -> None:
+    """Which of the two is the period cannot be told (ADR 0018, decision 5)."""
+    assert read(heading("Societe 2000 SARL", "Au 31/12/2022")) is None
+    found = read(heading("Societe SARL 2022", "Au 31/12/2022"))
     assert found is not None
     assert found.end == END_2022
 

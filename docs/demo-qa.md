@@ -161,7 +161,7 @@ security; `docs/project-brief.md`, section 4).
   `tests/unit/test_trial_balance.py::test_float_amount_is_rejected`;
   `tests/unit/test_ingest_reader.py::test_zip_bomb_guard`.
 - **Live:** `uv run auditor-ai ingest data\synthetic\tb_truncated_export.csv --entity "Truncated SAL" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD`
-  → `row 21: totals row does not equal the sum of the account rows (truncated export?)`,
+  → `trial balance does not balance: USD (debits and credits differ)` (ADR 0018),
   exit 2.
 
 ## 13. What if the model server is down, or too slow?

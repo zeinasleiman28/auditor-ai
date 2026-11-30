@@ -151,19 +151,23 @@ def test_missing_file_is_exit_2(tmp_path: Path) -> None:
     assert "file not found" in err
 
 
-SENTINELS = ("999123", "999124", "9991", "SENTINELNAME", "987654")
+SENTINELS = ("999123", "999124", "999125", "9991", "SENTINELNAME", "987654")
 """Account codes, a name and an amount that must never appear in an error message."""
 ROW_ERRORS = (
     "account code,account name,debit,credit\n"
     "999123,SENTINELNAME one,10,0\n"
     "999123,SENTINELNAME two,0,10\n"
-    "999124,SENTINELNAME three,987654.321,0\n"
+    "999124,SENTINELNAME three,987654.3214567,0\n"
+    ",SENTINELNAME four,1,0\n"
+    "999125,SENTINELNAME five,987654x,0\n"
     "9991,SENTINELNAME parent,1,0\n"
     "Total SENTINELNAME,,5,5\n"
     "Total,,1,1\n"
 )
-"""A duplicate code, three decimals, a parent that does not add up, a subtotal row, a totals row
-that does not match: every row-level message that once echoed a value."""
+"""A duplicate code, seven decimals, a missing code and a cell that is not an amount: every
+row-level refusal that once echoed a value or could. The parent that does not add up, the
+subtotal row and the totals row that does not match no longer refuse a file (ADR 0018); they
+stay in the file so that nothing about them reaches the error either."""
 UNBALANCED = (
     "account code,account name,debit,credit\n"
     "999123,SENTINELNAME,987654.32,0\n"
@@ -179,10 +183,9 @@ UNBALANCED = (
             ROW_ERRORS,
             (
                 "row 3: duplicate account code",
-                "row 4: debit: more than 2 decimal place(s)",
-                "row 5: a parent account with 1 sub-account(s)",
-                "row 6: looks like a subtotal row",
-                "row 7: totals row does not equal the sum of the account rows",
+                "row 4: debit: more than 6 decimal place(s)",
+                "row 5: account code is missing",
+                "row 6: debit: not an amount",
             ),
         ),
         (UNBALANCED, ("trial balance does not balance: USD",)),

@@ -349,6 +349,15 @@ def test_one_balance_column_is_imported_only_with_its_sign(
     ]
 
 
+DUPLICATE_ROW_8 = (
+    'Worksheet "TB 2025", row 8: the account code is already used on an earlier row (USD).'
+)
+NOT_AN_AMOUNT_ROW_9 = (
+    'Worksheet "TB 2025", row 9: the debit is not an amount written as 1,234.50. If the file '
+    "writes its amounts another way, choose how where you choose the file."
+)
+
+
 def test_row_problems_name_the_worksheet_and_the_row(client: TestClient, tmp_path: Path) -> None:
     rows = tb_rows()
     rows.append(["512", "Bank again", 5, None])
@@ -358,10 +367,7 @@ def test_row_problems_name_the_worksheet_and_the_row(client: TestClient, tmp_pat
     assert reply.status_code == 422
     body = reply.json()
     assert body["message"] == REFUSED_MESSAGE
-    assert body["problems"] == [
-        'Worksheet "TB 2025", row 8: duplicate account code in USD (first on row 5)',
-        'Worksheet "TB 2025", row 9: debit: not an amount in format 1,234.50',
-    ]
+    assert body["problems"] == [DUPLICATE_ROW_8, NOT_AN_AMOUNT_ROW_9]  # no field name
     assert client.get("/api/status").json()["problems"] == body["problems"]
     for text in (body["message"], *body["problems"]):
         assert forbidden_in(text) == [], text
@@ -373,7 +379,7 @@ def test_an_unbalanced_workbook_is_refused_by_currency(client: TestClient, tmp_p
     reply = upload(client, path, sheet="TB", **CONFIRMED)
     assert reply.status_code == 422
     assert reply.json()["problems"] == [
-        'Worksheet "TB": trial balance does not balance: USD (debits and credits differ)'
+        'Worksheet "TB": the debits do not equal the credits in USD.'
     ]
 
 

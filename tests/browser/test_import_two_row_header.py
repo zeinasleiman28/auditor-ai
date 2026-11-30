@@ -15,7 +15,7 @@ from test_interrupt_and_resume import (
     program,  # noqa: F401 (the fixture: the program over a fresh private folder)
 )
 
-from conftest import check_file, new_engagement
+from conftest import answer_what_is_asked, check_file, new_engagement
 
 pytestmark = pytest.mark.browser
 
@@ -37,6 +37,7 @@ def test_the_closing_pair_is_chosen_only_when_the_figures_roll_forward(
     assert "does not equal the closing balance on row 6" in page.inner_text(
         "#confirm-card .cf-note"
     )
+    assert page.locator("#confirm-card .cf-wrong:text('row 6')").count() == 0  # said once
     assert (chosen(page, "debit"), chosen(page, "credit")) == ("", "")
     assert page.is_disabled("#cf-import")
 
@@ -44,11 +45,18 @@ def test_the_closing_pair_is_chosen_only_when_the_figures_roll_forward(
     check_file(page, LAYOUTS / "tb_two_row_header.csv")
     page.wait_for_selector("#confirm:not(.hidden)")
     assert page.locator("#confirm-card .cf-note").count() == 0
+    # The figures roll forward and add up: the columns are one line, and Change shows them.
+    columns = " ".join(page.inner_text("#cf-line-columns").split())
+    assert "Account code and name A" in columns
+    assert "Debit F (End Balance · Debit) · Credit G (End Balance · Credit)" in columns
+    assert "debits equal credits" in page.inner_text("#cf-proof")
+    page.click('[data-change="columns"]')
     picks = [chosen(page, f) for f in ("code", "name", "debit", "credit", "currency")]
     assert picks == ["0", "0", "5", "6", ""]
     option = page.inner_text('#confirm-card select[data-col="debit"] option[value="5"]')
     assert option == "F · End Balance · Debit"
     assert "Account code and name" in page.inner_text("#confirm-card table.pv thead")
+    answer_what_is_asked(page)
     page.click("#cf-import")  # no AI: every account waits for a line, read from the closing pair
     page.wait_for_selector('#tabs .tab[data-tab="none"]')
     page.click('#tabs .tab[data-tab="none"]')

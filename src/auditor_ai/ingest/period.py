@@ -70,6 +70,10 @@ _DAY_MONTH: Final = re.compile(
 _MONTH_DAY: Final = re.compile(
     rf"(?<![a-z])({_M})\b\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})(?!\d)"
 )
+_JOINED: Final = re.compile(
+    rf"(?<![^\W_])(\d{{1,2}})[\s\-./]?({_M})[\s\-./]?(\d{{4}}|\d{{2}})(?!\d)"
+)
+"""A day, a month name and a year written together or with one mark: 31DEC18, 31-Dec-18."""
 _MONTH_YEAR: Final = re.compile(rf"(?<![a-z])({_M})\b\.?\s+(\d{{4}})(?!\d)")
 _YEAR: Final = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 _RANGE_WORDS: Final = frozenset(
@@ -141,6 +145,7 @@ def _tokens(text: str, today: date) -> tuple[list[_Token], set[int]]:
         ),
     )
     take(_DAY_MONTH, lambda m: _date(_year(m[3], today), _MONTHS[m[2]], int(m[1])))
+    take(_JOINED, lambda m: _date(_year(m[3], today), _MONTHS[m[2]], int(m[1])))
     take(_MONTH_DAY, lambda m: _date(int(m[3]), _MONTHS[m[1]], int(m[2])))
     take(_MONTH_YEAR, lambda m: _month_end(int(m[2]), _MONTHS[m[1]]))
     years = {int(m[1]) for m in _YEAR.finditer(text)}
@@ -158,6 +163,25 @@ class _Said:
     year: int
 
 
+def _sort_dates(text: str, tokens: Sequence[_Token], starts: set[date], ends: set[date]) -> None:
+    """Put each date of one text with the starts or with the ends."""
+    skip = False
+    for i, token in enumerate(tokens):
+        if skip:
+            skip = False
+            continue
+        after = tokens[i + 1] if i + 1 < len(tokens) else None
+        between = text[token.until : after.at].strip() if after is not None else ""
+        if after is not None and between in _RANGE_WORDS and token.day < after.day:
+            starts.add(token.day)
+            ends.add(after.day)
+            skip = True
+        elif _START_WORD.search(text[: token.at]):
+            starts.add(token.day)
+        else:
+            ends.add(token.day)
+
+
 def _said(texts: Iterable[str], today: date) -> _Said | None:
     """What one place says: None when it names no date and no year; ``_UnclearError`` when it
     cannot be read one way only."""
@@ -170,24 +194,14 @@ def _said(texts: Iterable[str], today: date) -> _Said | None:
             continue
         tokens, alone = _tokens(text, today)
         years |= alone
-        skip = False
-        for i, token in enumerate(tokens):
-            if skip:
-                skip = False
-                continue
-            after = tokens[i + 1] if i + 1 < len(tokens) else None
-            between = text[token.until : after.at].strip() if after is not None else ""
-            if after is not None and between in _RANGE_WORDS and token.day < after.day:
-                starts.add(token.day)
-                ends.add(after.day)
-                skip = True
-            elif _START_WORD.search(text[: token.at]):
-                starts.add(token.day)
-            else:
-                ends.add(token.day)
+        _sort_dates(text, tokens, starts, ends)
     if len(ends) > 1 or len(starts) > 1 or (starts and not ends):
         raise _UnclearError
     if not ends and len(years) > 1:
+        raise _UnclearError
+    if ends and years - {day.year for day in ends | starts}:
+        # "2022-22aug23": a year standing beside a date of another year. Which of the two
+        # is the period cannot be told, so nothing is proposed (ADR 0018).
         raise _UnclearError
     if not ends and not years:
         return None

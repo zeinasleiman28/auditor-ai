@@ -29,9 +29,9 @@ must never be used as a prompt example. `tb_ar_mixed_usd` and
 | `tb_ar_mixed_usd` | Arabic headers; Arabic, French, English and mixed names; a right-to-left mark that must be kept. | ready |
 | `tb_lbp_usd_two_currency` | Currency column with USD and LBP rows for the same accounts. Ingests; the builder refuses to mix currencies (ADR 0004). | blocked: `statements_built` |
 | `tb_unbalanced` | Debits exceed credits by 100.00; no totals row. | ingest error |
-| `tb_truncated_export` | The sample with its last two rows cut off and the totals row unchanged. | ingest error |
+| `tb_truncated_export` | The sample with its last two rows cut off and the totals row unchanged. What is left does not balance. | ingest error |
 | `tb_duplicate_codes` | Two accounts under code 512. | ingest error |
-| `tb_subtotal_rows` | `Total classe N` rows in the code column. | ingest error |
+| `tb_subtotal_rows` | `Total classe N` rows in the code column. Each is left out with a note (ADR 0018). | ready, with a note per subtotal row |
 | `tb_parent_accounts` | Hierarchical export with class totals, intermediate levels, a gross parent, a net parent and an empty heading. | ready, with a note per skipped parent |
 | `tb_wrong_mapping` | Sales (class 7) fed as an untriaged proposal mapped to cash at confidence 0.99. Triage flags the rule violation. The balance sheet still balances, which is why triage, not the identity, catches it. | blocked: `mappings_final` |
 | `tb_prior_year_2024` / `tb_current_year_2025` | A two-year pair. Six lines move more than 25% or appear; `yoy_changes` blocks until each is acknowledged. | ready (2025 only with acknowledgements) |

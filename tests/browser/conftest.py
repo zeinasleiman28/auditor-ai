@@ -235,21 +235,53 @@ def new_engagement(  # noqa: PLR0913 (the details of one engagement, each named)
     *,
     client: str,
     entity: str = ENTITY,
-    currency: str = "USD",
     reviewer: str = "Zeina",
+    year_end: str = "31/12/2025",
 ) -> None:
     """Open the program on Home, create a new engagement for a new client, and wait for it
-    to open on its Data section, where the trial balance is imported. The dialog asks for no
-    date: the period is read from the file and confirmed with it (ADR 0015)."""
+    to open on its Data section, where the trial balance is imported. The dialog asks for
+    the year end (ADR 0018, decision 5) and for no currency: that is read from the file
+    (plan of 29 Nov step 1)."""
     page.goto(url)
     page.wait_for_selector("#home:not(.hidden)")
     page.click("#new-engagement")
     page.wait_for_selector("#start:not(.hidden)")
     page.fill("#f-entity", entity)
     page.fill("#f-client", client)
-    page.fill("#f-currency", currency)  # no default currency: the accountant types it
+    page.fill("#f-year-end", year_end)
     page.fill("#f-reviewer", reviewer)
     page.click("#eng-create")
+    page.wait_for_selector("#import-view:not(.hidden)")
+
+
+OPEN_WITH_NO_PERIOD = """async ([token, body]) => {
+  const reply = await fetch("/api/engagement/open", {
+    method: "POST",
+    headers: { "X-Review-Token": token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return reply.status;
+}"""
+
+
+def engagement_with_no_period(
+    page: Any, url: str, *, client: str, entity: str = ENTITY, reviewer: str = "Zeina"
+) -> None:
+    """An engagement made by an earlier version: a client and no period. Only for these is
+    the period still read from the file (ADR 0018, decision 5). The dialog cannot make one
+    any more, so it is created by the request the earlier dialog sent."""
+    page.goto(url)
+    page.wait_for_selector("#home:not(.hidden)")
+    body = {
+        "known_client": None,
+        "client_code": client,
+        "entity": entity,
+        "next_period": False,
+        "prepared_by": reviewer,
+    }
+    assert page.evaluate(OPEN_WITH_NO_PERIOD, [url.partition("#token=")[2], body]) == 200
+    page.goto("about:blank")
+    page.goto(url)
     page.wait_for_selector("#import-view:not(.hidden)")
 
 
@@ -261,15 +293,22 @@ def check_file(page: Any, file: Path | None) -> None:
     page.click("#start-button")
 
 
-def confirm_import(page: Any, year: str = "2025") -> None:
-    """The screen after Start: the file's worksheet, period and columns as they were
-    recognised. Import them as shown; a file that does not say its period gets ``year``,
-    typed as an accountant would."""
-    page.wait_for_selector("#confirm:not(.hidden)")
+def answer_what_is_asked(page: Any, year: str = "2025", currency: str = "USD") -> None:
+    """On the check screen, what an accountant types when the file does not say it: the
+    year of the period, and the currency."""
     if page.locator("#cf-to").count() and page.input_value("#cf-to") == "":
         page.click("#cf-to")
         page.keyboard.type(year)
         page.keyboard.press("Tab")
+    if page.locator("#cf-currency").count() and page.input_value("#cf-currency") == "":
+        page.fill("#cf-currency", currency)
+
+
+def confirm_import(page: Any, year: str = "2025", currency: str = "USD") -> None:
+    """The screen after Start: what was read from the file. Import it as shown, after
+    answering what the file did not say (``answer_what_is_asked``)."""
+    page.wait_for_selector("#confirm:not(.hidden)")
+    answer_what_is_asked(page, year, currency)
     page.click("#cf-import")
 
 

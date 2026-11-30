@@ -1,14 +1,14 @@
-"""The period comes from the trial balance (ADR 0015), in a real browser with no terminal step.
+"""The period on the screen that checks the file, in a real browser with no terminal step.
 
-The whole path with a file whose heading has the date is ``test_engagement_flow``: Home, New
-engagement with a client and no dates, the period already filled in, the review, the
-sign-off, Home, Start next period, the following year's file, "Same as last period". Here:
+The period is the engagement's: the year end is typed once in "New engagement" (ADR 0018,
+decision 5), and the whole path with it is ``test_engagement_flow``. Here:
 
-* a file with no date: the import stays off, the cursor waits in To, ``2022`` is typed, and
-  Enter imports;
-* "Start next period" with the wrong year's file: both periods are named, nothing is chosen,
-  and the accountant picks one;
-* every typed form of ``tests/typed_dates.json``, read by the page as the server reads it.
+* an engagement made by an earlier version, with no period (the only case in which the file
+  is still read for one, ADR 0015): a file with no date keeps the import off, the cursor
+  waits in To, ``2022`` is typed, and Enter imports;
+* every typed form of ``tests/typed_dates.json``, read by the page as the server reads it;
+* "Start next period": the engagement's period is stated whatever the file says, and a
+  period already signed is refused when it is typed.
 
 Synthetic data only; the model is the fake local server of ``test_upload_to_sign_off``."""
 
@@ -35,7 +35,12 @@ from test_interrupt_and_resume import (  # noqa: E402
     read_the_statements_and_sign,
 )
 
-from conftest import FIXTURE, check_file, new_engagement, sample_for  # noqa: E402
+from conftest import (  # noqa: E402
+    FIXTURE,
+    check_file,
+    engagement_with_no_period,
+    new_engagement,
+)
 
 pytestmark = pytest.mark.browser
 
@@ -58,6 +63,11 @@ def in_words(iso: str) -> str:
     return f"{int(day)} {MONTHS[int(month) - 1]} {year}"
 
 
+def period_line(page: Any) -> str:
+    """The period as the screen states it when it was found: one line with Change."""
+    return " ".join(page.inner_text("#cf-line-period").split())
+
+
 def period_fields(page: Any) -> tuple[str, str]:
     return page.input_value("#cf-from"), page.input_value("#cf-to")
 
@@ -74,7 +84,7 @@ def test_a_file_with_no_date_waits_for_the_year_and_enter_imports(
     tmp_path: Path,
 ) -> None:
     page.set_default_timeout(30_000)
-    new_engagement(page, program.start(), client=CLIENT, entity=ENTITY)
+    engagement_with_no_period(page, program.start(), client=CLIENT, entity=ENTITY)
     assert page.inner_text("#eng-period") == "Period not set yet"
     look_at_the_file_with_no_date(page, tmp_path)
     assert period_fields(page) == ("", "")
@@ -85,6 +95,8 @@ def test_a_file_with_no_date_waits_for_the_year_and_enter_imports(
     assert page.inner_text("label:has(#cf-to)").startswith("To")
     assert page.is_hidden("#cf-period-problem")  # nothing typed yet: no error either
     # By keyboard alone: the year, four keystrokes, is the whole year.
+    page.fill("#cf-currency", "USD")  # a new client's first file: its currency, once
+    page.click("#cf-to")
     page.keyboard.type("2022")
     page.wait_for_selector("#cf-import:enabled")
     assert page.inner_text("#cf-from-words") == "1 January 2022"
@@ -101,7 +113,7 @@ def test_a_date_is_typed_fast_and_read_as_the_server_reads_it(  # noqa: PLR0915 
     tmp_path: Path,
 ) -> None:
     page.set_default_timeout(30_000)
-    new_engagement(page, program.start(agent=False), client=CLIENT, entity=ENTITY)
+    engagement_with_no_period(page, program.start(agent=False), client=CLIENT, entity=ENTITY)
     look_at_the_file_with_no_date(page, tmp_path)
     rules = page.evaluate("fetch('/api/status').then(() => new Date().getFullYear() + 1)")
     assert rules == TABLE["last_year"], "the table is written for this year: update it"
@@ -164,7 +176,7 @@ def test_a_date_is_typed_fast_and_read_as_the_server_reads_it(  # noqa: PLR0915 
     assert page.is_hidden("#working")
 
 
-def test_start_next_period_with_the_wrong_years_file(
+def test_start_next_period_states_the_engagements_period_whatever_the_file_says(
     page: Any,
     program: Program,  # noqa: F811 (the imported fixture)
     tmp_path: Path,
@@ -176,50 +188,30 @@ def test_start_next_period_with_the_wrong_years_file(
     review_everything(page)
     read_the_statements_and_sign(page)
     home_shows_the_signed_period(page)
-    start_the_next_period(page)  # expects 1 January 2026 to 31 December 2026
-    # Last year's file again: both periods are named and nothing is chosen.
+    start_the_next_period(page)  # 1 January 2026 to 31 December 2026
+    engagements = "Period 1 January 2026 to 31 December 2026 The period of this engagement. Change"
+    # A file whose heading names last year, then a file that names no date: the period is
+    # the engagement's both times, and nothing is asked (ADR 0018, decision 5).
+    for file in (FIXTURE, no_date_file(tmp_path)):
+        check_file(page, file)
+        page.wait_for_selector("#confirm:not(.hidden)")
+        assert period_line(page) == engagements
+        assert page.locator("#cf-period-choices").count() == 0
+        assert page.is_enabled("#cf-import")
+        page.click("#cf-back")
+        page.wait_for_selector("#import-view:not(.hidden)")
+    # Changed to the period already signed: said here, not at the sign-off.
     check_file(page, FIXTURE)
     page.wait_for_selector("#confirm:not(.hidden)")
-    assert page.inner_text("#cf-period-note") == (
-        "This engagement is for 1 January 2026 to 31 December 2026, but the file says "
-        "1 January 2025 to 31 December 2025. Choose the period this file is for."
-    )
-    assert period_fields(page) == ("", "")
-    assert page.is_disabled("#cf-import")
-    offered = page.eval_on_selector_all(
-        "#cf-period-choices button", "els => els.map(e => e.textContent)"
-    )
-    assert offered == [
-        "Use 1 January 2026 to 31 December 2026",
-        "Use 1 January 2025 to 31 December 2025",
-    ]
-    # The file's own period is last year's, already signed: said here, not at the sign-off.
-    page.click('#cf-period-choices button[data-period-end="2025-12-31"]')
+    page.click('[data-change="period"]')
+    assert period_fields(page) == ("01/01/2026", "31/12/2026")
+    page.fill("#cf-from", "01/01/2025")
+    page.fill("#cf-to", "31/12/2025")
     page.wait_for_selector("#cf-period-problem:not(:empty)")
-    assert period_fields(page) == ("01/01/2025", "31/12/2025")
     assert page.inner_text("#cf-period-problem").startswith(
         "The period ending 31 December 2025 is already signed off for this client."
     )
     assert page.is_disabled("#cf-import")
-    page.click('#cf-period-choices button[data-period-end="2026-12-31"]')
+    page.fill("#cf-from", "01/01/2026")
+    page.fill("#cf-to", "31/12/2026")
     page.wait_for_selector("#cf-import:enabled")
-    assert period_fields(page) == ("01/01/2026", "31/12/2026")
-    page.click("#cf-back")
-    page.wait_for_selector("#import-view:not(.hidden)")
-    # A file that says nothing: the expected period is used, and the screen says so.
-    check_file(page, no_date_file(tmp_path))
-    page.wait_for_selector("#confirm:not(.hidden)")
-    assert page.inner_text("#cf-period-note") == (
-        "Not found in the file. The period of this engagement is used."
-    )
-    assert period_fields(page) == ("01/01/2026", "31/12/2026")
-    assert page.is_enabled("#cf-import")
-    page.click("#cf-back")
-    page.wait_for_selector("#import-view:not(.hidden)")
-    # The right year's file agrees: shown, with no extra click.
-    check_file(page, sample_for(2026, tmp_path))
-    page.wait_for_selector("#confirm:not(.hidden)")
-    assert page.inner_text("#cf-period-note") == "Found in the file's heading"
-    assert period_fields(page) == ("01/01/2026", "31/12/2026")
-    assert page.locator("#cf-period-choices").count() == 0
-    assert page.is_enabled("#cf-import")

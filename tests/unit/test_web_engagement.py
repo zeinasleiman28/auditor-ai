@@ -368,7 +368,7 @@ def test_the_currency_is_a_code_the_program_knows(tmp_path: Path) -> None:
         {"prepared_by": ""},
         {"entity": ""},
         {"period_end": "31/12/2025"},
-        {"period_start": None},
+        {"period_end": None},  # a start with no year end; the year end alone is enough
         {"entity": "Sample\u202eTrading"},  # a direction-changing character pasted with it
         {"reviewer": "Zeina"},  # a field the dialog never sends
     ],

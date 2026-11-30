@@ -24,17 +24,13 @@ from collections.abc import Sequence
 from datetime import date, datetime
 from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
+from auditor_ai.domain.money import Currency
 from auditor_ai.ingest.period import FIRST_YEAR, PeriodSource, read_period, resolve
 from auditor_ai.ingest.preview import FilePreview
 from auditor_ai.ingest.reader import RawSheet
-from auditor_ai.web.engagements import (
-    EngagementRefusedError,
-    OpenEngagement,
-    check_period,
-    long_date,
-)
+from auditor_ai.web.engagements import EngagementRefusedError, OpenEngagement, check_period
 
 Period = tuple[date, date]
 
@@ -44,7 +40,7 @@ FOUND: Final = {
     PeriodSource.FILE: "Taken from the file name",
 }
 NOT_FOUND: Final = "Not found in the file. Type the year."
-NOT_FOUND_EXPECTED: Final = "Not found in the file. The period of this engagement is used."
+ENGAGEMENT_PERIOD: Final = "The period of this engagement."
 NO_PERIOD: Final = (
     "The period is not set yet. Type it on the screen that checks the file, then import."
 )
@@ -142,10 +138,6 @@ class PreviewOut(FilePreview):
     period_rules: PeriodRules
 
 
-def _words(period: Period) -> str:
-    return f"{long_date(period[0])} to {long_date(period[1])}"
-
-
 def _shown(period: Period, note: str) -> PeriodOut:
     return PeriodOut(start=period[0].isoformat(), end=period[1].isoformat(), note=note)
 
@@ -160,33 +152,14 @@ def propose(  # noqa: PLR0913 (what one worksheet says and what the client has)
     now: date,
 ) -> PeriodOut:
     """The period to show for one worksheet. ``expected`` is the period the engagement
-    already has, if any."""
+    already has: it is the period, and the file is not read for one (ADR 0018). Only an
+    engagement left without a period by an earlier version has it read from the file."""
+    if expected is not None:
+        return _shown(expected, ENGAGEMENT_PERIOD)
     found = read_period(heading, sheet_name, file_name, today=now)
     if found is None:
-        if expected is None:
-            return PeriodOut(start=None, end=None, note=NOT_FOUND)
-        return _shown(expected, NOT_FOUND_EXPECTED)
-    said = resolve(found, signed_ends)
-    if expected is None:
-        return _shown(said, FOUND[found.source])
-    if found.end is None:
-        agrees = found.year == expected[1].year
-    else:
-        agrees = found.end == expected[1] and found.start in (None, expected[0])
-    if agrees:
-        return _shown(expected, FOUND[found.source])
-    return PeriodOut(
-        start=None,
-        end=None,
-        note=(
-            f"This engagement is for {_words(expected)}, but the file says {_words(said)}. "
-            "Choose the period this file is for."
-        ),
-        choices=tuple(
-            PeriodChoice(start=start.isoformat(), end=end.isoformat())
-            for start, end in (expected, said)
-        ),
-    )
+        return PeriodOut(start=None, end=None, note=NOT_FOUND)
+    return _shown(resolve(found, signed_ends), FOUND[found.source])
 
 
 def sheet_periods(  # noqa: PLR0913 (one screen's worth of facts, each named)
@@ -222,6 +195,32 @@ def sheet_periods(  # noqa: PLR0913 (one screen's worth of facts, each named)
         last_year=now.year + 1,
     )
     return PreviewOut(**preview.model_dump(), periods=tuple(periods), period_rules=rules)
+
+
+NO_CURRENCY: Final = (
+    "The currency is not set yet. Type it on the screen that checks the file, then import."
+)
+BAD_CURRENCY: Final = (
+    "This currency is not one the program knows. Type its three-letter code, for example "
+    "LBP or USD."
+)
+_currency: TypeAdapter[str] = TypeAdapter(Currency)
+
+
+def currency_for_import(
+    confirmed: str | None, *, expected: str | None, from_column: bool
+) -> str | None:
+    """The currency of the import: the one confirmed on the screen, checked here; else the
+    engagement's. None only when the file's currency column gives each row its own.
+    ``EngagementRefusedError`` carries the sentence to show."""
+    if confirmed is not None and confirmed.strip():
+        try:
+            return _currency.validate_python(confirmed.strip().upper())
+        except ValidationError as exc:
+            raise EngagementRefusedError("invalid currency", BAD_CURRENCY) from exc
+    if expected is not None or from_column:
+        return expected
+    raise EngagementRefusedError("the currency is not set", NO_CURRENCY)
 
 
 def period_for_import(

@@ -5,6 +5,11 @@ reproduced by one command (`src/auditor_ai/evals/runner.py`). Taxonomy `ifrs_ful
 synthetic set of 10 evaluable fixtures, 109 mapped accounts (the prior-year row uses the
 two-year pair only: 11 accounts).
 
+Since 30 Nov 2026 the set has one more fixture, `tb_subtotal_rows` (2 accounts): ADR 0018
+made it import instead of being refused. The command now prints 11 fixtures and 111 accounts.
+Every row below was measured before that, on 10 fixtures and 109 accounts, and has not been
+run again.
+
 ## Rows measured on 29 Nov 2026 (evidence run)
 
 Every figure in this table was printed by the command beside it on 29 Nov 2026, at commit

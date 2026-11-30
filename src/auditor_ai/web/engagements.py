@@ -88,7 +88,9 @@ class OpenEngagement(BaseModel):
     entity: Label
     period_start: date | None = None
     period_end: date | None = None
-    currency: Currency
+    currency: Currency | None = None
+    """Like the period, read from the trial balance and confirmed at the import (plan of
+    29 Nov, step 1); a file written by an earlier version holds one."""
     prepared_by: Label
 
     @classmethod
@@ -135,7 +137,8 @@ class NewEngagementIn(BaseModel):
     next_period: bool = False
     """ "Start next period": the period expected is the one after the client's last signed
     period, worked out here."""
-    currency: Annotated[str, Field(min_length=1, max_length=8)]
+    currency: Annotated[str, Field(min_length=1, max_length=8)] | None = None
+    """The dialog sends none: the currency comes from the file. One sent is checked."""
     prepared_by: Label
 
 
@@ -148,6 +151,20 @@ def next_period(last_end: date) -> tuple[date, date]:
     except ValueError:  # 29 February has no same date next year
         a_year_on = start.replace(year=start.year + 1, day=28) + timedelta(days=1)
     return start, a_year_on - timedelta(days=1)
+
+
+def period_start_for(end: date, signed_ends: Sequence[date]) -> date:
+    """The start of a period of which only the year end was typed (ADR 0018): the day after
+    the client's last signed period before it when that makes a year or less; otherwise one
+    year before the end, plus a day."""
+    earlier = [signed for signed in signed_ends if signed < end]
+    if earlier and end <= next_period(max(earlier))[1]:
+        return max(earlier) + timedelta(days=1)
+    try:
+        a_year_back = end.replace(year=end.year - 1)
+    except ValueError:  # 29 February has no same date the year before
+        a_year_back = end.replace(year=end.year - 1, day=28)
+    return a_year_back + timedelta(days=1)
 
 
 def long_date(day: date) -> str:
@@ -216,6 +233,8 @@ def new_engagement(body: NewEngagementIn, releases: ReleaseStore | None) -> Open
     start, end = body.period_start, body.period_end
     if body.next_period and signed and body.known_client is not None:
         start, end = next_period(signed[-1])
+    if start is None and end is not None:  # the year end alone, as the dialog sends it
+        start = period_start_for(end, signed)
     if (start is None) != (end is None):
         raise EngagementRefusedError("invalid form: period_start, period_end", HALF_PERIOD)
     if start is not None and end is not None:
@@ -226,7 +245,7 @@ def new_engagement(body: NewEngagementIn, releases: ReleaseStore | None) -> Open
             entity=body.entity,
             period_start=start,
             period_end=end,
-            currency=body.currency.strip().upper(),
+            currency=body.currency.strip().upper() if body.currency is not None else None,
             prepared_by=body.prepared_by,
         )
     except ValidationError as exc:  # only the currency can still be wrong here

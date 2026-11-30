@@ -712,15 +712,15 @@ class AlwaysAbstains:
 def test_the_report_records_abstentions_as_their_own_field() -> None:
     report = run_evals(same_client(AlwaysAbstains()), "fake", "abstainer", Settings(_env_file=None))
     t = report.totals
-    assert t.accounts == 109
-    assert (t.auto_passed, t.needs_review, t.abstained, t.unproposed) == (0, 0, 109, 0)
+    assert t.accounts == 111  # 109 until tb_subtotal_rows imported (ADR 0018)
+    assert (t.auto_passed, t.needs_review, t.abstained, t.unproposed) == (0, 0, 111, 0)
     assert t.accuracy == 0.0
     assert t.abstention_rate == 1.0
     assert t.review_load == 1.0
     assert t.review_rate is None  # no proposals
     assert t.undetected_errors == 0
     written = report.to_dict()["totals"]
-    assert written["abstained"] == 109
+    assert written["abstained"] == 111
     assert written["abstention_rate"] == 1.0
     assert written["review_load"] == 1.0
     assert written["unproposed"] == 0
@@ -731,7 +731,7 @@ def test_summary_prints_abstained_review_load_and_unproposed_alone() -> None:
     out = io.StringIO()
     print_summary(report, out)
     text = out.getvalue()
-    assert "  abstained           100.0% (109/109)" in text
+    assert "  abstained           100.0% (111/111)" in text
     assert "  review load         100.0%" in text
     assert "  unproposed          0" in text
     assert "  accuracy dev        0.0% (0/" in text

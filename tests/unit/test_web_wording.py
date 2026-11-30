@@ -7,6 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from test_web_ui_words import forbidden_in
 
 from auditor_ai.config import Settings
 from auditor_ai.domain import (
@@ -34,6 +35,7 @@ from auditor_ai.web.wording import (
     plain_gate,
     plain_ingest_problem,
     plain_move,
+    plain_problems,
     plain_reason,
     plain_violation,
     review_message,
@@ -515,3 +517,66 @@ def test_the_remaining_flags_and_fallbacks(ifrs: Taxonomy) -> None:
     by_rule = MappingDecision.model_validate({**odd_prior.model_dump(), "source": "rule"})
     assert explanation(by_rule) is None
     assert suggested_by(by_rule, "Zeina") == "By the chart of accounts"
+
+
+# --- the import's problems, grouped (plan of 29 Nov, step 1) -----------------------------------
+
+GROUPED = [
+    ("row 7: a parent account with 2 sub-account(s) whose net", "a summary account does not"),
+    ("row 4: totals row does not equal the sum of the account rows (x)", "the totals row does"),
+    ("row 7: account code is missing", "the account code is missing."),
+    ("row 7: account name is missing", "the account name is missing."),
+    ("row 7: account code is a number with a fraction, not a whole number", "with decimals"),
+    ("row 7: account code is a boolean, not text or a whole number", "not text or a whole"),
+    ("row 7: account name contains format character(s) U+202E", "invisible character"),
+    ("row 7: currency is missing (no currency column value and no option)", "is missing. Type"),
+    ("row 7: currency EUR differs from the file's currency option USD", "does not hold USD"),
+    ("row 7: debit: not an amount in format 1,234.50", "the debit is not an amount written"),
+    ("row 7: totals credit: not an amount in format 1 234,50", "the total of the credits"),
+    ("row 7: credit: more than 2 decimal place(s), the currency's minor unit", "decimal places"),
+    ("row 7: balance: a boolean is not an amount", "the balance cannot be read as an amount."),
+    ("row 7: duplicate account code in LBP (first on row 3)", "an earlier row (LBP)."),
+    ("row 7: looks like a subtotal row; subtotal rows are not supported yet", "a subtotal row."),
+    ("row 7: column C: formula has no cached value (the file was saved", "column C holds a"),
+    ("row 7: the account code and name are read from one column, but this", "does not start"),
+    ("row 7: currency 'XAF' is not supported: its ISO 4217 minor unit", "XAF is not one the"),
+    ("trial balance does not balance: LBP (debits and credits differ)", "in LBP."),
+    ("more than one totals row (rows 4, 30); which one to check is unclear", "rows 4, 30 each"),
+    ("row 4: a totals row cannot be checked in a file with 2 currencies", "several currencies"),
+    ("no account rows found below the header", "no accounts were found"),
+    ("column E is chosen as the currency, but it holds amounts, not currency codes", "column E"),
+]
+
+
+ROW_8_NOT_AN_AMOUNT = (
+    "Row 8: the debit is not an amount written as 1,234.50. If the file writes its amounts "
+    "another way, choose how where you choose the file."
+)
+
+
+@pytest.mark.parametrize(("raw", "part"), GROUPED)
+def test_every_problem_of_the_import_has_plain_words(raw: str, part: str) -> None:
+    (sentence,) = plain_problems((raw,), "TB")
+    assert sentence.startswith('Worksheet "TB"'), sentence
+    assert part in sentence, sentence
+    for word in ("option", "debit:", "credit:", "parent", "header", "ISO", "format "):
+        assert word not in sentence.replace("formula", ""), (word, sentence)
+    assert forbidden_in(sentence) == [], sentence
+
+
+def test_problems_of_one_kind_are_one_sentence_naming_their_rows() -> None:
+    errors = [f"row {n}: account name is missing" for n in range(5, 20)]  # 15 rows
+    errors.insert(3, "row 8: debit: not an amount in format 1,234.50")
+    assert plain_problems(errors) == (
+        "Rows 5, 6, 7, 8, 9, 10, 11, 12, 13, 14 and 5 more: the account name is missing.",
+        ROW_8_NOT_AN_AMOUNT,
+    )
+    two = ["row 5: account name is missing", "row 6: account name is missing"]
+    assert plain_problems(two) == ("Rows 5 and 6: the account name is missing.",)
+
+
+def test_a_problem_that_is_not_the_imports_own_keeps_its_words() -> None:
+    raw = "workbook has 2 sheets that look like a trial balance (A, B); name the sheet to read"
+    assert plain_problems([raw]) == (
+        "workbook has 2 sheets that look like a trial balance (A, B); choose the worksheet to read",
+    )

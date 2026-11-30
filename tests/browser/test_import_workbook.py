@@ -81,37 +81,36 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
     assert page.inner_text(TODO) == "Choose the worksheet that holds the trial balance."
     assert page.locator(".cf-preview").count() == 0
     page.check('input[name="cf-sheet"][value="1"]')
-    page.wait_for_selector(".cf-preview")
-    assert page.is_enabled("#cf-import")
+    page.wait_for_selector("#cf-line-columns")  # its figures add up: the columns are one line
     assert page.locator(TODO).count() == 0
+    assert "debits equal credits" in page.inner_text("#cf-proof")
+    assert page.is_disabled("#cf-import")  # the file does not say its currency
+    page.fill("#cf-currency", "USD")
+    assert page.is_enabled("#cf-import")
+    page.click('[data-change="columns"]')
+    page.wait_for_selector(".cf-preview")
     assert "Share capital" in page.inner_text(".cf-preview")
     page.click("#cf-back")  # nothing was imported: back to where the file is chosen
     page.wait_for_selector("#import-view:not(.hidden)")
 
-    # 2. One balance column under unknown titles: the columns and the sign are chosen by hand.
+    # 2. One balance column under unknown titles: the columns are found by what they hold,
+    # and only the sign is asked (a file with the sign reversed adds up as well).
     signed = save(
         workbook({"Cover": NOTES, "Balances": signed_small_usd()}), tmp_path / "signed.xlsx"
     )
     look_at(page, signed)
-    assert page.locator('input[name="cf-sheet"]:checked').count() == 0  # no titles recognised
+    assert page.locator('input[name="cf-sheet"]:checked').count() == 0  # nothing proven
     page.check('input[name="cf-sheet"][value="1"]')
     page.wait_for_selector("#cf-header")
-    assert page.inner_text(TODO) == "Choose the row that holds the column titles."
-    # Nothing in this file says its period: the year is typed, and that is the whole year.
-    assert page.inner_text("#cf-period-note") == "Not found in the file. Type the year."
-    page.fill("#cf-to", "2025")
-    page.press("#cf-to", "Tab")
-    assert (page.input_value("#cf-from"), page.input_value("#cf-to")) == (
-        "01/01/2025",
-        "31/12/2025",
+    # Nothing in this file says its period, and nothing needs to: it is the engagement's.
+    assert " ".join(page.inner_text("#cf-line-period").split()) == (
+        "Period 1 January 2025 to 31 December 2025 The period of this engagement. Change"
     )
-    page.select_option("#cf-header", "3")
-    page.wait_for_selector('tr.hd:has-text("Label")')
-    page.check('input[name="cf-amounts"][value="balance"]')
-    page.select_option('select[data-col="code"]', "0")
-    page.select_option('select[data-col="name"]', "1")
-    assert page.inner_text(TODO) == "Choose the column for: Balance."
-    page.select_option('select[data-col="balance"]', "2")
+    page.fill("#cf-currency", "USD")
+    assert page.input_value("#cf-header") == "3"
+    assert page.is_checked('input[name="cf-amounts"][value="balance"]')
+    for field, column in (("code", "0"), ("name", "1"), ("balance", "2")):
+        assert page.input_value(f'select[data-col="{field}"]') == column
     assert page.inner_text(TODO) == "Choose whether a positive amount is a debit or a credit."
     assert page.locator('input[name="cf-sign"]:checked').count() == 0
     assert page.is_disabled("#cf-import")
@@ -125,14 +124,19 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
     # 3. The workbook an accountant really sends, from the file to the signed statements.
     client_file = multi_sheet(tmp_path / "client-workbook.xlsx")
     look_at(page, client_file)
+    sheet = " ".join(page.inner_text("#cf-line-sheet").split())
+    assert sheet == "Worksheet TB 2025 The worksheet whose figures add up Change"
+    page.fill("#cf-currency", "USD")
+    page.click('[data-change="sheet"]')
     assert sheet_lines(page) == [
         "Cover No trial balance table found",
         "TB 2025 Looks like a trial balance",
         "Empty Empty",
         "Old notes No trial balance table found · Hidden in the workbook",
     ]
-    assert page.is_checked('input[name="cf-sheet"][value="1"]')  # the one candidate, shown
+    assert page.is_checked('input[name="cf-sheet"][value="1"]')  # the one that adds up
     assert page.is_disabled('input[name="cf-sheet"][value="2"]')  # an empty sheet
+    page.click('[data-change="columns"]')
     assert page.input_value("#cf-header") == "3"  # under the title row and a blank row
     for field, column in (("code", "0"), ("name", "1"), ("debit", "2"), ("credit", "3")):
         assert page.input_value(f'select[data-col="{field}"]') == column

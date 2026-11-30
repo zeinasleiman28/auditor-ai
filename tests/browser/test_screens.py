@@ -238,8 +238,10 @@ def test_a_message_on_the_start_screen_can_be_seen_and_a_refused_file_says_why(
     assert covered == "toast"  # on top of the start screen, not behind it
     shot(page, "23-start-screen-message-visible")
     check_file(page, UNBALANCED)
-    confirm_import(page)
-    page.wait_for_selector("#failed:not(.hidden)")
-    assert "The file could not be used" in page.inner_text("#failed-card")
+    # The figures do not add up: said on the check screen, before the import, and the import
+    # stays off.
+    page.wait_for_selector("#confirm:not(.hidden)")
+    assert "The debits do not equal the credits in USD." in page.inner_text("#confirm-card")
+    assert page.is_disabled("#cf-import")
     assert page.is_hidden("#toast")  # the earlier message does not sit on top of this card
     shot(page, "24-file-refused")

@@ -32,6 +32,7 @@ from test_upload_to_sign_off import UNSURE, wait_toast  # noqa: E402
 
 from conftest import (  # noqa: E402
     FIXTURE,
+    answer_what_is_asked,
     check_file,
     confirm_import,
     new_engagement,
@@ -50,17 +51,17 @@ SECTIONS = (
 
 def import_the_sample(page: Any, file: Path = FIXTURE, year: str = "2025") -> None:
     """In the open engagement's Data section: the file, the check of the file with the
-    period already filled in from its heading, the queue."""
+    engagement's own period stated (ADR 0018, decision 5), the queue."""
     check_file(page, file)
     page.wait_for_selector("#confirm:not(.hidden)")
     assert page.inner_text("#confirm-card h1") == "Check the file before importing"
-    assert page.inner_text("#cf-period-note") == "Found in the file's heading"
-    assert (page.input_value("#cf-from"), page.input_value("#cf-to")) == (
-        f"01/01/{year}",
-        f"31/12/{year}",
+    period = " ".join(page.inner_text("#cf-line-period").split())
+    assert (
+        period
+        == f"Period 1 January {year} to 31 December {year} The period of this engagement. Change"
     )
-    assert page.inner_text("#cf-to-words") == f"31 December {year}"
-    assert page.is_enabled("#cf-import")  # found: no extra click
+    answer_what_is_asked(page)  # a new client's first file: its currency is typed once
+    assert page.is_enabled("#cf-import")  # the period is the engagement's: no extra click
     confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")
     assert page.inner_text("#eng-period") == f"{year}-01-01 to {year}-12-31"
@@ -139,11 +140,12 @@ def start_the_next_period(page: Any) -> None:
     assert page.input_value("#f-known") == CLIENT
     assert page.input_value("#f-entity") == ENTITY
     assert page.evaluate("document.getElementById('f-client').readOnly")
-    assert page.locator("#start input[type=date]").count() == 0  # no date is asked
+    assert page.locator("#start input[type=date]").count() == 0  # no calendar
+    assert page.input_value("#f-year-end") == "31/12/2026"  # filled in, and can be changed
     assert page.inner_text("#eng-lead").startswith(
         "The next period for this client: 1 January 2026 to 31 December 2026."
     )
-    assert page.input_value("#f-currency") == "USD"
+    assert page.locator("#f-currency").count() == 0  # the currency is read from the file
     assert page.input_value("#f-reviewer") == "Zeina"
     page.click("#eng-create")
     page.wait_for_selector("#import-view:not(.hidden)")
@@ -176,7 +178,7 @@ def test_home_engagement_import_review_sign_off_then_the_next_period(
     assert page.inner_text("#home h1") == "Home"  # the first screen, with no engagement open
     assert page.is_hidden("#import-view")
     new_engagement(page, url, client=CLIENT, entity=ENTITY)
-    assert page.inner_text("#eng-period") == "Period not set yet"  # no date was asked
+    assert page.inner_text("#eng-period") == "2025-01-01 to 2025-12-31"  # the year end typed
     every_other_section_says_to_import_first(page)
     import_the_sample(page)
     replace_the_trial_balance(page)

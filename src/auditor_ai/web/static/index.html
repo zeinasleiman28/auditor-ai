@@ -168,15 +168,15 @@
 <div class="start dialog hidden" id="start">
   <div class="card wide setup-content">
     <h1>New engagement</h1>
-    <p class="lead" id="eng-lead">Enter the client once. The period is read from the trial balance when you import it.</p>
+    <p class="lead" id="eng-lead">Enter the client and its year end once. The currency is read from the trial balance when you import it.</p>
     <p class="notice hidden" id="eng-problem" role="alert"></p>
     <form id="engagement-form" autocomplete="off">
       <section class="setup-details" aria-label="Engagement details">
       <label class="known" id="known-row">Client<select id="f-known"></select></label>
       <div class="fields">
         <label>Client name<input id="f-entity" type="text" required placeholder="As it appears on the statements"></label>
-        <label>Client code<input id="f-client" type="text" required placeholder="Short, letters and digits, the same every year"><span class="note hidden" id="f-client-note">The code of a client signed off before cannot be changed.</span></label>
-        <label>Currency<input id="f-currency" type="text" required maxlength="3" placeholder="USD or LBP"></label>
+        <label>Client code<input id="f-client" type="text" required placeholder="Suggested from the name; the same every year"><span class="note hidden" id="f-client-note">The code of a client signed off before cannot be changed.</span></label>
+        <label>Year end<input id="f-year-end" type="text" required placeholder="For example 31/12/2025, or 2025"></label>
         <label>Prepared by<input id="f-reviewer" type="text" required placeholder="Recorded on every decision you make"></label>
       </div>
       </section>

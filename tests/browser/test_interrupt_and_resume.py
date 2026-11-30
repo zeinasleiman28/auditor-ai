@@ -312,17 +312,17 @@ def start_the_next_trial_balance(page: Any) -> None:
     page.select_option("#f-known", CLIENT)
     assert page.input_value("#f-entity") == ENTITY
     assert page.input_value("#f-client") == CLIENT
-    assert page.input_value("#f-currency") == "USD"
+    assert page.locator("#f-currency").count() == 0  # the currency is read from the file
     # The code of a client signed off before cannot be edited: one different character would
     # be a new client, and last period's choices would be lost.
     assert page.evaluate("document.getElementById('f-client').readOnly")
     assert page.is_visible("#f-client-note")
-    assert page.locator("#start input[type=date]").count() == 0  # no date is asked here
-    assert page.inner_text("#eng-lead").startswith("Enter the client once.")
+    assert page.locator("#start input[type=date]").count() == 0  # no calendar
+    assert page.inner_text("#eng-lead").startswith("Enter the client and its year end once.")
     shot(page, "13-new-engagement-known-client")
-    # "Start next period" opens the same dialog with the client chosen. It asks for no date
-    # and names the period expected: from the day after the last signed period end to one
-    # year later.
+    # "Start next period" opens the same dialog with the client chosen. The year end is
+    # filled in and the period expected is named: from the day after the last signed period
+    # end to one year later.
     page.click("#start-cancel")
     page.wait_for_selector("#start", state="hidden")
     page.click(f'#home button[data-next-client="{CLIENT}"]')
@@ -335,26 +335,29 @@ def start_the_next_trial_balance(page: Any) -> None:
         "The next period for this client: 1 January 2026 to 31 December 2026."
     )
     assert page.locator("#start input[type=date]").count() == 0
-    assert page.input_value("#f-currency") == "USD"
+    assert page.input_value("#f-year-end") == "31/12/2026"
+    assert page.locator("#f-currency").count() == 0  # the currency is read from the file
     assert page.input_value("#f-reviewer") == "Zeina"
     shot(page, "13b-start-next-period")
-    last_years_file_again_is_refused_where_the_period_is_confirmed(page)
+    a_period_already_signed_is_refused_where_the_period_is_confirmed(page)
 
 
-def last_years_file_again_is_refused_where_the_period_is_confirmed(page: Any) -> None:
+def a_period_already_signed_is_refused_where_the_period_is_confirmed(page: Any) -> None:
     """The period already signed is refused on the screen that checks the file, not at
-    sign-off: last year's file again is named as such, and choosing its period says it is
-    signed and keeps the import off."""
+    sign-off. The file is no longer read for its period (ADR 0018, decision 5): last year's
+    file is shown under the engagement's period, and changing the period to the signed one
+    says it is signed and keeps the import off."""
     page.click("#eng-create")
     page.wait_for_selector("#import-view:not(.hidden)")
     check_file(page, FIXTURE)
     page.wait_for_selector("#confirm:not(.hidden)")
-    assert page.inner_text("#cf-period-note") == (
-        "This engagement is for 1 January 2026 to 31 December 2026, but the file says "
-        "1 January 2025 to 31 December 2025. Choose the period this file is for."
+    assert " ".join(page.inner_text("#cf-line-period").split()) == (
+        "Period 1 January 2026 to 31 December 2026 The period of this engagement. Change"
     )
-    assert page.is_disabled("#cf-import")
-    page.click('#cf-period-choices button[data-period-end="2025-12-31"]')
+    assert page.locator("#cf-period-choices").count() == 0  # the file's own date is not read
+    page.click('[data-change="period"]')
+    page.fill("#cf-from", "01/01/2025")
+    page.fill("#cf-to", "31/12/2025")
     page.wait_for_selector("#cf-period-problem:not(:empty)")
     assert page.inner_text("#cf-period-problem").startswith(
         "The period ending 31 December 2025 is already signed off for this client."
@@ -413,13 +416,13 @@ def test_an_engagement_with_no_trial_balance_is_still_open_after_a_restart(
     page.goto(program.start())
     page.wait_for_selector("#home-open:not(.hidden)")
     card = page.inner_text("#home-open")
-    assert f"{ENTITY}, period not set yet" in card  # no date was asked in the dialog
+    assert f"{ENTITY}, 2025-01-01 to 2025-12-31" in card  # the year end typed in the dialog
     assert "No trial balance has been imported in it yet." in card
     assert page.inner_text("#home .btn-accent") == "Continue"
     page.click("#saved-continue")
     page.wait_for_selector("#import-view:not(.hidden)")
     assert page.inner_text("#eng-entity") == ENTITY
-    assert page.inner_text("#eng-period") == "Period not set yet"
+    assert page.inner_text("#eng-period") == "2025-01-01 to 2025-12-31"
     # Home, from the open engagement: it is left as it is and waits there.
     page.click("#go-home")
     page.wait_for_selector("#home-open:not(.hidden)")
@@ -439,10 +442,13 @@ def test_manual_review_without_a_model(page: Any, program: Program, tmp_path: Pa
     broken.write_text("code,name,debit,credit\n512,Bank,wrong,0\n", encoding="utf-8")
     new_engagement(page, program.start(agent=False), client=CLIENT, entity=ENTITY)
     check_file(page, broken)
-    confirm_import(page)  # the titles are fine; the bad amount is found by the import
-    page.wait_for_selector("#try-again")
-    assert "2" in page.inner_text(".problems")
-    page.click("#try-again")
+    # The titles are fine; the bad amount is found before the import, named by its row, and
+    # the import stays off.
+    page.wait_for_selector("#confirm:not(.hidden)")
+    assert "Row 2: the debit is not an amount" in page.inner_text("#confirm-card")
+    assert page.is_disabled("#cf-import")
+    page.click("#cf-back")
+    page.wait_for_selector("#import-view:not(.hidden)")
     check_file(page, FIXTURE)
     confirm_import(page)
     page.wait_for_selector("#tabs .tab.active")

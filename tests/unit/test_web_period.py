@@ -27,10 +27,10 @@ from auditor_ai.web.engagements import (
     OpenEngagement,
 )
 from auditor_ai.web.period import (
+    ENGAGEMENT_PERIOD,
     FOUND,
     NO_PERIOD,
     NOT_FOUND,
-    NOT_FOUND_EXPECTED,
     bad_date,
     period_for_import,
     typed_date,
@@ -250,7 +250,9 @@ def test_the_page_wires_the_period_to_the_import() -> None:
     assert '$("confirm-card").addEventListener("input", typePeriod);' in js
     assert 'ev.key !== "Enter"' in js
     assert "digits.length > 4" in js_function("separated")  # four digits may be a year
-    assert "periodCheck(period, preview.period_rules).ok" in js_function("confirmHtml")
+    assert "periodCheck(I.period, I.preview.period_rules)" in js_function("importBlocked")
+    assert "importBlocked(" in js_function("confirmHtml")
+    assert "importBlocked(I)" in js_function("patchPeriod")
 
 
 # --- what the server proposes for each worksheet --------------------------------------------------
@@ -337,55 +339,76 @@ def next_period_engagement(tmp_path: Path) -> TestClient:
     return client
 
 
-def test_the_file_says_nothing_so_the_expected_period_is_used_and_said(tmp_path: Path) -> None:
-    client = next_period_engagement(tmp_path)
-    silent = book(tmp_path, "export.xlsx", {"TB": tb_rows()})
-    assert look(client, silent)["periods"] == [
-        {"start": "2026-01-01", "end": "2026-12-31", "note": NOT_FOUND_EXPECTED, "choices": []}
-    ]
-
-
 @pytest.mark.parametrize(
-    ("heading", "note"),
+    "heading",
     [
-        ("As at 31/12/2026", FOUND["heading"]),  # type: ignore[index]
-        ("Year 2026", FOUND["heading"]),  # type: ignore[index]
-        ("From 01/01/2026 to 31/12/2026", FOUND["heading"]),  # type: ignore[index]
+        None,  # the file says nothing
+        "As at 31/12/2026",  # the file agrees
+        "As at 31/12/2025",  # last year's file again
+        "Year 2027",
+        "From 01/07/2026 to 31/12/2026",
     ],
 )
-def test_the_file_agrees_with_the_expected_period(tmp_path: Path, heading: str, note: str) -> None:
-    client = next_period_engagement(tmp_path)
-    path = book(tmp_path, "export.xlsx", {"TB": tb_rows(above=[[heading]])})
-    assert look(client, path)["periods"] == [
-        {"start": "2026-01-01", "end": "2026-12-31", "note": note, "choices": []}
-    ]
-
-
-@pytest.mark.parametrize(
-    ("heading", "said"),
-    [
-        ("As at 31/12/2025", ("2025-01-01", "2025-12-31")),  # last year's file again
-        ("Year 2027", ("2027-01-01", "2027-12-31")),
-        ("From 01/07/2026 to 31/12/2026", ("2026-07-01", "2026-12-31")),  # another start
-        ("As at 30/06/2026", ("2026-01-01", "2026-06-30")),
-    ],
-)
-def test_the_wrong_years_file_is_named_and_nothing_is_chosen(
-    tmp_path: Path, heading: str, said: tuple[str, str]
+def test_an_engagement_that_has_a_period_is_not_compared_with_the_file(
+    tmp_path: Path, heading: str | None
 ) -> None:
+    # ADR 0018: the period is the engagement's, typed once; the file is not read for it.
     client = next_period_engagement(tmp_path)
-    path = book(tmp_path, "export.xlsx", {"TB": tb_rows(above=[[heading]])})
-    period = look(client, path)["periods"][0]
-    assert (period["start"], period["end"]) == (None, None)
-    assert period["choices"] == [
-        {"start": "2026-01-01", "end": "2026-12-31"},
-        {"start": said[0], "end": said[1]},
+    above = [[heading]] if heading else []
+    path = book(tmp_path, "export.xlsx", {"TB": tb_rows(above=above)})
+    assert look(client, path)["periods"] == [
+        {"start": "2026-01-01", "end": "2026-12-31", "note": ENGAGEMENT_PERIOD, "choices": []}
     ]
-    assert period["note"].startswith(
-        "This engagement is for 1 January 2026 to 31 December 2026, but the file says "
+
+
+@pytest.mark.parametrize(
+    ("year_end", "start"),
+    [
+        ("2022-12-31", "2022-01-01"),
+        ("2023-06-30", "2022-07-01"),  # a year that does not end in December
+        ("2024-02-29", "2023-03-01"),  # 29 February has no same date the year before
+    ],
+)
+def test_a_year_end_typed_alone_gets_the_start_one_year_before(
+    tmp_path: Path, year_end: str, start: str
+) -> None:
+    _, client = program(tmp_path)
+    reply = create(client, period_start=None, period_end=year_end)
+    assert reply.status_code == 200, reply.text
+    opened = reply.json()["engagement"]
+    assert (opened["period_start"], opened["period_end"]) == (start, year_end)
+
+
+def test_a_year_end_typed_alone_starts_after_the_clients_last_signed_period(
+    tmp_path: Path,
+) -> None:
+    sign_a_period(tmp_path)  # the sample client, 2025
+    _, client = program(tmp_path)
+    reply = create(
+        client,
+        period_start=None,
+        period_end="2026-06-30",
+        known_client="sample_sal",
+        client_code="",
     )
-    assert period["note"].endswith("Choose the period this file is for.")
-    assert forbidden_in(period["note"]) == []
+    assert reply.status_code == 200, reply.text
+    opened = reply.json()["engagement"]
+    assert (opened["period_start"], opened["period_end"]) == ("2026-01-01", "2026-06-30")
+
+
+def test_a_year_end_more_than_a_year_after_the_last_signed_period_starts_a_year_before(
+    tmp_path: Path,
+) -> None:
+    sign_a_period(tmp_path)  # the sample client, 2025
+    _, client = program(tmp_path)
+    reply = create(
+        client,
+        period_start=None,
+        period_end="2027-12-31",
+        known_client="sample_sal",
+        client_code="",
+    )
+    assert reply.json()["engagement"]["period_start"] == "2027-01-01"
 
 
 def test_start_next_period_needs_a_client_signed_before(tmp_path: Path) -> None:
@@ -536,9 +559,9 @@ def test_the_period_chosen_on_the_screen_replaces_the_one_expected(tmp_path: Pat
     assert (opened["period_start"], opened["period_end"]) == ("2027-01-01", "2027-12-31")
 
 
-def test_one_date_alone_is_not_a_period_for_an_engagement(tmp_path: Path) -> None:
+def test_a_start_alone_is_not_a_period_for_an_engagement(tmp_path: Path) -> None:
     _, client = program(tmp_path)
-    reply = create(client, period_start=None)
+    reply = create(client, period_end=None)
     assert reply.status_code == 422
     assert reply.json()["detail"] == "invalid form: period_start, period_end"
 
@@ -550,7 +573,7 @@ def test_the_import_without_a_request_period_and_without_an_engagement_period() 
 
 
 def test_nothing_the_period_screen_can_say_uses_a_forbidden_word() -> None:
-    for sentence in (*FOUND.values(), NOT_FOUND, NOT_FOUND_EXPECTED, NO_PERIOD):
+    for sentence in (*FOUND.values(), NOT_FOUND, ENGAGEMENT_PERIOD, NO_PERIOD):
         assert forbidden_in(sentence) == [], sentence
 
 

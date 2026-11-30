@@ -36,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from auditor_ai.assistant import Coordinator
 from auditor_ai.config import get_settings
 from auditor_ai.domain import MappingDecision
+from auditor_ai.domain.money import MINOR_UNITS
 from auditor_ai.domain.text import Label
 from auditor_ai.ingest import (
     ENGLISH,
@@ -70,8 +71,9 @@ from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.engagements import EngagementFileError, EngagementStore, OpenEngagement
 from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.layouts import LAYOUTS_SUBDIR, LayoutStore
-from auditor_ai.web.period import Period, PreviewOut, sheet_periods, today
-from auditor_ai.web.wording import SETUP_MESSAGES, plain_ingest_problem
+from auditor_ai.web.period import Period, sheet_periods, today
+from auditor_ai.web.reading import ImportPreviewOut, read_sheets
+from auditor_ai.web.wording import SETUP_MESSAGES, plain_problems
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx", "xls": ".xls"}
 """What an uploaded file may be called, by its last extension; the temporary file takes
@@ -231,6 +233,9 @@ class ImportForm(BaseModel):
     """The period as typed on the import screen; read and checked by ``period_for_import``.
     Absent when the file is sent without that screen: the engagement's own period is used."""
     period_to: Annotated[str, Field(max_length=40)] | None = None
+    confirmed_currency: Annotated[str, Field(max_length=8)] | None = None
+    """The currency as confirmed on the import screen; checked by ``currency_for_import``.
+    Absent when the file is sent without that screen: the engagement's own is used."""
 
     @property
     def columns(self) -> dict[str, int] | None:
@@ -251,15 +256,17 @@ class ImportForm(BaseModel):
         _, _, tail = self.file_name.lower().rpartition(".")
         return EXTENSIONS.get(tail)
 
-    def for_engagement(self, engagement: OpenEngagement, period: Period) -> "UploadForm":
-        """This file, imported into ``engagement`` for ``period``: what the pipeline reads
-        and reviews."""
+    def for_engagement(
+        self, engagement: OpenEngagement, period: Period, currency: str | None
+    ) -> "UploadForm":
+        """This file, imported into ``engagement`` for ``period`` in ``currency`` (None: the
+        file's currency column): what the pipeline reads and reviews."""
         return UploadForm(
             **self.model_dump(),
             entity=engagement.entity,
             period_start=period[0],
             period_end=period[1],
-            currency=engagement.currency,
+            currency=currency,
             client_id=engagement.client_id,
             reviewer=engagement.prepared_by,
         )
@@ -299,6 +306,16 @@ class PreviewForm(BaseModel):
 
     file_name: Annotated[str, Field(min_length=1, max_length=1024)]
     encoding: Literal["utf-8", "cp1256"] = "utf-8"
+    number_format: str = ENGLISH.name
+    """How the amounts are read while the columns are proven ("More options")."""
+    detect_parent_accounts: bool = True
+
+    @field_validator("number_format")
+    @classmethod
+    def _known_format(cls, value: str) -> str:
+        if value not in NUMBER_FORMAT_NAMES:
+            raise ValueError(f"number_format must be one of {', '.join(NUMBER_FORMAT_NAMES)}")
+        return value
 
     @property
     def extension(self) -> str | None:
@@ -325,7 +342,7 @@ class OpenOut(BaseModel):
     period_start: str | None
     period_end: str | None
     """None while the period is not set: it is confirmed when the trial balance is imported."""
-    currency: str
+    currency: str | None
     prepared_by: str
 
 
@@ -550,20 +567,21 @@ class Workspace:
             self.engagement = engagement
             return True
 
-    def keep_period(self, start: date, end: date) -> None:
-        """The period confirmed on the import screen becomes the open engagement's, on the
-        disk too, once its file is read. A write that fails is logged by its class: the
-        review about to be saved holds the same period and speaks for itself."""
+    def keep_period(self, start: date, end: date, currency: str | None = None) -> None:
+        """The period and the currency confirmed on the import screen become the open
+        engagement's, on the disk too, once its file is read. A currency of None (the file's
+        currency column) leaves the engagement's as it is. A write that fails is logged by
+        its class: the review about to be saved holds the same period and speaks for itself."""
         with self.lock:
             engagement = self.engagement
-            if engagement is None or (engagement.period_start, engagement.period_end) == (
-                start,
-                end,
-            ):
+            if engagement is None:
                 return
-            self.engagement = engagement.model_copy(
-                update={"period_start": start, "period_end": end}
-            )
+            update: dict[str, object] = {"period_start": start, "period_end": end}
+            if currency is not None:
+                update["currency"] = currency
+            if all(getattr(engagement, key) == value for key, value in update.items()):
+                return
+            self.engagement = engagement.model_copy(update=update)
             if self.engagements is None:
                 return
             try:
@@ -808,13 +826,20 @@ def preview_upload(  # noqa: PLR0913 (the file, how to read it, and what the cli
     file_name: str = "",
     expected: Period | None = None,
     signed_ends: Sequence[date] = (),
-) -> PreviewOut:
+    number_format: str = ENGLISH.name,
+    detect_parent_accounts: bool = True,
+    expected_currency: str | None = None,
+    last_currency: str | None = None,
+) -> ImportPreviewOut:
     """What the file holds, for the import screen: the bytes go to a private temporary file
     under a generated name, are described by the same safe reader as the import, and the
     folder is removed whatever happens. Nothing is kept and the workspace is not touched.
     Each worksheet comes with the period the file says it is for (``web/period.py``):
     ``file_name`` is the name the accountant chose, ``expected`` the period the engagement
-    already has, ``signed_ends`` the client's signed period ends.
+    already has, ``signed_ends`` the client's signed period ends. Each worksheet also comes
+    with what its columns were read as and whether the figures proved it, and its currency
+    (``web/reading.py``): ``expected_currency`` is the engagement's, ``last_currency`` the
+    client's last signed period's.
     Raises ``IngestError`` when the file cannot be read."""
     folder = Path(tempfile.mkdtemp(prefix="auditor-ai-"))
     try:
@@ -824,8 +849,23 @@ def preview_upload(  # noqa: PLR0913 (the file, how to read it, and what the cli
         described = describe_sheets(workbook, raw, remembered)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    return sheet_periods(
+    periods = sheet_periods(
         raw, described, file_name, expected=expected, signed_ends=signed_ends, now=today()
+    )
+    readings, currencies, chosen = read_sheets(
+        raw,
+        described,
+        number_format=NUMBER_FORMATS[number_format],
+        detect_parent_accounts=detect_parent_accounts,
+        expected_currency=expected_currency,
+        last_currency=last_currency,
+    )
+    return ImportPreviewOut(
+        **periods.model_dump(),
+        readings=readings,
+        currencies=currencies,
+        chosen=chosen,
+        known_currencies=tuple(sorted(MINOR_UNITS)),
     )
 
 
@@ -847,7 +887,7 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
         path.write_bytes(data)
         result = pipeline.read(form, path)
     except IngestError as exc:
-        workspace.fail(REFUSED_MESSAGE, [plain_ingest_problem(p, exc.sheet) for p in exc.errors])
+        workspace.fail(REFUSED_MESSAGE, plain_problems(exc.errors, exc.sheet))
         log_failure("ingest_refused", exc)
         return False
     except Exception as exc:
@@ -857,7 +897,7 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     _remember_layout(workspace, form, result)
-    workspace.keep_period(form.period_start, form.period_end)
+    workspace.keep_period(form.period_start, form.period_end, form.currency)
     threading.Thread(target=_review, args=(workspace, pipeline, form, result), daemon=True).start()
     return True
 

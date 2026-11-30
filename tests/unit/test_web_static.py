@@ -142,16 +142,20 @@ def test_the_empty_state_shows_the_plain_message_never_the_raw_reason() -> None:
 
 def test_the_engagement_dialog_has_every_detail_and_the_import_panel_has_the_file() -> None:
     """The engagement is entered once in the dialog; the file is chosen inside the engagement,
-    in the Data section (ADR 0013). Each has one primary button. The dialog asks for no date:
-    the period comes from the trial balance (ADR 0015)."""
+    in the Data section (ADR 0013). Each has one primary button. The dialog asks for the year
+    end, typed, with no calendar (ADR 0018, decision 5); the currency comes from the file."""
     html = read("index.html")
     dialog = html[html.index('id="start"') : html.index('id="confirm"')]
-    for field in ("f-known", "f-entity", "f-client", "f-currency"):
+    for field in ("f-known", "f-entity", "f-client", "f-year-end"):
         assert f'id="{field}"' in dialog, field
-    for gone in ("f-start", "f-end", "Period from", "Period to", 'type="date"'):
+    for gone in ("f-start", "f-end", "Period from", "Period to", 'type="date"', "f-currency"):
         assert gone not in html, gone
-    assert dialog.count("<input") == 4  # the name, the code, the currency and the preparer
-    assert "The period is read from the trial balance when you import it." in dialog
+    assert dialog.count("<input") == 4  # the name, the code, the year end and the preparer
+    assert (
+        "Enter the client and its year end once. The currency is read from the trial balance "
+        "when you import it." in dialog
+    )
+    assert re.search(r"<label>Year end<input id=\"f-year-end\" type=\"text\" required", dialog)
     assert re.search(r"<label>Prepared by<input id=\"f-reviewer\"[^>]*required", dialog)
     assert dialog.count("btn-accent") == 1  # one primary button on the screen
     assert re.search(r'btn-accent" id="eng-create" type="submit">Create engagement<', dialog)
@@ -165,21 +169,34 @@ def test_the_engagement_dialog_has_every_detail_and_the_import_panel_has_the_fil
     assert 'id="start-button"' in panel
     assert "<details" in panel  # the rarely needed options are folded away
     assert "<summary>More options</summary>" in panel
-    for detail in ("f-entity", "f-client", "f-start", "f-end", "f-currency", "f-reviewer"):
+    for detail in ("f-entity", "f-client", "f-start", "f-end", "f-reviewer"):
         assert detail not in panel, detail  # never asked again with the file
     assert "f-sheet" not in html  # the worksheet is chosen from a list on the next screen
     options = re.findall(r'<option value="([^"]*)"', panel)
     assert options == ["1,234.50", "1 234,50", "1.234,50"]  # the ingest number formats
 
 
-def test_the_start_screen_has_no_default_currency() -> None:
+def test_the_start_screen_has_no_default_currency(tmp_path: Path) -> None:
     """A box that starts with "USD" would label an LBP file USD when Start is pressed without
-    looking (increment 7, step 1: nothing is pre-chosen that changes data)."""
-    html = read("index.html")
-    box = re.search(r'<input[^>]*id="f-currency"[^>]*>', html)
-    assert box is not None
-    assert "value=" not in box.group(0)
-    assert "required" in box.group(0)
+    looking (increment 7, step 1: nothing is pre-chosen that changes data). The currency is no
+    longer asked before the file is read; on the check screen the box holds only what the
+    server proposed, and with no proposal it is empty and the import is off."""
+    assert "f-currency" not in read("index.html")
+    assert '$("f-currency")' not in read("app.js")
+    script = import_script(
+        """
+const choice = sheetChoice(P.sheets[1]);
+const none = { value: null, note: "The file does not say its currency.", ask: true, choices: [] };
+const typed = Object.assign({}, none, { value: "XYZ" });
+console.log(JSON.stringify([currencyHtml(none, choice, P), currencyCheck(none, choice, P),
+  currencyCheck(typed, choice, P)]));
+"""
+    )
+    html, empty, unknown = run_node(tmp_path, script)
+    assert re.search(r'<input id="cf-currency"[^>]*value=""', html)
+    assert empty == {"ok": False, "problem": ""}  # nothing typed yet: no error, import off
+    assert unknown["ok"] is False
+    assert unknown["problem"].startswith("This currency is not one the program knows.")
 
 
 def test_the_picker_never_chooses_a_line_for_the_accountant(tmp_path: Path) -> None:
@@ -973,6 +990,18 @@ IMPORT_FUNCTIONS = (
     "badDate",
     "periodCheck",
     "periodHtml",
+    "lineHtml",
+    "currencyCheck",
+    "currencyHtml",
+    "columnsWords",
+    "proofHtml",
+    "questionsHtml",
+    "sheetPart",
+    "periodPart",
+    "currencyPart",
+    "columnsPart",
+    "readingOf",
+    "importBlocked",
     "confirmHtml",
 )
 NO_PERIOD = {"start": None, "end": None, "note": "Not found in the file. Type the year."}
@@ -995,6 +1024,7 @@ PREVIEW = {
         {**NO_PERIOD, "choices": []},
     ],
     "period_rules": {"signed_ends": ["2024-12-31"], "first_year": 1990, "last_year": 2027},
+    "known_currencies": ["EUR", "LBP", "USD"],
     "sheets": [
         {
             "name": "Cover",
@@ -1049,7 +1079,8 @@ def import_script(body: str) -> str:
     words = re.findall(r"\n  const (?:FIELD_WORDS|KIND_WORDS) = \{[^\n]*\};", js)
     assert len(words) == 2
     words += re.findall(r"\n  const MONTHS = \[[^\]]*\];", js)
-    assert len(words) == 3
+    words += re.findall(r"\n  const (?:ALL_OPEN|BAD_CURRENCY) = [^\n]*;", js)
+    assert len(words) == 5
     functions = "".join(js_function(name) for name in IMPORT_FUNCTIONS)
     return f"{ESC}{''.join(words)}{functions}\nconst P = {json.dumps(PREVIEW)};\n{body}"
 
@@ -1085,6 +1116,7 @@ console.log(JSON.stringify({
         "cols": {},
         "sign": None,
         "remembered": False,
+        "edited": False,
     }
     assert result["old"]["amounts"] == "balance"
     assert result["old"]["sign"] is None  # which side is positive is never chosen for them
@@ -1226,17 +1258,17 @@ const token = "tok";
 {js_function("uploadRequest")}
 {js_function("previewRequest")}
 const file = {{ name: "tb.xlsx" }};
-const r = previewRequest(file, "utf-8");
+const r = previewRequest(file, {{ encoding: "utf-8", number_format: "1 234,50" }});
 console.log(JSON.stringify({{ url: r.url, body: r.init.body === file, method: r.init.method }}));
 """
     result = run_node(tmp_path, script)
     assert result == {
-        "url": "/api/upload/preview?file_name=tb.xlsx&encoding=utf-8",
+        "url": "/api/upload/preview?file_name=tb.xlsx&encoding=utf-8&number_format=1%20234%2C50",
         "body": True,
         "method": "POST",
     }
     start = js_function("startUpload")
-    assert "previewRequest(" in start
+    assert "previewRequest(file, fields)" in start  # the More options go with the look
     assert "uploadRequest(" not in start  # Start only looks; Import imports
     assert "uploadRequest(" in js_function("importNow")
     assert 'id="confirm"' in read("index.html")
@@ -1346,8 +1378,8 @@ def test_home_keeps_one_primary_button_while_an_engagement_is_open() -> None:
 
 def test_the_dialog_opens_with_the_clients_details_for_start_next_period(tmp_path: Path) -> None:
     """A client signed off before: its name, its code and its currency, and one sentence
-    naming the period the server worked out. A new engagement: nothing but the remembered
-    name. Neither asks for a date."""
+    naming the period the server worked out, with its year end filled in. A new engagement:
+    nothing but the remembered name, and the year end to type (ADR 0018, decision 5)."""
     js = read("app.js")
     lead = re.search(r"\n  const DIALOG_LEAD = [^\n]*;", js)
     months = re.search(r"\n  const MONTHS = \[[^\]]*\];", js)
@@ -1356,6 +1388,7 @@ def test_the_dialog_opens_with_the_clients_details_for_start_next_period(tmp_pat
     script = f"""
 {months.group(0)}{lead.group(0)}
 {js_function("longDate")}
+{js_function("shortDate")}
 {js_function("dialogValues")}
 const client = {{ client_id: "cedar", entity: "Cedar SAL", currency: "LBP",
   latest_period_end: "2025-12-31", next_period_start: "2026-01-01",
@@ -1369,24 +1402,25 @@ console.log(JSON.stringify({{
         "known": "",
         "entity": "",
         "code": "",
-        "currency": "",
+        "yearEnd": "",
         "preparedBy": "Zeina",
-        "lead": "Enter the client once. The period is read from the trial balance when you "
-        "import it.",
+        "lead": "Enter the client and its year end once. The currency is read from the trial "
+        "balance when you import it.",
     }
     assert out["next"] == {
         "known": "cedar",
         "entity": "Cedar SAL",
         "code": "cedar",
-        "currency": "LBP",
+        "yearEnd": "31/12/2026",
         "preparedBy": "Zeina",
-        "lead": "The next period for this client: 1 January 2026 to 31 December 2026. It is "
-        "checked against the trial balance when you import it.",
+        "lead": "The next period for this client: 1 January 2026 to 31 December 2026.",
     }
     assert "new Date" not in js_function("dialogValues")  # the dates are the server's, as sent
     sending = js_function("createEngagement")
-    assert "next_period: Boolean(known) && known === S.nextFor," in sending
-    assert "period_start" not in sending  # no date leaves the dialog
+    # "Start next period" with the year end left as filled in: the server works the period out.
+    assert "const next = Boolean(known) && known === S.nextFor && typed === S.nextEnd;" in sending
+    assert "if (!next) body.period_end = end;" in sending  # otherwise the year end, as read
+    assert "period_start" not in sending  # the start is the server's (ADR 0018, decision 5)
     assert "if (t.dataset.nextClient) return openDialog(t.dataset.nextClient);" in js
     opening = js_function("openDialog")
     assert "lockCode(Boolean(v.known));" in opening
@@ -1395,7 +1429,8 @@ console.log(JSON.stringify({{
     assert '$("f-client").readOnly = known;' in js_function("lockCode")
     assert "lockCode(Boolean(chosen && chosen.value));" in js
     assert "The code of a client signed off before cannot be changed." in read("index.html")
-    assert 'data-currency="${esc(c.currency || "")}"' in js_function("knownOptionsHtml")
+    # Choosing a client fills its name, never a currency: the currency is read from the file.
+    assert "currency" not in js_function("knownOptionsHtml")
 
 
 def test_the_engagement_is_created_on_the_server_and_a_refusal_stays_in_the_dialog() -> None:

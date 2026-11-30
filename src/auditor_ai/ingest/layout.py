@@ -136,6 +136,10 @@ class Layout:
     """Each column's title as the screen names it: the group title and its own."""
     messages: tuple[str, ...] = ()
     """Why something was not pre-selected, as sentences for the accountant."""
+    checked_and_failed: bool = False
+    """The closing pair was named by its titles and the figures contradict it (opening plus
+    movement does not equal closing, or an amount cannot be read). No other reading of the
+    worksheet may then be offered in its place."""
 
 
 Column = Annotated[int, Field(ge=0, le=16383)]
@@ -339,6 +343,7 @@ def _grouped(rows: Sequence[RawRow]) -> Layout | None:
         if len(d) == 1 and len(c_) == 1:
             pairs[group] = (d[0], c_[0])
     message = None
+    failed = False
     if Group.CLOSING not in pairs:
         message = (
             "This worksheet has several debit and credit columns, and no title above them says "
@@ -346,6 +351,7 @@ def _grouped(rows: Sequence[RawRow]) -> Layout | None:
         )
     elif Group.OPENING in pairs and Group.MOVEMENT in pairs:
         message = _roll_forward_problem(rows, index, pairs)
+        failed = message is not None
     if message is None:
         columns["debit"], columns["credit"] = pairs[Group.CLOSING]
         columns.pop("balance", None)
@@ -355,6 +361,7 @@ def _grouped(rows: Sequence[RawRow]) -> Layout | None:
         complete=False,
         titles=titles,
         messages=(message,) if message else (),
+        checked_and_failed=failed,
     )
 
 

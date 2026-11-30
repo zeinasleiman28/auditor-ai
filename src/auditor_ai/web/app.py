@@ -75,7 +75,12 @@ from auditor_ai.web.history import (
     open_engagement_file,
     signed_periods,
 )
-from auditor_ai.web.period import PreviewOut, expected_period, period_for_import, today
+from auditor_ai.web.period import (
+    currency_for_import,
+    expected_period,
+    period_for_import,
+    today,
+)
 from auditor_ai.web.queue import (
     QueueRow,
     QueueStatus,
@@ -86,6 +91,7 @@ from auditor_ai.web.queue import (
     line_options,
     sort_rows,
 )
+from auditor_ai.web.reading import ImportPreviewOut, latest_currency
 from auditor_ai.web.state import (
     FAILED_MESSAGE,
     REFUSED_MESSAGE,
@@ -115,8 +121,8 @@ from auditor_ai.web.wording import (
     SET_ASIDE_REASON,
     ai_missing_message,
     plain_gate,
-    plain_ingest_problem,
     plain_move,
+    plain_problems,
     review_message,
     set_aside_message,
 )
@@ -685,6 +691,12 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
     def status() -> StatusOut:
         return workspace.status()
 
+    def last_currency(client_id: str) -> str | None:
+        """The currency of the client's last signed period, when it can be read."""
+        if workspace.releases is None:
+            return None
+        return latest_currency(workspace.releases, client_id)
+
     def signed_ends(client_id: str) -> list[date]:
         """The client's signed period ends, oldest first: none is ever imported again."""
         return workspace.releases.periods(client_id) if workspace.releases is not None else []
@@ -755,9 +767,14 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 signed_ends=signed_ends(engagement.client_id),
                 now=today(),
             )
+            currency = currency_for_import(
+                sent.confirmed_currency,
+                expected=engagement.currency,
+                from_column=sent.col_currency is not None,
+            )
         except EngagementRefusedError as exc:
             raise RefusalError(422, exc.detail, exc.message) from exc
-        form = sent.for_engagement(engagement, period)
+        form = sent.for_engagement(engagement, period, currency)
         if not workspace.claim(display_name(form.file_name)):  # pragma: no cover (a race)
             raise RefusalError(409, "a trial balance is already open", _already_open_message())
         cap = reader.MAX_FILE_BYTES
@@ -774,7 +791,7 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
         return status
 
     @api.post("/upload/preview")
-    async def upload_preview(request: Request) -> PreviewOut:
+    async def upload_preview(request: Request) -> ImportPreviewOut:
         """What the chosen file holds, before anything is imported: every worksheet, the
         row that looks like the column titles, the columns recognised and the first rows.
         The same checks as the upload (type, size, the safe reader); nothing is kept,
@@ -802,10 +819,14 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
                 file_name=form.file_name,
                 expected=expected_period(engagement),
                 signed_ends=signed_ends(engagement.client_id),
+                number_format=form.number_format,
+                detect_parent_accounts=form.detect_parent_accounts,
+                expected_currency=engagement.currency,
+                last_currency=last_currency(engagement.client_id),
             )
         except IngestError as exc:
             log_failure("preview_refused", exc)
-            problems = [plain_ingest_problem(p, exc.sheet) for p in exc.errors]
+            problems = list(plain_problems(exc.errors, exc.sheet))
             raise RefusalError(422, "the file was refused", REFUSED_MESSAGE, problems) from exc
         except Exception as exc:
             log_failure("preview_failed", exc, with_traceback=True)

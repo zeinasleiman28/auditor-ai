@@ -346,6 +346,13 @@ code{font-family:var(--mono);font-size:11.5px}
 .cf-todo{margin:14px 0 0;color:var(--amber);font-size:13px}
 .cf-note{margin:10px 0 0;font-size:13px}
 .cf-wrong{margin:10px 0 0;color:var(--amber);font-size:13px}
+.cf-line{display:grid;grid-template-columns:110px minmax(0,auto) minmax(0,1fr) auto;align-items:baseline;gap:4px 14px;padding:10px 0;border-bottom:1px solid var(--border);font-size:13px}
+.cf-what{color:var(--muted);font-size:12px}
+.cf-value{font-weight:600;color:var(--fg);overflow-wrap:anywhere}
+.cf-how{color:var(--fg-2);font-size:12px;line-height:1.45}
+.cf-change{height:26px;padding:0 10px;font-size:12px}
+.cf-proof{margin:12px 0 0;padding:9px 12px;border-radius:6px;background:var(--green-bg);border:1px solid var(--green-br);color:var(--green);font-size:13px;line-height:1.5}
+.cf-proof b{font-weight:600}
 .cf-wrong:empty{display:none}
 .cf-from-file{margin:10px 0 0;font-size:13px;color:var(--fg-2)}
 .cf-period{grid-template-columns:repeat(2,minmax(0,240px));margin-top:10px}

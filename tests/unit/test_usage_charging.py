@@ -135,8 +135,8 @@ def test_the_eval_report_charges_every_failed_request_at_the_worst_case() -> Non
     settings = Settings(_env_file=None, llm_max_output_tokens=MAX_OUTPUT)
     client = Client(error=LLMError(LLMErrorKind.TIMEOUT))
     report = run_evals(same_client(client), "fake", "claude-opus-5-5", settings)
-    assert report.total_usage.estimated_requests == len(report.fixtures) == 10
-    assert report.total_usage.output_tokens == 10 * MAX_OUTPUT
+    assert report.total_usage.estimated_requests == len(report.fixtures) == 11
+    assert report.total_usage.output_tokens == 11 * MAX_OUTPUT
     assert report.total_usage.input_tokens == sum(estimate_input_tokens(r) for r in client.requests)
     assert report.total_cost_usd == cost_usd("claude-opus-5-5", report.total_usage)
     assert report.total_cost_usd is not None

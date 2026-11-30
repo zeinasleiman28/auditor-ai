@@ -332,7 +332,9 @@ def test_signed_text_amounts_in_brackets_and_a_net_total_row(tmp_path: Path) -> 
     )
 
 
-def test_a_net_total_that_is_not_the_net_of_the_rows_is_refused(tmp_path: Path) -> None:
+def test_a_net_total_that_is_not_the_net_of_the_rows_is_not_counted_and_noted(
+    tmp_path: Path,
+) -> None:
     rows: list[list[object]] = [
         ["Code", "Name", "Balance"],
         ["512", "Bank", 100],
@@ -341,7 +343,11 @@ def test_a_net_total_that_is_not_the_net_of_the_rows_is_refused(tmp_path: Path) 
     ]
     path = save(workbook({"TB": rows}), tmp_path / "tb.xlsx")
     for sign in ("debit_positive", "credit_positive"):
-        assert "totals row does not equal the sum" in refused(path, balance_sign=sign).errors[0]
+        result = load(path, balance_sign=sign)
+        assert len(result.trial_balance.rows) == 2
+        assert "totals row not counted: it does not equal the sum of the account rows" in messages(
+            result
+        )
 
 
 def test_signed_balances_that_do_not_net_to_zero_are_unbalanced(tmp_path: Path) -> None:
@@ -396,23 +402,18 @@ def test_row_problems_name_the_worksheet_and_every_row(tmp_path: Path) -> None:
     rows = tb_rows()
     rows.append(["512", "Bank again", 5, None])  # row 8: a duplicate code
     rows.append([None, "No code", 5, None])  # row 9
-    rows.append(["630", None, 5, None])  # row 10: no name
+    rows.append(["630", None, 5, None])  # row 10: amounts and no name, never an account
     rows.append(["640", "Not a number", "12O.00", None])  # row 11: a letter O
-    rows.append(["Total class 6", None, 5, None])  # row 12: a subtotal
+    rows.append(["Total class 6", None, 5, None])  # row 12: a subtotal, never an account
     path = save(workbook({"Cover": NOTES, "TB 2025": rows}), tmp_path / "tb.xlsx")
     error = refused(path)
     assert error.sheet == "TB 2025"
     assert error.errors == (
         "row 8: duplicate account code in USD (first on row 5)",
         "row 9: account code is missing",
-        "row 10: account name is missing",
         "row 11: debit: not an amount in format 1,234.50",
-        (
-            "row 12: looks like a subtotal row; subtotal rows are not supported yet: export "
-            "without them or remove them"
-        ),
     )
-    assert str(error).startswith("5 problem(s) in the trial balance file (sheet 'TB 2025'):")
+    assert str(error).startswith("3 problem(s) in the trial balance file (sheet 'TB 2025'):")
 
 
 def test_an_account_with_no_amount_is_read_as_zero_and_listed(tmp_path: Path) -> None:
