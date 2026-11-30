@@ -93,6 +93,7 @@ from auditor_ai.mapping import (
 from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
+from auditor_ai.reconcile import add_reconcile_parser, reconcile_command
 from auditor_ai.review import (
     ReleaseStore,
     ReleaseStoreError,
@@ -224,6 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--host", default="127.0.0.1", help="loopback only (127.0.0.1 or localhost)")
     serve.add_argument("--no-browser", action="store_true", help="print the URL, do not open it")
+    add_reconcile_parser(commands)
     return parser
 
 
@@ -1061,6 +1063,8 @@ def main(
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "reconcile":
+        return reconcile_command(args, out)
     if args.command == "serve":
         _check_serve_args(parser, args)
         if args.file is None:

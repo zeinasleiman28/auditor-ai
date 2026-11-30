@@ -162,6 +162,11 @@ Run `uv run poe check` before declaring any change done.
   unchanged loader (`loader.load_sheet`); `web/reading.py` turns that into what the screen
   states, chooses the worksheet and proposes the currency (ADR 0016, superseding decisions 1
   and 2 of ADR 0012).
+- `src/auditor_ai/reconcile/`: `auditor-ai reconcile FILE --period-end YYYY-MM-DD` imports a
+  file the way the import screen does, then proves the import equals the file. `source.py`
+  reads the raw cells a second time and `check.py` compares; neither may import
+  `auditor_ai.ingest` (a static test enforces it). `command.py` prints PASS or FAIL, counts
+  and failure categories only, and writes the full report under `out/private/` (implemented).
 - `src/auditor_ai/export/`: Excel export with formula-injection defence (implemented); PDF planned.
 - `src/auditor_ai/web/`: the browser review queue over `ReviewSession` (ADR 0007): `queue.py`
   view models (amounts as strings), `events.py` in-memory audit log, `app.py` the FastAPI
