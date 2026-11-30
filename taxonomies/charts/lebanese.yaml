@@ -56,3 +56,145 @@ classes:
   "7":  # Revenues
     sections:
       - pl.income
+
+# Standard meanings checked against the Ministry of Finance trial-balance form, sh. 15/T:
+# https://finance.gov.lb/en-us/Taxation/Na/Tax%20on%20Commercial/%D8%B4-%D8%AA.pdf
+# Statement destinations and name aliases are application rules. The source does not
+# prescribe these IFRS lines. Keep codes that need maturity, function, or other context
+# out of the reference until there is enough evidence to make a specific suggestion.
+reference:
+  "101":
+    meaning: "Capital"
+    line: "sofp.issued_capital"
+    names: ["share capital", "subscribed capital", "paid up capital", "capital social", "capital souscrit", "رأس المال"]
+    conflicts: ["unpaid", "uncalled", "non appelé", "non versé", "غير المستدعى", "غير المدفوع"]
+  "111":
+    meaning: "Legal reserve"
+    line: "sofp.other_reserves"
+    names: ["legal reserve", "legal reserves", "réserve légale", "احتياطي قانوني"]
+    conflicts: ["other reserves", "autres réserves", "احتياطيات أخرى"]
+  "112":
+    meaning: "Statutory and contractual reserves"
+    line: "sofp.other_reserves"
+    names: ["statutory reserve", "contractual reserve", "réserves statutaires", "احتياطيات نظامية"]
+  "119":
+    meaning: "Other reserves"
+    line: "sofp.other_reserves"
+    names: ["other reserves", "autres réserves", "احتياطيات أخرى"]
+  "121":
+    meaning: "Prior-period results carried forward, credit"
+    line: "sofp.retained_earnings"
+    names: ["retained earnings", "profit brought forward", "profits brought forward", "report à nouveau créditeur", "نتائج سابقة مدورة دائنة"]
+  "125":
+    meaning: "Prior-period results carried forward, debit"
+    line: "sofp.retained_earnings"
+    names: ["accumulated losses", "loss brought forward", "losses brought forward", "report à nouveau débiteur", "نتائج سابقة مدورة مدينة"]
+  "214":
+    meaning: "Patents, licences and similar rights"
+    line: "sofp.intangible_assets_and_goodwill"
+    names: ["patent", "patents", "licences", "licenses", "brevets", "براءات الاختراع"]
+  "219":
+    meaning: "Other intangible assets"
+    line: "sofp.intangible_assets_and_goodwill"
+    names: ["intangible", "intangibles", "software", "licences", "licenses", "incorporelles", "أصول ثابتة غير مادية أخرى"]
+  "221":
+    meaning: "Land"
+    line: "sofp.property_plant_and_equipment"
+    names: ["land", "terrains", "الأراضي"]
+    conflicts: ["investment property", "held for sale"]
+  "223":
+    meaning: "Buildings"
+    line: "sofp.property_plant_and_equipment"
+    names: ["building", "buildings", "bâtiment", "bâtiments", "construction", "الأبنية"]
+    conflicts: ["investment property", "held for sale"]
+  "224":
+    meaning: "Technical installations and industrial equipment"
+    line: "sofp.property_plant_and_equipment"
+    names: ["industrial equipment", "industrial machinery", "machinery", "industrial tools", "technical installations", "matériel industriel", "آلات صناعية"]
+  "225":
+    meaning: "Transport equipment"
+    line: "sofp.property_plant_and_equipment"
+    names: ["vehicle", "vehicles", "transport equipment", "véhicules", "matériel de transport", "آليات النقل"]
+  "281":
+    meaning: "Accumulated amortisation of other intangible assets"
+    line: "sofp.intangible_assets_and_goodwill"
+    names: ["accumulated amortisation", "accumulated amortization", "amortissement", "استهلاكات"]
+  "282":
+    meaning: "Accumulated depreciation of tangible assets"
+    line: "sofp.property_plant_and_equipment"
+    names: ["accumulated depreciation", "acc depreciation", "acc dep", "amortissement", "استهلاكات"]
+    conflicts: ["depreciation expense"]
+  "311":
+    meaning: "Raw materials inventory"
+    line: "sofp.inventories"
+    names: ["raw materials", "matières premières", "مخزون مواد أولية"]
+  "355":
+    meaning: "Finished goods inventory"
+    line: "sofp.inventories"
+    names: ["finished goods", "produits finis", "مخزون منتجات تامة الصنع"]
+  "370":
+    meaning: "Merchandise inventory"
+    line: "sofp.inventories"
+    names: ["inventory", "stock", "merchandise", "مخزون"]
+  "411":
+    meaning: "Trade receivables from customers"
+    line: "sofp.trade_and_other_current_receivables"
+    names: ["accounts receivable", "trade receivables", "customer", "customers", "clients", "ذمم مدينة", "زبائن"]
+    conflicts: ["payable", "payables", "supplier", "suppliers", "vendors", "advance", "advances", "noncurrent", "non current", "long term", "fournisseurs", "موردين"]
+    suggest_by_code_for_review: true
+  "413":
+    meaning: "Bills receivable from customers"
+    line: "sofp.trade_and_other_current_receivables"
+    names: ["bills receivable", "notes receivable", "effets à recevoir", "أوراق قبض"]
+  "472":
+    meaning: "Prepaid expenses"
+    line: "sofp.other_current_nonfinancial_assets"
+    names: ["prepaid", "prepayments", "charges constatées d'avance", "أعباء محتسبة مسبقا"]
+  "491":
+    meaning: "Allowance for impairment of customer receivables"
+    line: "sofp.trade_and_other_current_receivables"
+    names: ["doubtful debts", "doubtful accounts", "receivables impairment", "dépréciation clients", "هبوط قيم الذمم المدينة"]
+  "512":
+    meaning: "Bank accounts"
+    line: "sofp.cash_and_cash_equivalents"
+    names: ["bank", "banks", "banque", "banques", "بنك", "مصرف", "بنوك"]
+    conflicts: ["overdraft", "loan", "restricted", "blocked", "time deposit", "term deposit", "découvert", "قرض"]
+  "530":
+    meaning: "Cash on hand"
+    line: "sofp.cash_and_cash_equivalents"
+    names: ["cash", "petty cash", "caisse", "الصندوق"]
+  "601":
+    meaning: "Purchases of merchandise"
+    line: "pl.cost_of_sales"
+    names: ["purchases of goods", "merchandise purchases", "purchases", "achats de marchandises", "مشتريات البضاعة"]
+    conflicts: ["equipment", "fixed assets", "capital expenditure"]
+  "673":
+    meaning: "Interest and similar charges"
+    line: "pl.finance_costs"
+    names: ["interest expense", "interest paid", "interest charges", "intérêts", "فوائد"]
+  "690":
+    meaning: "Taxes on profit"
+    line: "pl.income_tax_expense_continuing_operations"
+    names: ["income tax", "tax on profits", "impôt sur les bénéfices", "الضرائب على الأرباح"]
+  "701":
+    meaning: "Invoiced sales of merchandise"
+    line: "pl.revenue"
+    names: ["sales", "ventes", "مبيعات"]
+    conflicts: ["sales tax", "tax payable", "vat payable"]
+  "709":
+    meaning: "Discounts granted on sales"
+    line: "pl.revenue"
+    names: ["sales discount", "sales discounts", "discounts allowed", "discounts granted", "remises accordées", "حسومات ممنوحة"]
+  "711":
+    meaning: "Sales"
+    line: "pl.revenue"
+    names: ["sales", "ventes", "مبيعات"]
+    conflicts: ["sales tax", "tax payable", "vat payable"]
+  "713":
+    meaning: "Services"
+    line: "pl.revenue"
+    names: ["services", "service revenue", "prestations de services", "خدمات"]
+  "773":
+    meaning: "Interest and similar income"
+    line: "pl.finance_income"
+    names: ["interest income", "interest received", "intérêts reçus", "فوائد"]

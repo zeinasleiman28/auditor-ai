@@ -80,6 +80,7 @@ from auditor_ai.mapping import (
     unproposed_codes,
 )
 from auditor_ai.mapping.factory import make_llm_client
+from auditor_ai.mapping.reference import propose_reference
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
@@ -140,6 +141,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub.add_argument(
             "--mappings", type=Path, help="YAML of quoted code: line id pairs, approved by you"
+        )
+        sub.add_argument(
+            "--chart-map", action="store_true", help="suggest statement lines from chart codes"
         )
         sub.add_argument(
             "--agent", action="store_true", help="ask the LLM agent about unmapped accounts"
@@ -328,7 +332,7 @@ class Proposed:
 def _propose(
     args: argparse.Namespace, tb: TrialBalance, approver: str | None, ctx: RunContext, out: TextIO
 ) -> Proposed:
-    """Saved mappings, then the hand-written file, then the agent; triaged.
+    """Saved and hand-written mappings, chart suggestions, then optional AI; triaged.
 
     Also returns the agent's reason for each account it abstained on, so the review
     screen can show it. An abstained account has no decision and stays unmapped.
@@ -355,9 +359,17 @@ def _propose(
     remaining = unproposed_codes(tb, decisions)
     abstained: dict[str, str] = {}
     metrics: RunMetrics | None = None
+    if args.chart_map:
+        reference, abstained = propose_reference(tb, ctx.rules, remaining)
+        decisions += reference
+        print(f"Chart reference suggested {len(reference)} mapping(s).", file=out)
+        remaining = unproposed_codes(tb, decisions)
     if args.agent and remaining:
-        proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
+        proposed, agent_abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
         decisions += proposed
+        abstained.update(agent_abstained)
+        for decision in proposed:
+            abstained.pop(decision.account.code, None)
     return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
 
 

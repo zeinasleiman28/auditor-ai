@@ -19,7 +19,14 @@ current calendar year and their currency column. Choose one or more worksheets,
 check the preview and adjust Excel column selections if needed, then click
 Import selected sheets. Each sheet gets its own review. Workbook settings lets
 you change the year or provide a missing currency.
-Review the account mappings and open Release to see the checks and sign off.
+Company uploads reuse approved mappings and suggest statement lines from the
+Lebanese chart reference. The account name must support the match for it to
+qualify for automatic acceptance. Some standard code groups can suggest a
+line for review even when the account name is a company or customer name.
+Turn off chart suggestions in Workbook settings for a different chart.
+For direct CLI runs, enable this lookup with `--chart-map`.
+Review flagged suggestions and assign unresolved accounts, then open Release
+to see the checks and sign off.
 The signed workbook is written under `data/private/exports/`. Stop with Ctrl+C.
 
 ## Setup

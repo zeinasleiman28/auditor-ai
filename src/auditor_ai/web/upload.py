@@ -130,6 +130,7 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
         sheet: str = "",
         year: Annotated[int | None, Query(ge=1900, le=9999)] = None,
         synthetic: bool = False,
+        chart_map: bool = True,
         entity: str = "",
         reviewer: str = "",
         layout: str = "",
@@ -158,6 +159,7 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
             number_format=ENGLISH.name,
             no_parent_detection=False,
             mappings=None,
+            chart_map=chart_map and not example,
             agent=settings.llm_backend == "local"
             or (settings.llm_backend == "anthropic" and (example or synthetic)),
         )

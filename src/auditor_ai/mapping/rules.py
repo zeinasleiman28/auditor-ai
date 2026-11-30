@@ -26,7 +26,7 @@ a review flag, not a violation.
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated
 
@@ -62,6 +62,21 @@ class ClassRule(BaseModel):
     """Exact leaf lines, when the chart is unambiguous. Empty means any leaf of the sections."""
 
 
+AccountPrefix = Annotated[QuotedStr, StringConstraints(pattern=r"^[0-9]{2,12}$")]
+
+
+class ReferenceRule(BaseModel):
+    """A standard account meaning and a candidate statement destination."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    meaning: QuotedLabel
+    line: QuotedLineId
+    names: tuple[QuotedLabel, ...] = Field(min_length=1)
+    conflicts: tuple[QuotedLabel, ...] = ()
+    suggest_by_code_for_review: bool = False
+
+
 class ChartSpec(BaseModel):
     """A chart rules file as data, before it is bound to a taxonomy."""
 
@@ -73,6 +88,7 @@ class ChartSpec(BaseModel):
     framework: QuotedStr
     """The taxonomy whose line ids the rules use."""
     classes: dict[ChartClass, ClassRule] = Field(min_length=1)
+    reference: dict[AccountPrefix, ReferenceRule] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -82,6 +98,7 @@ class ChartRules:
     taxonomy: Taxonomy
     sections_by_class: Mapping[str, frozenset[str]]
     lines_by_class: Mapping[str, frozenset[str]]
+    reference: Mapping[str, ReferenceRule] = field(default_factory=dict)
 
     @classmethod
     def load(
@@ -110,7 +127,19 @@ class ChartRules:
             )
         sections = {cls_: frozenset(rule.sections) for cls_, rule in spec.classes.items()}
         lines = {cls_: frozenset(rule.lines) for cls_, rule in spec.classes.items() if rule.lines}
-        return cls.for_taxonomy(taxonomy, sections, lines)
+        rules = cls.for_taxonomy(taxonomy, sections, lines)
+        known = taxonomy.lines_by_id()
+        for code, entry in spec.reference.items():
+            if (
+                entry.line not in known
+                or known[entry.line].sign is None
+                or rules.chart_class(code) is None
+                or rules.violations(code, entry.line)
+            ):
+                raise ChartRulesError(
+                    f"reference code {code!r} has invalid destination {entry.line!r}"
+                )
+        return replace(rules, reference=spec.reference)
 
     @classmethod
     def for_taxonomy(

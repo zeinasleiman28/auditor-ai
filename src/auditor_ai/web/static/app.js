@@ -201,7 +201,7 @@
       <dl class="kv"><dt>Proposer</dt><dd>${r.source === null ? "nobody: no proposal" : esc(r.source)}</dd><dt>Confidence</dt><dd>${r.confidence === null ? "—" :
         `<div class="confline ${low ? "low" : ""}"><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span><span class="n">${r.confidence.toFixed(2)}</span><span class="thr">auto-pass ≥ ${AUTO_PASS.toFixed(2)}</span></div>`}</dd></dl>
       <div class="lbl">Rationale</div>${r.rationale === null ? '<div class="note">None.</div>' : `<p class="reason">${esc(r.rationale)}</p>`}
-      ${r.abstain_reason ? `<div class="lbl">The model abstained</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
+      ${r.abstain_reason ? `<div class="lbl">Why no line was suggested</div><p class="reason">${esc(r.abstain_reason)}</p>` : ""}
       <div class="lbl">Triage flags</div>${flags}</section>`;
     const hist = `<section class="sec"><div class="sec-h">History <span class="right">${detail.events.length} event${detail.events.length === 1 ? "" : "s"}</span></div>
       ${detail.events.length ? `<ul class="hist">${detail.events.map((e) => `<li><span class="t">${esc(e.at.replace("T", " ").slice(0, 16))}</span><span class="w">${esc(e.who)}</span><span>${esc(e.action.toUpperCase())} ${e.old_line_id || e.new_line_id ? `· ${esc(e.old_line_id || "—")} → ${esc(e.new_line_id || "—")}` : ""}${e.note ? ` · ${esc(e.note)}` : ""}</span></li>`).join("")}</ul>` : '<div class="note">Nothing yet this session.</div>'}</section>`;

@@ -163,7 +163,11 @@ byId("select-all").onclick = () => {
 byId("import").onclick = async () => {
   if (busy) return;
   const selected = sheets.filter(sheet => sheet.toggle.checked);
-  const params = {synthetic:byId("synthetic").checked, separate:sheets.length > 1};
+  const params = {
+    chart_map:byId("chart-map").checked,
+    synthetic:byId("synthetic").checked,
+    separate:sheets.length > 1,
+  };
   for (const key of ["currency","year","entity","reviewer"]) {
     if (byId(key).value.trim()) params[key] = byId(key).value.trim();
   }
