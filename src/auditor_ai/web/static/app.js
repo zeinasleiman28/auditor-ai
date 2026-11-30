@@ -37,7 +37,7 @@
     }
     let response;
     try {
-      response = await fetch(path, init);
+      response = await fetch("." + path, init);
     } catch (err) {
       throw new Error("the server did not answer; is auditor-ai serve still running?");
     }

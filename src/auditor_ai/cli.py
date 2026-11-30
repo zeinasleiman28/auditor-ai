@@ -519,6 +519,19 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
             f"--host {args.host!r} is not loopback; the review server binds 127.0.0.1 or "
             "localhost only"
         )
+    state = prepare_browser_review(args, result, ctx, out)
+    try:
+        return _start_review(args, state, out, runner)
+    finally:
+        _report_metrics(args, state.metrics, err)
+
+
+def prepare_browser_review(
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+) -> AppState:
     tb = result.trial_balance
     summary = io.StringIO()
     proposed = _propose(args, tb, args.reviewer, ctx, summary)
@@ -534,33 +547,7 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         abstained=proposed.abstained,
         rules=ctx.rules,
     )
-    try:
-        return _serve_rest(
-            args,
-            result,
-            ctx,
-            out,
-            runner=runner,
-            session=session,
-            summary=summary.getvalue(),
-            proposed=proposed,
-        )
-    finally:
-        _report_metrics(args, proposed.metrics, err)
-
-
-def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its summary)
-    args: argparse.Namespace,
-    result: IngestResult,
-    ctx: RunContext,
-    out: TextIO,
-    *,
-    runner: Callable[..., Any] | None,
-    session: ReviewSession,
-    summary: str,
-    proposed: Proposed,
-) -> int:
-    state = AppState(
+    return AppState(
         session=session,
         rules=ctx.rules,
         taxonomy=ctx.taxonomy,
@@ -571,11 +558,19 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
         file_name=args.file.name,
         notes=tuple(result.notes),
         export_path=args.export,
-        propose_summary=summary.strip(),
+        propose_summary=summary.getvalue().strip(),
         metrics=proposed.metrics,
         agent_ran=proposed.metrics is not None,
         saved_found=proposed.saved_found,
     )
+
+
+def _start_review(
+    args: argparse.Namespace,
+    state: AppState,
+    out: TextIO,
+    runner: Callable[..., Any] | None,
+) -> int:
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     _check_port_is_free(args.host, args.port)
     url = server.start_url(config, state.token)
@@ -618,13 +613,17 @@ def _context() -> RunContext:
     )
 
 
-def main(
+def main(  # noqa: PLR0911 (one exit per command or error)
     argv: Sequence[str] | None = None,
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
     read: Callable[[str], str] = input,
     runner: Callable[..., Any] | None = None,
 ) -> int:
+    if not (sys.argv[1:] if argv is None else argv):
+        from auditor_ai.web.upload import launch  # noqa: PLC0415
+
+        return launch(out)
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

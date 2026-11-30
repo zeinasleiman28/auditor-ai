@@ -10,6 +10,16 @@ into **draft** full IFRS financial statements: deterministic rules and an LLM ag
 *propose* account-to-line mappings, an accountant approves them, and plain code
 does all the arithmetic, so every figure traces back to its TB rows.
 
+## Open the workbook review app
+
+From the project directory run `uv run auditor-ai`. Your browser opens the upload
+screen. Download the sample there, then drop it onto the page or choose it with
+the file picker. The sample uses USD and calendar year 2025. Other files use the
+current calendar year and their currency column. Expand Workbook settings before
+dropping a file to change the year, provide a missing currency, or select a sheet.
+Review the account mappings and open Release to see the checks and sign off.
+The signed workbook is written under `data/private/exports/`. Stop with Ctrl+C.
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 itself.
