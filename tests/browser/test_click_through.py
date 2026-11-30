@@ -68,20 +68,18 @@ def click_row(page: Any, code: str) -> None:
 
 
 @pytest.mark.parametrize("which", ["cli_server", "seeded_server"])
-def test_01_landing_tab_is_needs_review_and_tab_counts_add_up(
+def test_01_landing_tab_shows_actionable_accounts_and_counts_add_up(
     page: Any, which: str, request: pytest.FixtureRequest
 ) -> None:
     served: Served = request.getfixturevalue(which)
     open_queue(page, served)
-    assert page.get_attribute("#tabs .tab.active", "data-tab") == "needs_review"
+    expected = "unproposed" if which == "cli_server" else "needs_review"
+    assert page.get_attribute("#tabs .tab.active", "data-tab") == expected
     counts = tab_counts(page)
     total = counts.pop("all")
     assert total == 19
     assert sum(counts.values()) == total
-    if which == "cli_server":  # nothing proposed: the empty card says why and names the flag
-        card = page.inner_text("#rows .empty-state")
-        assert "--agent" in card
-        assert "no saved mappings" in card
+    assert page.locator("#rows .row").count() == counts[expected]
 
 
 # 2. ↓ moves focus; the panel follows; the amounts show the currency code after the number.
@@ -323,3 +321,16 @@ def test_10_url_without_the_fragment_shows_the_blocker(page: Any, cli_server: Se
     text = page.inner_text("#blocker")
     assert "Open the URL printed by auditor-ai serve" in text
     assert page.query_selector("#rows .row") is None
+
+
+def test_phone_layout_keeps_accounts_and_actions_in_view(page: Any, cli_server: Served) -> None:
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_queue(page, cli_server)
+    assign = page.locator('button[data-act="edit"]')
+    assign.wait_for()
+    assert page.evaluate("document.body.scrollWidth <= window.innerWidth")
+    assert page.locator("#rows .row").first.bounding_box()["height"] > 0
+    assign.click()
+    page.locator("#pick-q").wait_for()
+    page.click("#nav-release")
+    page.locator("#release-view .gates").wait_for()

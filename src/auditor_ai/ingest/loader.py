@@ -200,6 +200,14 @@ def _read(path: Path, options: IngestOptions) -> tuple[RawSheet, HeaderMap, list
         notes.append(IngestNote(row=None, message=f"CSV delimiter: {DELIMITER_NAMES[delimiter]}"))
     else:
         sheet = read_excel(path, options.sheet)
+        if path.suffix.lower() == ".xls":
+            notes.append(
+                IngestNote(
+                    row=None,
+                    message="Legacy Excel values are read as saved. "
+                    "Recalculate formula workbooks in Excel before import.",
+                )
+            )
         header = find_header([r.cells for r in sheet.rows])
         notes += [
             IngestNote(
@@ -475,9 +483,12 @@ def _check_totals(state: _State) -> None:
 
 def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
     for raw in rows:
-        if all(_is_blank(cell) for cell in raw.cells):
+        if all(_is_blank(cell) for cell in raw.cells) and not _columns_note(
+            raw.uncached_formula_columns, state.header
+        ):
             state.blank_rows.append(raw.number)
         elif _is_totals_row(state, raw):
+            state.errors.extend(f"row {raw.number}: {p}" for p in _formula_checks(state, raw))
             state.totals.append(
                 _Totals(raw.number, state.cell(raw, "debit"), state.cell(raw, "credit"))
             )

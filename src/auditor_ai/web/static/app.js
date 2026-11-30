@@ -11,7 +11,7 @@
   const AUTO_PASS = 0.9;
   const TABS = [
     ["needs_review", "Needs review"], ["proposed", "Proposed"], ["auto_passed", "Auto-passed"],
-    ["approved", "Approved"], ["rejected", "Rejected"], ["unproposed", "Unproposed"], null, ["all", "All"],
+    ["approved", "Approved"], ["rejected", "Rejected"], ["unproposed", "Unmapped"], null, ["all", "All"],
   ];
 
   // ---------- token ----------
@@ -70,6 +70,9 @@
   // ---------- data ----------
   async function loadQueue() {
     const [engagement, queue] = await Promise.all([api("GET", "/api/engagement"), api("GET", "/api/queue")]);
+    if (!S.engagement && !engagement.counts.needs_review) {
+      S.tab = engagement.counts.unproposed ? "unproposed" : "all";
+    }
     S.engagement = engagement;
     S.counts = engagement.counts;
     S.rows = queue.rows;
@@ -189,12 +192,12 @@
       <div class="p-title"><span class="code">${esc(r.code)}</span><span class="nm" title="${esc(r.name)}">${esc(r.name)}</span><span class="chip st-${esc(r.status)}">${esc(r.status.replace("_", " "))}</span></div>
       <div class="p-sub"><span>Class <b>${r.chart_class === null ? "—" : esc(r.chart_class)}</b></span><span class="sep">·</span><span><b>${r.balance_side === "debit" ? "Dr" : "Cr"}</b> side</span><span class="sep">·</span>${amounts}<span class="sep">·</span><span>${r.line_title === null ? "no proposal" : `proposed → <b>${esc(r.line_title)}</b>`}</span></div>
     </div>`;
-    const source = `<section class="sec"><div class="sec-h">Source <span class="right">exactly as ingested</span></div>
+    const source = `<section class="sec"><div class="sec-h">Workbook amounts</div>
       <div class="raw"><div class="cap"><span>${esc(S.engagement.file_name)}</span><span class="right">${detail.notes_count} file note${detail.notes_count === 1 ? "" : "s"}</span></div>
       ${r.amounts.map((a) => `<div class="cellrow"><span class="hdr">${esc(a.currency)}</span><span class="val">debit ${esc(a.debit)}</span><span class="val">credit ${esc(a.credit)}</span></div>`).join("")}</div>
-      <div class="note">Raw cell text and row numbers arrive with increment 5b.</div></section>`;
+      </section>`;
     const flags = r.flags.length ? `<ul class="flist">${r.flags.map((f) => { const hard = f.startsWith("RULE: "); return `<li class="${hard ? "hard" : ""}"><span class="f ${hard ? "hard" : ""}"></span><span>${esc(f)}</span></li>`; }).join("")}</ul>` : '<div class="note">No flags.</div>';
-    const why = `<section class="sec"><div class="sec-h">Why?</div>
+    const why = `<section class="sec"><div class="sec-h">Mapping decision</div>
       <dl class="kv"><dt>Proposer</dt><dd>${r.source === null ? "nobody: no proposal" : esc(r.source)}</dd><dt>Confidence</dt><dd>${r.confidence === null ? "—" :
         `<div class="confline ${low ? "low" : ""}"><span class="bar"><i data-width="${Math.round(r.confidence * 100)}"></i></span><span class="n">${r.confidence.toFixed(2)}</span><span class="thr">auto-pass ≥ ${AUTO_PASS.toFixed(2)}</span></div>`}</dd></dl>
       <div class="lbl">Rationale</div>${r.rationale === null ? '<div class="note">None.</div>' : `<p class="reason">${esc(r.rationale)}</p>`}
@@ -206,7 +209,7 @@
     const canAct = !S.signed;
     const foot = S.editing
       ? `<button class="btn btn-accent" type="button" data-act="save-edit">Save correction</button><button class="btn" type="button" data-act="cancel-edit">Cancel <kbd>Esc</kbd></button><span class="hint">Saving sets status → APPROVED (your decision)</span>`
-      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>Edit <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Skip <kbd>S</kbd></button><span class="hint">${S.signed ? "signed off: read only" : "↑↓ updates this panel"}</span>`;
+      : `<button class="btn btn-accent" type="button" data-act="approve" ${canAct && r.line_id !== null ? "" : "disabled"}>Approve <kbd>A</kbd></button><button class="btn btn-danger-outline" type="button" data-act="reject" ${canAct && r.line_id !== null ? "" : "disabled"}>Reject <kbd>R</kbd></button><button class="btn" type="button" data-act="edit" ${canAct ? "" : "disabled"}>${r.line_id === null ? "Assign line" : "Edit"} <kbd>E</kbd></button><button class="btn" type="button" data-act="skip" ${canAct ? "" : "disabled"}>Skip <kbd>S</kbd></button><span class="hint">${S.signed ? "signed off: read only" : "↑↓ updates this panel"}</span>`;
     panel.innerHTML = `${head}<div class="p-body">${source}${S.editing ? edit : why}${S.editing ? "" : hist}</div><div class="p-foot">${foot}</div>`;
     applyBars(panel);
     if (S.editing) {
@@ -348,10 +351,12 @@
   // ---------- release view ----------
   async function showRelease() {
     S.view = "release";
+    document.body.classList.add("release-open");
     $("nav-queue").classList.remove("active");
     $("nav-release").classList.add("active");
     $("queue-view").classList.add("hidden");
     $("panel").classList.add("hidden");
+    $("release-view").textContent = "Checking release requirements…";
     $("release-view").classList.remove("hidden");
     renderSelbar();
     await loadRelease();
@@ -359,6 +364,7 @@
 
   function showQueue() {
     S.view = "queue";
+    document.body.classList.remove("release-open");
     $("nav-release").classList.remove("active");
     $("nav-queue").classList.add("active");
     $("release-view").classList.add("hidden");
@@ -367,8 +373,12 @@
     render();
   }
 
+  let releaseRequest = 0;
   async function loadRelease() {
-    S.release = await api("GET", "/api/release");
+    const request = ++releaseRequest;
+    const release = await api("GET", "/api/release");
+    if (request !== releaseRequest || S.view !== "release") return;
+    S.release = release;
     renderRelease();
   }
 
@@ -449,7 +459,7 @@
     }
   }));
 
-  $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.anchor = null; render(); });
+  $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.selected.clear(); S.editing = false; S.anchor = null; render(); });
 
   document.addEventListener("input", guarded(async (ev) => {
     if (ev.target.id === "pick-q") {

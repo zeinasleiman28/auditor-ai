@@ -6,7 +6,7 @@ Client files are untrusted input:
   total uncompressed size is checked before parsing (zip-bomb guard).
 * Excel XML is parsed only while defusedxml is active (openpyxl uses it when
   installed); otherwise reading fails closed. Macros are never loaded or run.
-* Formulas are never evaluated. Each formula cell is reported with its
+* Formulas are never evaluated. In modern workbooks each formula is reported with its
   column, and whether Excel saved a cached result for it. The loader turns a
   missing cached value into a row error, never a silent 0.
 * Hidden rows and hidden columns that contain data are reported, so the
@@ -17,10 +17,12 @@ Client files are untrusted input:
 import csv
 import io
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 import openpyxl.xml
+import xlrd  # type: ignore[import-untyped]
 from openpyxl import Workbook, load_workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
@@ -33,7 +35,7 @@ CSV_DELIMITERS = (",", ";", "\t")
 CSV_ENCODINGS = {"utf-8": "utf-8-sig", "cp1256": "cp1256"}
 """Accepted encodings (Excel's UTF-8 byte-order mark is tolerated). Never guessed."""
 
-EXCEL_SUFFIXES = (".xlsx", ".xlsm")
+EXCEL_SUFFIXES = (".xls", ".xlsx", ".xlsm")
 
 
 class ReadError(ValueError):
@@ -70,12 +72,10 @@ def check_file(path: Path) -> str:
     if size > MAX_FILE_BYTES:
         raise ReadError(f"file is {size} bytes; the limit is {MAX_FILE_BYTES} bytes (10 MB)")
     suffix = path.suffix.lower()
-    if suffix == ".xls":
-        raise ReadError(
-            "old .xls files are not supported; open the file in Excel and save as .xlsx"
-        )
     if suffix not in (".csv", *EXCEL_SUFFIXES):
-        raise ReadError(f"unsupported file type {suffix or '(none)'}: use .csv, .xlsx or .xlsm")
+        raise ReadError(
+            f"unsupported file type {suffix or '(none)'}: use .csv, .xls, .xlsx or .xlsm"
+        )
     return suffix
 
 
@@ -138,16 +138,24 @@ def _check_zip(path: Path) -> None:
         )
 
 
+def _check_dimensions(rows: int, columns: int) -> None:
+    if rows > MAX_ROWS:
+        raise ReadError(f"sheet has {rows} rows; the limit is {MAX_ROWS}")
+    if columns > MAX_COLUMNS:
+        raise ReadError(f"sheet has {columns} columns; the limit is {MAX_COLUMNS}")
+
+
 def _has_data(ws: Worksheet) -> bool:
+    _check_dimensions(ws.max_row, ws.max_column)
     return any(v is not None for row in ws.iter_rows(values_only=True) for v in row)
 
 
-def _pick_sheet(names: list[str], worksheets: dict[str, Worksheet], sheet: str | None) -> str:
+def _pick_sheet(names: list[str], populated: Iterable[str], sheet: str | None) -> str:
     if sheet is not None:
-        if sheet not in worksheets:
+        if sheet not in names:
             raise ReadError(f"sheet {sheet!r} not found; sheets: {', '.join(names)}")
         return sheet
-    with_data = [name for name in names if name in worksheets and _has_data(worksheets[name])]
+    with_data = list(populated)
     if not with_data:
         raise ReadError("workbook contains no data")
     if len(with_data) > 1:
@@ -167,18 +175,18 @@ def _hidden_columns(ws: Worksheet) -> set[int]:
 
 
 def _sheet_rows(values: Worksheet, formulas: Worksheet) -> RawSheet:
-    if values.max_row > MAX_ROWS:
-        raise ReadError(f"sheet has {values.max_row} rows; the limit is {MAX_ROWS}")
-    if values.max_column > MAX_COLUMNS:
-        raise ReadError(f"sheet has {values.max_column} columns; the limit is {MAX_COLUMNS}")
+    _check_dimensions(values.max_row, values.max_column)
     rows = []
     used_columns: set[int] = set()
-    value_rows = values.iter_rows(values_only=True)
+    value_rows = values.iter_rows()
     formula_rows = formulas.iter_rows()
     for number, (cells, formula_cells) in enumerate(zip(value_rows, formula_rows, strict=True), 1):
         cached: list[int] = []
         uncached: list[int] = []
-        for col, (value, cell) in enumerate(zip(cells, formula_cells, strict=True)):
+        for col, (saved, cell) in enumerate(zip(cells, formula_cells, strict=True)):
+            if saved.data_type == "e":
+                raise ReadError(f"row {number}, column {col + 1}: Excel cell error")
+            value = saved.value
             if value is not None:
                 used_columns.add(col)
             if cell.data_type == "f":
@@ -187,7 +195,7 @@ def _sheet_rows(values: Worksheet, formulas: Worksheet) -> RawSheet:
         rows.append(
             RawRow(
                 number=number,
-                cells=tuple(cells),
+                cells=tuple(cell.value for cell in cells),
                 hidden=bool(dim is not None and dim.hidden),
                 cached_formula_columns=tuple(cached),
                 uncached_formula_columns=tuple(uncached),
@@ -197,8 +205,76 @@ def _sheet_rows(values: Worksheet, formulas: Worksheet) -> RawSheet:
     return RawSheet(rows=tuple(rows), hidden_columns=tuple(hidden))
 
 
+def _legacy_rows(ws: xlrd.sheet.Sheet, datemode: int) -> RawSheet:
+    _check_dimensions(ws.nrows, ws.ncols)
+    rows = []
+    used_columns: set[int] = set()
+    for index in range(ws.nrows):
+        cells: list[object] = []
+        missing: list[int] = []
+        for col, cell in enumerate(ws.row(index)):
+            value = cell.value
+            if cell.ctype in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK):
+                value = None
+            elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                value = bool(value)
+            elif cell.ctype == xlrd.XL_CELL_DATE:
+                value = xlrd.xldate_as_datetime(value, datemode)
+            elif cell.ctype == xlrd.XL_CELL_ERROR:
+                raise ReadError(f"row {index + 1}, column {col + 1}: Excel cell error")
+            elif cell.ctype == xlrd.XL_CELL_TEXT and value == "":
+                # BIFF returns an empty string for a formula without a usable result.
+                missing.append(col)
+            cells.append(value)
+            if value is not None:
+                used_columns.add(col)
+        info = ws.rowinfo_map.get(index)
+        rows.append(
+            RawRow(
+                index + 1,
+                tuple(cells),
+                bool(info and info.hidden),
+                uncached_formula_columns=tuple(missing),
+            )
+        )
+    hidden = tuple(
+        sorted(c for c, info in ws.colinfo_map.items() if info.hidden and c in used_columns)
+    )
+    return RawSheet(tuple(rows), hidden)
+
+
+def _legacy_has_data(ws: xlrd.sheet.Sheet) -> bool:
+    _check_dimensions(ws.nrows, ws.ncols)
+    return any(
+        kind not in (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK)
+        for row in range(ws.nrows)
+        for kind in ws.row_types(row)
+    )
+
+
+def _read_legacy(path: Path, sheet: str | None) -> RawSheet:
+    try:
+        with xlrd.open_workbook(
+            file_contents=path.read_bytes(),
+            on_demand=True,
+            formatting_info=True,
+            ragged_rows=True,
+            logfile=io.StringIO(),
+        ) as book:
+            names = book.sheet_names()
+            populated = (name for name in names if _legacy_has_data(book.sheet_by_name(name)))
+            name = _pick_sheet(names, populated, sheet)
+            return _legacy_rows(book.sheet_by_name(name), book.datemode)
+    except ReadError:
+        raise
+    except Exception as exc:
+        raise ReadError(f"could not read legacy workbook ({type(exc).__name__})") from exc
+
+
 def read_excel(path: Path, sheet: str | None = None) -> RawSheet:
-    """Read one sheet of an .xlsx/.xlsm workbook, with formulas reported, never evaluated."""
+    """Read saved values from one Excel worksheet without running formulas or macros."""
+    if path.suffix.lower() == ".xls":
+        return _read_legacy(path, sheet)
     if not openpyxl.xml.DEFUSEDXML:
         raise ReadError("refusing to parse Excel XML: defusedxml is not active")
     _check_zip(path)
@@ -214,8 +290,10 @@ def read_excel(path: Path, sheet: str | None = None) -> RawSheet:
         raise ReadError(f"could not read workbook ({type(exc).__name__})") from exc
     try:
         worksheets = _worksheets(values_wb)
-        name = _pick_sheet(values_wb.sheetnames, worksheets, sheet)
-        return _sheet_rows(worksheets[name], _worksheets(formulas_wb)[name])
+        formula_sheets = _worksheets(formulas_wb)
+        populated = (name for name, ws in formula_sheets.items() if _has_data(ws))
+        name = _pick_sheet(list(worksheets), populated, sheet)
+        return _sheet_rows(worksheets[name], formula_sheets[name])
     finally:
         values_wb.close()
         formulas_wb.close()

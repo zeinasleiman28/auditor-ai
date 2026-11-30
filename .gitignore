@@ -45,3 +45,4 @@ mutants/
 .idea/
 .DS_Store
 Thumbs.db
+!tests/fixtures/legacy_tb.xls

@@ -11,6 +11,7 @@ APPROVED_RUNTIME = frozenset(
         "anthropic",
         "defusedxml",
         "openpyxl",
+        "xlrd",
         "pydantic",
         "pydantic-settings",
         "pyyaml",

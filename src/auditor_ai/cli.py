@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     def file_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("file", type=Path, help="CSV, XLSX or XLSM trial balance export")
+        sub.add_argument("file", type=Path, help="CSV, XLS, XLSX or XLSM trial balance export")
         sub.add_argument("--entity", required=True, help="entity name as it should appear")
         sub.add_argument(
             "--period-start", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD"

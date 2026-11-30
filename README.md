@@ -26,6 +26,33 @@ alone is enough: every command below then works with no `.env` present (the agen
 off until `AUDITOR_AI_LLM_BACKEND` is set). Verified from a fresh clone on 9 Nov 2026
 (`docs/increments/finish-log.md`).
 
+## Excel files and Claude setup
+
+The same commands accept Excel 97–2003 (`.xls`), modern workbooks (`.xlsx`),
+macro-enabled workbooks (`.xlsm`), and CSV. Supply a trial balance with account
+code, account name, debit and credit columns. Use `--currency USD` (or the
+applicable currency) if the export has no currency column. For workbooks with
+several populated sheets, add `--sheet "Trial Balance"` using the actual tab
+name. Recalculate and save formula-based exports in Excel before import.
+The reader uses saved values and never runs workbook macros.
+
+To review a workbook from PowerShell, run this from the project folder,
+substituting your file, entity, reporting dates, currency and reviewer:
+
+```powershell
+uv run auditor-ai serve "data/private/trial-balance.xls" --entity "Sample Trading" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client sample --reviewer "Your Name"
+```
+
+Workbook checks and manual review work without a key. For Claude-assisted
+mapping on synthetic data, edit `.env` beside `pyproject.toml` (copy
+`.env.example` if needed). Set these values and add `--agent` to the command:
+
+```dotenv
+AUDITOR_AI_LLM_API_KEY=your-anthropic-api-key
+AUDITOR_AI_LLM_BACKEND=anthropic
+AUDITOR_AI_CLOUD_LLM_ENABLED=true
+```
+
 ## Checks
 
 | Command | What it does |
