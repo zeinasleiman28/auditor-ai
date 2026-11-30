@@ -271,6 +271,29 @@ def _read_legacy(path: Path, sheet: str | None) -> RawSheet:
         raise ReadError(f"could not read legacy workbook ({type(exc).__name__})") from exc
 
 
+def worksheet_names(path: Path) -> list[str]:
+    """List worksheets without loading their account data into the browser."""
+    if check_file(path) == ".xls":
+        try:
+            with xlrd.open_workbook(
+                file_contents=path.read_bytes(), on_demand=True, logfile=io.StringIO()
+            ) as book:
+                return list(book.sheet_names())
+        except Exception as exc:
+            raise ReadError(f"could not read legacy workbook ({type(exc).__name__})") from exc
+    if not openpyxl.xml.DEFUSEDXML:
+        raise ReadError("refusing to parse Excel XML: defusedxml is not active")
+    _check_zip(path)
+    try:
+        book = load_workbook(io.BytesIO(path.read_bytes()), read_only=True, keep_links=False)
+        try:
+            return [sheet.title for sheet in book.worksheets]
+        finally:
+            book.close()
+    except Exception as exc:
+        raise ReadError(f"could not read workbook ({type(exc).__name__})") from exc
+
+
 def read_excel(path: Path, sheet: str | None = None) -> RawSheet:
     """Read saved values from one Excel worksheet without running formulas or macros."""
     if path.suffix.lower() == ".xls":

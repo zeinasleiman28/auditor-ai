@@ -15,8 +15,10 @@ does all the arithmetic, so every figure traces back to its TB rows.
 From the project directory run `uv run auditor-ai`. Your browser opens the upload
 screen. Download the sample there, then drop it onto the page or choose it with
 the file picker. The sample uses USD and calendar year 2025. Other files use the
-current calendar year and their currency column. Expand Workbook settings before
-dropping a file to change the year, provide a missing currency, or select a sheet.
+current calendar year and their currency column. Choose one or more worksheets,
+check the preview and adjust Excel column selections if needed, then click
+Import selected sheets. Each sheet gets its own review. Workbook settings lets
+you change the year or provide a missing currency.
 Review the account mappings and open Release to see the checks and sign off.
 The signed workbook is written under `data/private/exports/`. Stop with Ctrl+C.
 
