@@ -29,7 +29,7 @@
   };
 
   // ---------- api ----------
-  async function api(method, path, body) {
+  async function api(method, path, body, { download = false } = {}) {
     const init = { method, headers: { "X-Review-Token": token } };
     if (body !== undefined) {
       init.headers["Content-Type"] = "application/json";
@@ -41,6 +41,7 @@
     } catch (err) {
       throw new Error("the server did not answer; is auditor-ai serve still running?");
     }
+    if (response.ok && download) return response;
     const text = await response.text();
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch (err) { data = null; }
@@ -542,7 +543,11 @@
     $("statement-view").innerHTML = `<article class="statement">
       <header class="statement-header"><div><p>${esc(e.entity)}</p><h1>${title}</h1>
         <p>${esc(period)} <span class="statement-currency">${esc(data.currency)}</span></p></div>
-        <button id="nav-release" class="btn" type="button">Sign-off and export</button></header>
+        <div class="statement-actions">
+          <button id="export-statements" class="btn btn-accent" type="button">Export to Excel</button>
+          <button id="nav-release" class="btn" type="button">Sign-off and export</button>
+        </div>
+      </header>
       ${view === "balance" ? balance : income}
     </article>`;
     $("sb-left").textContent = title;
@@ -551,6 +556,24 @@
   async function refreshView() {
     if (S.view === "release") await loadRelease();
     else if (S.view === "balance" || S.view === "income") await showStatement(S.view);
+  }
+
+  async function downloadStatements(button) {
+    button.disabled = true;
+    try {
+      const response = await api("GET", "/api/statements/export", undefined, { download: true });
+      const file = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1];
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file || "Financial statements.xlsx";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   // ---------- sign-off and export ----------
@@ -628,6 +651,7 @@
     if (t.id === "nav-balance") return showStatement("balance");
     if (t.id === "nav-income") return showStatement("income");
     if (t.id === "nav-release") return showRelease();
+    if (t.id === "export-statements") return downloadStatements(t);
     if (t.id === "back-statement") return showStatement(S.lastStatement);
     if (t.id === "sel-approve") return bulk();
     if (t.id === "sel-copy") return copyTsv();

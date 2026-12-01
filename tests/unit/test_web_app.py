@@ -131,6 +131,7 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/queue", None),
     ("GET", "/api/statement-totals", None),
     ("GET", "/api/statements", None),
+    ("GET", "/api/statements/export", None),
     ("GET", "/api/accounts/411", None),
     ("GET", "/api/accounts/411/lines", None),
     ("POST", "/api/accounts/411/decision", {"action": "skip"}),
@@ -174,7 +175,7 @@ def test_every_api_route_needs_the_token(
     right = bare.request(method, path, json=body, headers={TOKEN_HEADER: state.token})
     assert right.status_code not in (401, 403), right.text
     if method == "GET":
-        assert right.status_code == (409 if path == "/api/statements" else 200)
+        assert right.status_code == (409 if path.startswith("/api/statements") else 200)
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[r[1] for r in ROUTES])

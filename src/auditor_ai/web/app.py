@@ -24,6 +24,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from auditor_ai.export.statement_workbook import statement_workbook
 from auditor_ai.ingest import IngestNote
 from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
 from auditor_ai.mapping.overrides import BalanceSheetSection
@@ -368,18 +369,39 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 rows=tuple(RowOut.model_validate(r) for r in rows(include_dormant=include_dormant))
             )
 
+    def visible_statements() -> StatementView:
+        review = state.session.statement_review()
+        view = review.view()
+        if view is None:
+            progress = review.progress
+            detail = "Finish mapping the remaining accounts."
+            if progress.complete == progress.required and progress.placement_pending:
+                detail = "Choose a statement section for the remaining accounts."
+            raise HTTPException(409, progress.blocker or detail)
+        return view
+
     @api.get("/statements")
     def statements() -> StatementView:
         with state.lock:
-            review = state.session.statement_review()
-            view = review.view()
-            if view is None:
-                progress = review.progress
-                detail = "Finish mapping the remaining accounts."
-                if progress.complete == progress.required and progress.placement_pending:
-                    detail = "Choose a statement section for the remaining accounts."
-                raise HTTPException(409, progress.blocker or detail)
-            return view
+            return visible_statements()
+
+    @api.get("/statements/export")
+    def export_statements() -> Response:
+        with state.lock:
+            view = visible_statements()
+            tb = state.session.tb
+        payload = statement_workbook(
+            view, entity=tb.entity, period_start=tb.period_start, period_end=tb.period_end
+        )
+        filename = f"Financial statements - {tb.period_end.isoformat()}.xlsx"
+        return Response(
+            payload,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
 
     @api.get("/statement-totals")
     def statement_totals() -> StatementTotalsOut:

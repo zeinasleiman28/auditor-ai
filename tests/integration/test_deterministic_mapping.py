@@ -4,11 +4,13 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 
 from auditor_ai import cli
 from auditor_ai.domain import AccountRef, MappingDecision, MappingSource, MappingStatus
@@ -45,7 +47,12 @@ def upload_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 class UploadedReview:
     def __init__(
-        self, company: str, filename: str = "detail.csv", *, workbook: bytes = TRIAL_BALANCE
+        self,
+        company: str,
+        filename: str = "detail.csv",
+        *,
+        workbook: bytes = TRIAL_BALANCE,
+        currency: str = "LBP",
     ) -> None:
         self.client = TestClient(upload_app("upload-token"))
         reply = self.client.post(
@@ -54,7 +61,7 @@ class UploadedReview:
                 "filename": filename,
                 "company_id": company,
                 "entity": "Same display name",
-                "currency": "LBP",
+                "currency": currency,
                 "year": 2025,
                 "reviewer": "Reviewer",
                 "synthetic": True,
@@ -453,3 +460,57 @@ def test_existing_override_database_preserves_rows_when_adding_subcategories_and
     store.save("client", "512", changed)
     assert OverrideStore(path).load("client") == {"512": changed}
     assert store.load("different company") == {}
+
+
+@pytest.mark.integration
+def test_excel_export_uses_the_visible_unsigned_statement_totals(upload_settings: None) -> None:
+    ledger = b"""Code,Name,Debit,Credit
+51200001,Operating bank,1000.125,0
+224001,Production equipment,400,0
+282001,Accumulated depreciation,0,200.125
+10130001,Subscribed capital,0,1000.333
+701001,Sales,0,300
+61121001,Fuel expense,100.333,0
+"""
+    review = UploadedReview("xlsx", workbook=ledger, currency="KWD")
+    review.decide(
+        "51200001",
+        action="correct",
+        line_id="category.financial_accounts",
+        subcategory="=1+1",
+        note="Check literal spreadsheet text",
+    )
+    assert not review.get("engagement")["signed"]
+    view = review.get("statements")
+    response = review.client.get(review.route + "api/statements/export")
+    assert response.status_code == 200
+    assert response.headers["Content-Disposition"].endswith('2025-12-31.xlsx"')
+    assert response.headers["Cache-Control"] == "no-store"
+    with BytesIO(response.content) as data:
+        workbook = load_workbook(data)
+        assert workbook.sheetnames == ["Balance Sheet", "Income Statement"]
+        balance, income = workbook.worksheets
+        assert balance["B3"].value == "Same display name"
+        assert balance["B4"].value == "As of 2025-12-31"
+        assert income["B4"].value == "2025-01-01 to 2025-12-31"
+        assert balance["C7"].value == "Amount (KWD)"
+        balance_cells = {
+            label.value: amount
+            for label, amount in balance.iter_rows(min_row=8, min_col=2, max_col=3)
+        }
+        income_cells = {row[1]: row[2] for row in income.iter_rows(min_row=8, values_only=True)}
+        for label, key in (
+            ("Total assets", "total_assets"),
+            ("Total liabilities and equity", "total_liabilities_and_equity"),
+            ("Reconciliation difference", "reconciliation"),
+        ):
+            assert Decimal(str(balance_cells[label].value)) == Decimal(view[key]["amount"])
+        assert Decimal(str(income_cells["Net profit"])) == Decimal(view["profit"]["amount"])
+        assert income_cells["Net profit"] == 199.667
+        assert balance_cells["Total assets"].number_format == "#,##0.000;(#,##0.000);#,##0.000"
+        account = balance_cells["282001  Accumulated depreciation"]
+        assert account.value == -200.125
+        assert balance.row_dimensions[account.row].hidden
+        assert balance.row_dimensions[account.row].outlineLevel == 1
+        assert balance_cells["'=1+1"].offset(column=-1).data_type == "s"
+        workbook.close()

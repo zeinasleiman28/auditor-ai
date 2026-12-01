@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from auditor_ai.synthetic import load_truth
 
@@ -457,4 +457,39 @@ def test_vat_mapping_editor_preselects_chart_match_and_unlocks_statements(
         page.click("#nav-balance")
         assert page.inner_text("#reconciliation .n") == "0.00"
         assert page.inner_text("#total-assets .n") == "25.00"
+        page.goto("about:blank")
+
+
+def test_both_statement_tabs_download_the_unsigned_excel_workbook(
+    page: Any, upload_server: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "export-trial-balance.csv"
+    path.write_text(
+        "Code,Name,Debit,Credit,Currency\n"
+        "51200001,Operating bank,125,0,USD\n"
+        "10130001,Subscribed capital,0,100,USD\n"
+        "701001,Sales,0,25,USD\n",
+        encoding="utf-8",
+    )
+    with upload_server() as server:
+        import_workbook(page, server, path, "excel-test")
+        for tab in ("#nav-balance", "#nav-income"):
+            page.click(tab)
+            with page.expect_download() as event:
+                page.get_by_role("button", name="Export to Excel", exact=True).click()
+            download = event.value
+            assert download.suggested_filename == "Financial statements - 2025-12-31.xlsx"
+            downloaded = tmp_path / download.suggested_filename
+            download.save_as(downloaded)
+            workbook = load_workbook(downloaded, read_only=True)
+            try:
+                assert workbook.sheetnames == ["Balance Sheet", "Income Statement"]
+                totals = {
+                    row[1]: row[2]
+                    for row in workbook["Income Statement"].values
+                    if len(row) >= 3 and row[1] is not None
+                }
+                assert totals["Net profit"] == 25
+            finally:
+                workbook.close()
         page.goto("about:blank")

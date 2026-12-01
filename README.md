@@ -39,6 +39,9 @@ works without a Claude key. It requires a single reporting currency. An
 upload that combines a booked current-year result with open income or expense
 balances needs a pre-closing or fully closed trial balance.
 
+Choose **Export to Excel** from either statement to download both draft statements
+in one workbook. Expand the grouped rows in Excel to see the accounts.
+
 Choose **Sign-off and export** from either statement to run the existing
 sign-off checks and save a signed workbook. Those checks require detailed
 statement lines. The workbook is written under `data/private/exports/`.
