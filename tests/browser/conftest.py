@@ -8,14 +8,14 @@ Two servers, both on a free loopback port, both stopped at the end of the module
   (the shape ``tests/unit/test_web_app.py`` uses: 18 proposals, one auto-passed, one to a
   wrong line, one account unproposed), so "needs review" is full without a model.
 
-Files written by a sign-off go under ``data/private/`` (gitignored) for the synthetic client
-``browser-demo`` only, and are removed again at teardown.
+The fixtures clean up saved files for the synthetic client at teardown.
 """
 
 import io
 import secrets
 import shutil
 import socket
+import sys
 import threading
 import time
 import urllib.request
@@ -75,6 +75,9 @@ class ServerThread:
     def runner(self, app: Any, **kwargs: Any) -> None:
         """Stands in for ``uvicorn.run`` with the same keyword arguments."""
         kwargs.setdefault("timeout_keep_alive", 0)
+        if sys.platform == "win32":
+            # Close test-server sockets synchronously when a browser session restarts.
+            kwargs.setdefault("loop", "asyncio:SelectorEventLoop")
         self.server = uvicorn.Server(uvicorn.Config(app, **kwargs))
         self.server.run()
 

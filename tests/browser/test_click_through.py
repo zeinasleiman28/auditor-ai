@@ -1,8 +1,6 @@
-"""Browser checks for account mapping and optional sign-off in an existing review."""
+"""Browser checks for account mapping and financial statement downloads."""
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -17,8 +15,6 @@ pytestmark = pytest.mark.browser
 
 Served = Any  # tests/browser/conftest.py::Served (url, token, port, state)
 REPO = Path(__file__).parents[2]
-PRIVATE = REPO / "data" / "private"
-CLIENT = "browser-demo"
 
 
 def open_queue(page: Any, served: Served) -> None:
@@ -150,7 +146,6 @@ def test_05_partial_mapping_keeps_statement_tabs_disabled(page: Any, seeded_serv
     assert page.locator("#nav-balance").is_disabled()
     assert page.locator("#nav-income").is_disabled()
     assert "To unlock both statements" in page.inner_text("#progress-message")
-    assert page.locator("nav #nav-release").count() == 0
 
 
 # 6. Shift+↓ selects two rows → the selection bar appears; Copy as TSV → three columns.
@@ -175,19 +170,7 @@ def test_06_shift_down_selects_two_rows_and_copies_three_tsv_columns(
     page.wait_for_selector("#selbar.hidden", state="attached")  # hidden again
 
 
-# 7. Complete the account mappings, open the statements, and check the optional gates.
-
-
-def gate_chips(page: Any) -> dict[str, str]:
-    page.wait_for_selector("#release-view .gates li")
-    chips = {}
-    for item in page.query_selector_all("#release-view .gates li"):
-        name = item.query_selector("div > div").inner_text().strip()
-        chips[name] = item.query_selector(".chip").text_content().strip()
-    return chips
-
-
-def test_07_statement_views_unlock_before_signoff(page: Any, seeded_server: Served) -> None:
+def test_07_statement_views_unlock_with_direct_export(page: Any, seeded_server: Served) -> None:
     open_queue(page, seeded_server)
     truth = load_truth(REPO / "data" / "synthetic" / "tb_small_usd.truth.yaml").mappings
     select_tab(page, "needs_review")
@@ -211,65 +194,11 @@ def test_07_statement_views_unlock_before_signoff(page: Any, seeded_server: Serv
     page.click("#nav-balance")
     page.wait_for_selector("#total-assets")
     assert "Balanced" in page.inner_text("#reconciliation")
-    page.click("#nav-release")
-    chips = gate_chips(page)
-    assert set(chips.values()) == {"PASS"}, chips
-
-
-# 8. Sign-off validates the reviewer, saves the files, and locks editing.
-
-
-def test_08_sign_off_refuses_a_wrong_name_then_locks_the_session(
-    page: Any, seeded_server: Served
-) -> None:
-    open_queue(page, seeded_server)
-    page.click("#nav-balance")
-    page.click("#nav-release")
-    page.wait_for_selector("#so-button:not([disabled])")
-    page.fill("#so-name", "Someone Else")
-    page.check("#so-confirm")
-    page.click("#so-button")
-    wait_toast(page, "does not match")
-    assert page.query_selector("#release-view .locked") is None
-    page.fill("#so-name", "Zeina")
-    page.click("#so-button")
-    page.wait_for_selector("#release-view .locked")
-    paths = page.inner_text("#release-view .paths")
-    assert "mappings:" in paths
-    assert "statements:" in paths
-    assert "sign-off:" in paths
-    assert page.inner_text("#sb-right").strip() == "Signed off · read only"
-    page.click("#nav-queue")
-    select_tab(page, "all")
-    page.wait_for_selector("#rows .row.focused")
-    page.wait_for_selector('#panel button[data-act="edit"][disabled]')
-    before = tab_counts(page)
-    page.keyboard.press("a")
-    assert tab_counts(page) == before
-
-
-# 9. The three files appeared under data/private/ and git status does not show them.
-
-
-def test_09_three_files_under_data_private_and_not_in_git_status(seeded_server: Served) -> None:
-    period = seeded_server.state.session.tb.period_end.isoformat() if seeded_server.state else ""
-    files = [
-        PRIVATE / "mappings" / CLIENT / f"{period}.yaml",
-        PRIVATE / "releases" / CLIENT / f"{period}.statements.json",
-        PRIVATE / "releases" / CLIENT / f"{period}.signoff.yaml",
-    ]
-    for path in files:
-        assert path.is_file(), path
-    git = shutil.which("git")
-    assert git is not None
-    status = subprocess.run(  # noqa: S603 (fixed executable and arguments, the repo root)
-        [git, "status", "--porcelain", "--untracked-files=all"],
-        check=True,
-        capture_output=True,
-        text=True,
-        cwd=REPO,
-    ).stdout
-    assert "data/private" not in status
+    assert page.locator("#release-view").count() == 0
+    assert page.locator("#statement-view button").all_text_contents() == ["Export to Excel"]
+    page.click("#nav-income")
+    page.wait_for_selector("#net-result")
+    assert page.locator("#statement-view button").all_text_contents() == ["Export to Excel"]
 
 
 # 10. The URL without the fragment → the page says "open the URL printed by auditor-ai serve".
@@ -460,7 +389,7 @@ def test_vat_mapping_editor_preselects_chart_match_and_unlocks_statements(
         page.goto("about:blank")
 
 
-def test_both_statement_tabs_download_the_unsigned_excel_workbook(
+def test_both_statement_tabs_download_the_draft_excel_workbook(
     page: Any, upload_server: Any, tmp_path: Path
 ) -> None:
     path = tmp_path / "export-trial-balance.csv"
@@ -492,4 +421,6 @@ def test_both_statement_tabs_download_the_unsigned_excel_workbook(
                 assert totals["Net profit"] == 25
             finally:
                 workbook.close()
+        page.click("#nav-queue")
+        page.locator('#panel button[data-act="edit"]:enabled').wait_for()
         page.goto("about:blank")

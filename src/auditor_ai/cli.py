@@ -15,7 +15,7 @@ Four commands:
 * ``auditor-ai serve FILE --client ID --reviewer NAME ...`` is the same pipeline
   followed by the review queue in the browser: it binds loopback only, prints a
   URL carrying a per-run token once, and serves one session until stopped. The
-  sign-off happens in the browser through the same ``finalize_sign_off``.
+  browser shows the statements and offers a draft Excel download once mappings are complete.
 * ``auditor-ai review FILE --client ID --reviewer NAME ...`` is the same
   pipeline followed by the review screen: every mapping that needs a human is
   decided one by one, large year-over-year moves are acknowledged, and the

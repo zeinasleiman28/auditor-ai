@@ -25,7 +25,7 @@
   const S = {
     engagement: null, rows: [], counts: {}, tab: "all", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
-    options: [], choice: null, section: null, sectionChanged: false, saving: false, release: null, signed: false, progress: null, lastStatement: "balance",
+    options: [], choice: null, section: null, sectionChanged: false, saving: false, signed: false, progress: null,
   };
 
   // ---------- api ----------
@@ -460,17 +460,15 @@
   function setView(view) {
     S.view = view;
     document.body.classList.toggle("statement-open", view !== "queue");
-    const visible = view === "release" ? S.lastStatement : view;
     for (const tab of ["queue", "balance", "income"]) {
       const button = $("nav-" + tab);
-      button.classList.toggle("active", visible === tab);
-      if (visible === tab) button.setAttribute("aria-current", "page");
+      button.classList.toggle("active", view === tab);
+      if (view === tab) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
     }
     $("queue-view").classList.toggle("hidden", view !== "queue");
     $("panel").classList.toggle("hidden", view !== "queue");
     $("statement-view").classList.toggle("hidden", view !== "balance" && view !== "income");
-    $("release-view").classList.toggle("hidden", view !== "release");
     renderSelbar();
   }
 
@@ -483,7 +481,6 @@
   async function showStatement(view) {
     if (!statementsReady()) return;
     const request = ++statementRequest;
-    S.lastStatement = view;
     setView(view);
     $("statement-view").textContent = "Loading statement…";
     try {
@@ -543,10 +540,7 @@
     $("statement-view").innerHTML = `<article class="statement">
       <header class="statement-header"><div><p>${esc(e.entity)}</p><h1>${title}</h1>
         <p>${esc(period)} <span class="statement-currency">${esc(data.currency)}</span></p></div>
-        <div class="statement-actions">
-          <button id="export-statements" class="btn btn-accent" type="button">Export to Excel</button>
-          <button id="nav-release" class="btn" type="button">Sign-off and export</button>
-        </div>
+        <button id="export-statements" class="btn btn-accent" type="button">Export to Excel</button>
       </header>
       ${view === "balance" ? balance : income}
     </article>`;
@@ -554,8 +548,7 @@
   }
 
   async function refreshView() {
-    if (S.view === "release") await loadRelease();
-    else if (S.view === "balance" || S.view === "income") await showStatement(S.view);
+    if (S.view === "balance" || S.view === "income") await showStatement(S.view);
   }
 
   async function downloadStatements(button) {
@@ -576,73 +569,6 @@
     }
   }
 
-  // ---------- sign-off and export ----------
-  async function showRelease() {
-    if (!statementsReady()) return;
-    setView("release");
-    $("release-view").textContent = "Checking sign-off requirements…";
-    await loadRelease();
-  }
-
-  let releaseRequest = 0;
-  async function loadRelease() {
-    const request = ++releaseRequest;
-    const release = await api("GET", "/api/release");
-    if (request !== releaseRequest || S.view !== "release") return;
-    S.release = release;
-    renderRelease();
-  }
-
-  function renderRelease() {
-    const rel = S.release;
-    const view = $("release-view");
-    const gates = `<ul class="gates">${rel.gates.map((g) => `<li><span class="chip ${g.passed ? "st-approved" : "st-rejected"}">${g.passed ? "PASS" : "FAIL"}</span><div><div>${esc(g.gate)}</div>${g.details.length ? `<div class="details">${esc(g.details.join("\n"))}</div>` : ""}</div></li>`).join("")}</ul>`;
-    const moves = rel.moves.length ? `<ul class="moves">${rel.moves.map((m) => `<li><span class="detail">${esc(m.detail)}</span>${m.acknowledged ? '<span class="chip st-approved">acknowledged</span>' : `<button class="btn" type="button" data-ack="${esc(m.line_id)}" ${S.signed ? "disabled" : ""}>Acknowledge</button>`}</li>`).join("")}</ul>` : '<div class="note">No large year-over-year moves, or no signed prior period.</div>';
-    const exportAgain = S.exportError
-      ? `<div class="paths">export failed: ${esc(S.exportError)}</div><div><button class="btn btn-accent" id="so-retry" type="button">Export again</button> <span class="note">The release is saved; only the workbook is missing.</span></div>`
-      : "";
-    const signoff = S.signed || rel.signed
-      ? `<div class="locked">Signed off. The mappings, the statements and the sign-off record are saved; this session is read only.</div>${S.signedPaths ? `<div class="paths">${esc(S.signedPaths)}</div>` : ""}${exportAgain}`
-      : `<div class="signoff">
-          <label>Type your name exactly as the session knows it: <input id="so-name" type="text" autocomplete="off" placeholder="${esc(S.engagement.reviewer)}"></label>
-          <label><input id="so-confirm" type="checkbox"> I have reviewed every mapping and the gates above; release these statements.</label>
-          <div><button class="btn btn-accent" id="so-button" type="button" ${rel.ready ? "" : "disabled"}>Sign off and save</button> ${rel.ready ? "" : '<span class="note">Enabled when every gate passes and every move is acknowledged.</span>'}</div>
-        </div>`;
-    const categoryTotals = `<details><summary>Draft category totals</summary>
-      <p>Net debit equals debits minus credits. Totals are grouped by currency.</p>
-      <ul class="moves">${rel.category_totals.map((row) => `<li>
-        <span>${esc(row.category.statement || "Unmapped")} / ${esc(row.category.title)}</span>
-        <span class="right">${esc(row.net_debit)} ${esc(row.currency)}</span></li>`).join("")}</ul>
-      </details>`;
-    view.innerHTML = `<button id="back-statement" class="btn" type="button">Back to statement</button><h2>Sign-off and export · ${esc(S.engagement.entity)} · ${esc(S.engagement.period_end)}</h2>
-      ${categoryTotals}<h3>Gates</h3>${gates}<h3>Year-over-year moves</h3>${moves}<h3>Sign-off</h3>${signoff}`;
-  }
-
-  async function signOff() {
-    const name = ($("so-name") ? $("so-name").value : "").trim();
-    const confirm = $("so-confirm") ? $("so-confirm").checked : false;
-    if (!confirm) { toast("tick the confirmation first"); return; }
-    const reply = await api("POST", "/api/sign-off", { reviewer: name, confirm: true });
-    S.signed = true;
-    S.signedAs = name;
-    S.signedPaths = ["mappings:   " + reply.mappings_path, "statements: " + reply.statements_path, "sign-off:   " + reply.signoff_path, reply.export_path && !reply.export_error ? "export:     " + reply.export_path : ""].filter(Boolean).join("\n");
-    S.exportError = reply.export_error || null;
-    if (S.exportError) toast(`signed off, but the workbook was not written: ${S.exportError}`);
-    else toast(`signed off; mapping version ${reply.mappings_version}`, true);
-    await loadRelease();
-    await loadQueue();
-    $("sb-right").textContent = "Signed off · read only";
-  }
-
-  async function exportAgain() {
-    // The release is saved; a second sign-off request retries the workbook alone.
-    const reply = await api("POST", "/api/sign-off", { reviewer: S.signedAs, confirm: true });
-    S.exportError = reply.export_error || null;
-    if (S.exportError) { toast(`the workbook was not written: ${S.exportError}`); }
-    else { S.signedPaths += "\nexport:     " + reply.export_path; toast("workbook written", true); }
-    renderRelease();
-  }
-
   // ---------- events ----------
   document.addEventListener("click", guarded(async (ev) => {
     const t = ev.target.closest("button:not(.chk), .row");
@@ -650,21 +576,16 @@
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-balance") return showStatement("balance");
     if (t.id === "nav-income") return showStatement("income");
-    if (t.id === "nav-release") return showRelease();
     if (t.id === "export-statements") return downloadStatements(t);
-    if (t.id === "back-statement") return showStatement(S.lastStatement);
     if (t.id === "sel-approve") return bulk();
     if (t.id === "sel-copy") return copyTsv();
     if (t.id === "sel-clear") { S.selected.clear(); S.anchor = null; return render(); }
-    if (t.id === "so-button") return signOff();
-    if (t.id === "so-retry") return exportAgain();
     if (t.dataset.tab) {
       S.tab = t.dataset.tab;
       S.focus = null; S.selected.clear(); S.anchor = null; S.editing = false;
       if (S.tab === "placement") { S.filter = ""; $("filter").value = ""; }
       return render();
     }
-    if (t.dataset.ack) { S.release = await api("POST", "/api/release/acknowledge", { line_id: t.dataset.ack }); return renderRelease(); }
     if (t.dataset.line) {
       if (t.dataset.line !== S.choice?.line_id) {
         selectEditOption(S.options.find((option) => option.line_id === t.dataset.line), rowByCode(S.focus));

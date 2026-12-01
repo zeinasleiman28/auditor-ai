@@ -42,9 +42,6 @@ balances needs a pre-closing or fully closed trial balance.
 Choose **Export to Excel** from either statement to download both draft statements
 in one workbook. Expand the grouped rows in Excel to see the accounts.
 
-Choose **Sign-off and export** from either statement to run the existing
-sign-off checks and save a signed workbook. Those checks require detailed
-statement lines. The workbook is written under `data/private/exports/`.
 Stop with Ctrl+C.
 
 ## Setup
@@ -142,20 +139,16 @@ your browser ([ADR 0007](docs/adr/0007-web-review-ui-is-a-thin-layer.md)):
 ```sh
 uv run auditor-ai serve data/synthetic/tb_small_usd.csv \
   --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
-  --currency USD --client demo --reviewer "Your Name" --export out/signed.xlsx
+  --currency USD --client demo --reviewer "Your Name"
 ```
 
 It prints one line, `Review queue: http://127.0.0.1:8765/#token=...`, and opens
 it (`--no-browser` to only print it). The token after `#` is this run's key: the
 page sends it with every request, nothing without it is answered, and the server
 listens on this machine only. Use ↑ and ↓ to move, A to confirm, E to edit,
-S to skip, Shift+↑/↓ to select several, and Esc to close. The optional
-**Sign-off and export** view shows the release checks and large year-over-year
-moves to acknowledge. Signing off saves the
-mappings, the statements and the sign-off record exactly as the terminal
-`review` does, exports the workbook when `--export` was given, and locks the
-session. Stop the server with Ctrl+C; one process serves one trial balance for
-one reviewer.
+S to skip, Shift+↑/↓ to select several, and Esc to close.
+Use **Export to Excel** on either statement to download the draft workbook. Stop the server
+with Ctrl+C. One process serves one trial balance for one reviewer.
 
 ## Run with a local model
 
