@@ -26,6 +26,7 @@
     engagement: null, rows: [], counts: {}, tab: "all", filter: "",
     focus: null, selected: new Set(), anchor: null, editing: false, view: "queue",
     options: [], choice: null, section: null, sectionChanged: false, saving: false, signed: false, progress: null,
+    aiStatus: null, aiConsent: false, aiTurns: [], aiProposals: [], aiBusy: false, aiInitialPrompt: null,
   };
 
   // ---------- api ----------
@@ -140,9 +141,12 @@
 
   function renderProgress(progress) {
     S.progress = progress;
-    const { complete, required, needs_review, unmapped, blocker, warnings,
+    const { complete, required, needs_review, unmapped, blocker, accounting_warning, warnings,
       warning_accounts, placement_pending } = progress;
     $("review-placement").classList.toggle("hidden", !placement_pending);
+    $("review-ai-issue").classList.toggle("hidden", !(
+      blocker || accounting_warning || needs_review || unmapped || placement_pending
+    ));
     if (!placement_pending && S.tab === "placement") S.tab = "all";
     const ready = statementsReady();
     const bar = $("progress-bar");
@@ -159,7 +163,8 @@
       : ready ? "Both statements are ready to view." : "";
     const warningText = warnings ? warnings + " accounting " + (warnings === 1 ? "warning" : "warnings") +
       " across " + warning_accounts + (warning_accounts === 1 ? " account." : " accounts.") : "";
-    $("progress-message").textContent = [message, blocker, warningText].filter(Boolean).join(" ");
+    const accountingText = accounting_warning ? "Accounting warning: " + accounting_warning : "";
+    $("progress-message").textContent = [message, blocker, accountingText, warningText].filter(Boolean).join(" ");
     $("mapping-status").classList.toggle("has-blocker", Boolean(blocker));
     for (const id of ["nav-balance", "nav-income"]) {
       $(id).disabled = !ready;
@@ -459,8 +464,9 @@
   // ---------- statement views ----------
   function setView(view) {
     S.view = view;
-    document.body.classList.toggle("statement-open", view !== "queue");
-    for (const tab of ["queue", "balance", "income"]) {
+    document.body.classList.toggle("statement-open", view === "balance" || view === "income");
+    document.body.classList.toggle("ai-open", view === "ai");
+    for (const tab of ["queue", "balance", "income", "ai"]) {
       const button = $("nav-" + tab);
       button.classList.toggle("active", view === tab);
       if (view === tab) button.setAttribute("aria-current", "page");
@@ -469,12 +475,101 @@
     $("queue-view").classList.toggle("hidden", view !== "queue");
     $("panel").classList.toggle("hidden", view !== "queue");
     $("statement-view").classList.toggle("hidden", view !== "balance" && view !== "income");
+    $("ai-view").classList.toggle("hidden", view !== "ai");
     renderSelbar();
   }
 
   function showQueue() {
     setView("queue");
     render();
+  }
+
+  function issuePrompt() {
+    const progress = S.progress || {};
+    const issues = [progress.blocker, progress.accounting_warning].filter(Boolean);
+    const placement = S.rows.filter((row) => row.mapping.placement_required)
+      .map((row) => `${row.code} (${row.name})`);
+    if (placement.length) issues.push("Statement section is still needed for: " + placement.join(", "));
+    if (progress.needs_review) issues.push(`${progress.needs_review} accounts need mapping review`);
+    if (progress.unmapped) issues.push(`${progress.unmapped} accounts are unmapped`);
+    return "Help me understand and resolve the current statement issue. The app reports: " +
+      (issues.join("; ") || "Review the current workbook warnings") +
+      ". Ask me the specific accountant question needed. If my answer supports a category or statement-section mapping, show a proposed change for me to apply. Do not change any mapping or accounting treatment without my confirmation.";
+  }
+
+  async function showAI(prompt = null) {
+    if (prompt) S.aiInitialPrompt = prompt;
+    setView("ai");
+    if (!S.aiStatus) {
+      $("ai-config-message").textContent = "Checking Claude setup…";
+      try { S.aiStatus = await api("GET", "/api/ai-review/status"); }
+      catch (error) { S.aiStatus = { available: false, model: "Claude", message: error.message, context_scope: "" }; }
+    }
+    renderAI();
+    if (S.aiConsent && S.aiInitialPrompt) {
+      const initial = S.aiInitialPrompt;
+      S.aiInitialPrompt = null;
+      await sendAI(initial);
+    }
+  }
+
+  function renderAI() {
+    if (!S.aiStatus) return;
+    $("ai-model").textContent = S.aiStatus.model.replace(/-([0-9]+)-([0-9]+)/, " $1.$2").replace(/^claude-/, "Claude ");
+    $("ai-config-message").textContent = "No workbook details are sent just by opening this tab." +
+      (S.aiStatus.available ? "" : " Claude setup: " + S.aiStatus.message);
+    $("ai-scope").textContent = S.aiStatus.context_scope;
+    $("ai-disclosure").classList.toggle("hidden", S.aiConsent);
+    $("ai-chat").classList.toggle("hidden", !S.aiConsent);
+    $("ai-consent").checked = S.aiConsent;
+    $("ai-consent").disabled = !S.aiStatus.available || S.aiBusy;
+    $("ai-start").disabled = !S.aiStatus.available || !$("ai-consent").checked || S.aiBusy;
+    $("ai-send").disabled = S.aiBusy;
+    $("ai-message").disabled = S.aiBusy;
+    $("ai-messages").innerHTML = S.aiTurns.map((turn) => `
+      <div class="ai-turn ${turn.role === "user" ? "user" : "assistant"}">
+        <span class="ai-turn-label">${turn.role === "user" ? "You" : "AI Review"}</span>
+        ${esc(turn.text)}
+        ${turn.questions?.length ? `<ul class="ai-questions">${turn.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
+      </div>`).join("");
+    $("ai-messages").scrollTop = $("ai-messages").scrollHeight;
+    $("ai-proposals").innerHTML = S.aiProposals.map((p) => `
+      <div class="ai-proposal"><div class="ai-proposal-copy">
+        <strong>${esc(p.account_code)} · ${esc(p.account_name)}</strong>
+        <p>${esc(p.category)}${p.section ? ` · ${esc(p.section)}` : ""}${p.subcategory ? ` · ${esc(p.subcategory)}` : ""}</p>
+        <p>${esc(p.reason)}</p></div>
+        <button class="btn btn-accent" type="button" data-ai-proposal="${esc(p.proposal_id)}">Apply suggestion</button>
+      </div>`).join("");
+  }
+
+  async function sendAI(message) {
+    const text = message.trim();
+    if (!text || S.aiBusy || !S.aiConsent) return;
+    S.aiTurns.push({ role: "user", text });
+    S.aiBusy = true;
+    renderAI();
+    try {
+      const reply = await api("POST", "/api/ai-review/chat", { consent: true, message: text });
+      S.aiTurns.push({ role: "assistant", text: reply.answer, questions: reply.follow_up_questions });
+      S.aiProposals = reply.mapping_proposals || [];
+      $("ai-message").value = "";
+    } finally {
+      S.aiBusy = false;
+      renderAI();
+    }
+  }
+
+  async function applyAIProposal(proposalId) {
+    const applied = await api("POST", "/api/ai-review/apply/" + encodeURIComponent(proposalId));
+    const code = applied.row.code;
+    S.aiProposals = S.aiProposals.filter((p) => p.proposal_id !== proposalId);
+    S.aiTurns.push({
+      role: "assistant",
+      text: `Applied the mapping for ${code}. It is saved in this company's mapping history, and statement totals have been recalculated.`,
+    });
+    await loadQueue();
+    toast(`Mapping updated for ${code}`, true);
+    renderAI();
   }
 
   let statementRequest = 0;
@@ -519,6 +614,9 @@
       <span><strong>${balanced ? "Balanced" : "Out of balance"}</strong> · Reconciliation difference</span>
       <strong class="n">${value(data.reconciliation.amount)}</strong>
     </div>`;
+    const accountingWarning = data.accounting_warning
+      ? `<div class="statement-accounting-warning" role="note"><strong>Accounting warning</strong><p>${esc(data.accounting_warning)}</p><button class="btn" type="button" id="statement-ai-help">Ask AI Review</button></div>`
+      : "";
     const balance = `
       <section class="statement-section"><h2>Assets</h2>
         ${groups("assets")}${total("Total assets", data.total_assets, "total-assets", true)}
@@ -528,10 +626,10 @@
         <h2>Equity</h2>
         ${groups("equity")}${result}${total("Total equity", data.total_equity, "total-equity")}
         ${total("Total liabilities and equity", data.total_liabilities_and_equity, "total-liabilities-equity", true)}
-      </section>${reconciliation}`;
+      </section>${accountingWarning}${reconciliation}`;
     const profitLabel = data.profit.amount.startsWith("-") && !isZero(data.profit.amount) ? "Net loss" : "Net profit";
     const incomeGroups = groups("income") + groups("expenses");
-    const income = `<section class="statement-section" aria-label="Income statement totals">
+    const income = `${accountingWarning}<section class="statement-section" aria-label="Income statement totals">
       ${incomeGroups || '<p class="note">No revenue or expense accounts have a mapped closing balance.</p>'}
       ${total(profitLabel, data.profit, "net-result", true)}
     </section>`;
@@ -576,6 +674,17 @@
     if (t.id === "nav-queue") return showQueue();
     if (t.id === "nav-balance") return showStatement("balance");
     if (t.id === "nav-income") return showStatement("income");
+    if (t.id === "nav-ai") return showAI();
+    if (t.id === "review-ai-issue" || t.id === "statement-ai-help") return showAI(issuePrompt());
+    if (t.id === "ai-start") {
+      if (!$("ai-consent").checked || !S.aiStatus?.available) return;
+      S.aiConsent = true;
+      renderAI();
+      const initial = S.aiInitialPrompt || "Review this workbook. Summarize the most important findings and ask me what context is missing.";
+      S.aiInitialPrompt = null;
+      return sendAI(initial);
+    }
+    if (t.dataset.aiProposal) return applyAIProposal(t.dataset.aiProposal);
     if (t.id === "export-statements") return downloadStatements(t);
     if (t.id === "sel-approve") return bulk();
     if (t.id === "sel-copy") return copyTsv();
@@ -616,6 +725,14 @@
   }));
 
   $("filter").addEventListener("input", (ev) => { S.filter = ev.target.value; S.selected.clear(); S.editing = false; S.anchor = null; render(); });
+
+  $("ai-consent").addEventListener("change", () => renderAI());
+  $("ai-form").addEventListener("submit", guarded(async (ev) => {
+    ev.preventDefault();
+    const input = $("ai-message");
+    const text = input.value;
+    if (text.trim()) await sendAI(text);
+  }));
 
   document.addEventListener("change", (ev) => {
     if (ev.target.id === "edit-section") {

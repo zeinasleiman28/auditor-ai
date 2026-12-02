@@ -46,8 +46,9 @@ prefix. See "Renaming the project" below.
 8. **Client data is confidential.** Real TBs are never committed (only
    `data/private/`, which is gitignored), secrets live only in `.env`,
    nothing sensitive (account names, amounts, client identifiers, keys) is
-   logged, and no client data is sent to a cloud model until the privacy
-   design allows it.
+   logged. The mapping agent remains local for real client files. The separate
+   browser AI Review chat sends a bounded review context to Anthropic only after
+   the reviewer accepts the on-screen disclosure and starts the chat.
 9. **Nothing changes silently.** Every conversion, default, normalisation,
    truncation or skipped row is either an explicit error or a recorded note
    shown to the reviewer.
@@ -151,15 +152,19 @@ Run `uv run poe check` before declaring any change done.
 
 ## Working rules
 
-- The LLM never sees amounts either: the payload per account is exactly
-  `{code, name, balance_side, currency}`.
+- The mapping LLM never sees amounts: its payload is exactly
+  `{code, name, balance_side, currency}`. The opt-in AI Review chat may see the
+  disclosed account balances and deterministic totals, but cannot compute or
+  change statement figures.
 - Approved dependencies so far: `fastapi`, `uvicorn` (runtime), `httpx`, `playwright` (dev).
   Anything else still needs Zeina's decision.
-- Nothing under `data/private/`, `evals/results/` or `.env` is ever committed,
-  read into a prompt, or logged.
-- No paid API call during a build. The Anthropic adapter is for synthetic data
-  and evals only; real client TBs go through a local model (Ollama) only, and
-  the host guard refuses non-loopback, non-RFC-1918 URLs.
+- Nothing under `data/private/`, `evals/results/` or `.env` is ever committed
+  or logged. Data from a private workbook may enter a prompt only through the
+  disclosed, explicitly started AI Review chat.
+- No paid API call during a build. Real client mapping proposals use a local
+  model (Ollama) only; the browser AI Review chat may use Anthropic after
+  explicit per-session consent. The local model host guard refuses
+  non-loopback, non-RFC-1918 URLs.
 - Paste the pytest summary line; never write "tests pass". Red → green: paste
   the failing line, then the passing line.
 - Smallest diff that works; no "while I was here" refactors.

@@ -81,6 +81,7 @@ class MappingProgress(BaseModel):
     needs_review: int
     unmapped: int
     blocker: str | None = None
+    accounting_warning: str | None = None
     warnings: int = 0
     warning_accounts: int = 0
     placement_pending: int = 0
@@ -130,6 +131,7 @@ class StatementView(BaseModel):
     revenues: DisplayAmount
     expenses: DisplayAmount
     profit: DisplayAmount
+    accounting_warning: str | None = None
 
 
 @dataclass(frozen=True)
@@ -223,7 +225,7 @@ def _catalog_group(
         return None
     if row.account_code[0] not in "1234567":
         return None
-    placement = chart_placement(chart_code, row.debit - row.credit)
+    placement = chart_placement(chart_code, row.debit - row.credit, row.account_name)
     if placement:
         return GROUP_BY_ID[placement]
     # A finer, existing code rule can supply the placement for a generic catalog
@@ -379,13 +381,17 @@ class StatementReview:
                     amount=amount,
                 )
             )
-        return _build_view(currency, decimal_places, accounts)
+        return _build_view(
+            currency, decimal_places, accounts, accounting_warning=self.progress.accounting_warning
+        )
 
 
 def _build_view(
     currency: str,
     decimal_places: int,
     accounts: Mapping[tuple[str, str], Mapping[str, list[StatementAccount]]],
+    *,
+    accounting_warning: str | None = None,
 ) -> StatementView:
     groups = []
     totals = dict.fromkeys(("assets", "liabilities", "equity", "income", "expenses"), ZERO)
@@ -425,6 +431,7 @@ def _build_view(
         revenues=DisplayAmount(amount=totals["income"]),
         expenses=DisplayAmount(amount=totals["expenses"]),
         profit=DisplayAmount(amount=profit),
+        accounting_warning=accounting_warning,
     )
 
 
@@ -463,13 +470,15 @@ def statement_review(  # noqa: PLR0913 (explicit independent review inputs)
     needs_review = sum(assignments[code].summary.state == "needs_review" for code in active)
     unmapped = sum(assignments[code].summary.state == "unmapped" for code in active)
     warning_counts = [len(assignments[code].summary.warnings) for code in active]
-    blocker = _blocker(tb, assignments, decisions)
+    blocker = _blocker(tb, decisions)
+    accounting_warning = _period_result_warning(tb, assignments)
     progress = MappingProgress(
         required=len(active),
         complete=len(active) - needs_review - unmapped,
         needs_review=needs_review,
         unmapped=unmapped,
         blocker=blocker,
+        accounting_warning=accounting_warning,
         warnings=sum(warning_counts),
         warning_accounts=sum(count > 0 for count in warning_counts),
         placement_pending=sum(assignments[code].summary.placement_required for code in active),
@@ -479,7 +488,6 @@ def statement_review(  # noqa: PLR0913 (explicit independent review inputs)
 
 def _blocker(
     tb: TrialBalance,
-    assignments: Mapping[str, Assignment],
     decisions: Sequence[MappingDecision],
 ) -> str | None:
     if len(tb.totals_by_currency()) != 1:
@@ -488,18 +496,17 @@ def _blocker(
         return (
             "An account has more than one mapping. Resolve the duplicate before viewing statements."
         )
-    active: list[TrialBalanceRow] = [row for row in tb.rows if row.debit != row.credit]
+    return None
+
+
+def _period_result_warning(tb: TrialBalance, assignments: Mapping[str, Assignment]) -> str | None:
+    active = [row for row in tb.rows if row.debit != row.credit]
     income_codes = {
         row.account_code
         for row in active
         if (group := assignments[row.account_code].group)
         and group.section in {"income", "expenses"}
     }
-    if any(
-        assignments[row.account_code].summary.state in {"needs_review", "unmapped"}
-        for row in active
-    ):
-        return None
     equity_codes = {
         row.account_code
         for row in active

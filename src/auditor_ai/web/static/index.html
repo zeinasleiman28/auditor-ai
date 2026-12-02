@@ -19,6 +19,7 @@
     <button class="active" id="nav-queue" type="button" aria-current="page">Account Mapping</button>
     <button id="nav-balance" type="button" aria-describedby="mapping-status" disabled>Balance Sheet</button>
     <button id="nav-income" type="button" aria-describedby="mapping-status" disabled>Income Statement</button>
+    <button id="nav-ai" type="button">AI Review</button>
   </nav>
   <div class="right">
     <span class="file" id="eng-file"></span>
@@ -31,6 +32,7 @@
     <div><strong id="progress-count">Checking account mappings…</strong><progress id="progress-bar" value="0" max="1" aria-label="Account mapping progress"></progress></div>
     <div id="progress-message"></div>
     <button id="review-placement" class="btn hidden" type="button" data-tab="placement" aria-pressed="false">Review statement placement</button>
+    <button id="review-ai-issue" class="btn hidden" type="button">Ask AI Review about this</button>
   </div>
   <div class="filter-bar">
     <div class="tabs" id="tabs" aria-label="Filter account mappings"></div>
@@ -60,6 +62,34 @@
   </div>
   <aside class="panel detail" id="panel"></aside>
   <section class="statement-view hidden" id="statement-view"></section>
+  <section class="ai-view hidden" id="ai-view" aria-labelledby="ai-title">
+    <article class="ai-page">
+      <header class="ai-header">
+        <div><p class="ai-kicker">CLAUDE HAIKU · WORKBOOK REVIEW</p><h1 id="ai-title">AI Review</h1>
+          <p>Ask about this workbook’s mapping, warnings, and statement checks.</p></div>
+        <span class="ai-model" id="ai-model">Checking setup…</span>
+      </header>
+      <section class="ai-disclosure" id="ai-disclosure">
+        <h2>Choose what to share</h2>
+        <p id="ai-config-message" class="ai-config-message"></p>
+        <p id="ai-scope"></p>
+        <label class="ai-consent"><input id="ai-consent" type="checkbox">
+          I understand that starting AI Review sends the listed review data and my messages to Anthropic.</label>
+        <button class="btn btn-accent" id="ai-start" type="button" disabled>Start AI Review</button>
+      </section>
+      <section class="ai-chat hidden" id="ai-chat">
+        <p class="ai-live-notice">Claude has the review context for this session. It can explain findings and suggest account mappings. It cannot change amounts or accounting policy. Mapping suggestions only take effect when you choose <strong>Apply suggestion</strong>.</p>
+        <div class="ai-messages" id="ai-messages" role="log" aria-live="polite"></div>
+        <div class="ai-proposals" id="ai-proposals"></div>
+        <form class="ai-composer" id="ai-form">
+          <label class="sr-only" for="ai-message">Ask AI Review</label>
+          <textarea id="ai-message" maxlength="2000" placeholder="Ask what a warning means or explain the details you confirmed…" required></textarea>
+          <button class="btn btn-accent" id="ai-send" type="submit">Send</button>
+        </form>
+        <p class="ai-footnote">Chat is temporary and is not saved after the app closes. Mapping changes you apply are saved in the company’s mapping history.</p>
+      </section>
+    </article>
+  </section>
 </main>
 
 <footer class="statusbar">

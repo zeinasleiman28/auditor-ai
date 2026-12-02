@@ -36,6 +36,18 @@ machine or LAN (Ollama, llama.cpp, vLLM) keeps every byte local.
 - **No default model tag.** `AUDITOR_AI_LOCAL_LLM_MODEL` unset is an error that
   names the variable (fail closed, principle 9).
 
+## Explicit browser AI Review
+
+The mapping agent remains local for real client files. Separately, the browser
+offers an opt-in AI Review chat for explanations and proposed mapping edits.
+It sends a bounded review context and the reviewer's messages to Anthropic only
+after the reviewer reads the disclosure and clicks **Start AI Review**. The
+context is limited to 200 active accounts and omits the workbook file, entity,
+file name and reviewer name. The app performs all arithmetic; the model cannot
+change figures, post entries or decide accounting policy. Mapping proposals
+are validated and saved only after the reviewer presses **Apply suggestion**.
+The chat is held in memory for this process and is not persisted.
+
 ## Behaviour change
 
 Before this increment `--agent` with `AUDITOR_AI_CLOUD_LLM_ENABLED=true`
@@ -48,7 +60,7 @@ therefore two explicit switches away from a real client file.
 - Quality is measured per local model on the synthetic set
   (`docs/eval-results.md`): accuracy, review load, latency per batch on a
   named machine, cost 0. The firm chooses a model from that table.
-- The trade-off, measured rather than assumed:
+- The mapping-agent trade-off, measured rather than assumed:
 
   | | Local model (production) | Cloud model (synthetic data, evals) |
   |---|---|---|

@@ -24,9 +24,12 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from auditor_ai.config import get_settings
 from auditor_ai.export.statement_workbook import statement_workbook
 from auditor_ai.ingest import IngestNote
 from auditor_ai.mapping import ChartRules, MappingStore, SavedMappingsError
+from auditor_ai.mapping.factory import make_ai_review_client
+from auditor_ai.mapping.llm import LLMError
 from auditor_ai.mapping.overrides import BalanceSheetSection
 from auditor_ai.observability.metrics import RunMetrics
 from auditor_ai.review import (
@@ -38,8 +41,14 @@ from auditor_ai.review import (
     finalize_sign_off,
     retry_export,
 )
+from auditor_ai.review.assistant import (
+    MappingProposal,
+    ask_assistant,
+    review_context,
+    validate_proposals,
+)
 from auditor_ai.statements import FinancialStatements, ReleaseResult
-from auditor_ai.statements.categories import AccountClassification, CategoryTotal
+from auditor_ai.statements.categories import CATEGORIES, AccountClassification, CategoryTotal
 from auditor_ai.statements.presentation import MappingProgress, MappingSummary, StatementView
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web.events import EventLog, ReviewEvent
@@ -95,6 +104,12 @@ class AppState:
     correction could land between the sign-off's gates and its save, and the saved mappings
     would not describe the signed statements (Codex audit, item 2).
     """
+    ai_lock: threading.Lock = field(default_factory=threading.Lock)
+    """Serialize AI turns without blocking ordinary mapping and statement reads."""
+    ai_history: list[dict[str, str]] = field(default_factory=list)
+    """Temporary conversation context; discarded when this local review process exits."""
+    ai_proposals: dict[str, MappingProposal] = field(default_factory=dict)
+    """Unapplied mapping suggestions that the reviewer may explicitly accept."""
 
 
 # --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
@@ -194,6 +209,36 @@ class DecisionOut(StatementTotalsOut):
     counts: dict[str, int]
     warnings: tuple[str, ...] = ()
     """Chart-rule violations a correction overrode; the rationale records them too."""
+
+
+class AIReviewStatusOut(BaseModel):
+    available: bool
+    model: str
+    message: str | None = None
+    context_scope: str
+
+
+class AIReviewChatIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    consent: Literal[True]
+    message: Annotated[str, Field(min_length=1, max_length=2000)]
+
+
+class AIReviewProposalOut(BaseModel):
+    proposal_id: str
+    account_code: str
+    account_name: str
+    category_id: str
+    category: str
+    subcategory: str | None
+    section: BalanceSheetSection | None
+    reason: str
+
+
+class AIReviewChatOut(BaseModel):
+    answer: str
+    follow_up_questions: tuple[str, ...]
+    mapping_proposals: tuple[AIReviewProposalOut, ...]
 
 
 class BulkIn(BaseModel):
@@ -407,6 +452,134 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
     def statement_totals() -> StatementTotalsOut:
         with state.lock:
             return StatementTotalsOut(
+                category_totals=state.session.category_totals(),
+                detailed_draft=state.session.draft_statements(),
+            )
+
+    @api.get("/ai-review/status")
+    def ai_review_status() -> AIReviewStatusOut:
+        settings = get_settings()
+        message = None
+        key_configured = settings.llm_api_key is not None and bool(
+            settings.llm_api_key.get_secret_value().strip()
+        )
+        if not key_configured:
+            message = "Add AUDITOR_AI_LLM_API_KEY to .env, then restart the app."
+        elif not settings.cloud_llm_enabled:
+            message = "Set AUDITOR_AI_CLOUD_LLM_ENABLED=true in .env, then restart the app."
+        return AIReviewStatusOut(
+            available=message is None,
+            model=settings.ai_review_model,
+            message=message,
+            context_scope=(
+                "When you choose Start AI Review, up to 200 active account codes, names, "
+                "debit/credit balances, mappings and warning text, the reporting period, "
+                "deterministic totals, and your chat messages are sent to Anthropic. The "
+                "workbook file, company name, file name and reviewer name are not sent. "
+                "Chat history stays in memory and is discarded when the app closes."
+            ),
+        )
+
+    @api.post("/ai-review/chat")
+    def ai_review_chat(body: AIReviewChatIn) -> AIReviewChatOut:
+        settings = get_settings()
+        if (
+            settings.llm_api_key is None
+            or not settings.llm_api_key.get_secret_value().strip()
+            or not settings.cloud_llm_enabled
+        ):
+            raise HTTPException(503, "Claude is not configured. Check .env and restart the app.")
+        with state.ai_lock:
+            with state.lock:
+                context = review_context(state.session)
+                history = list(state.ai_history)
+            try:
+                answer = ask_assistant(
+                    make_ai_review_client(settings),
+                    context=context,
+                    history=history,
+                    message=body.message,
+                )
+            except LLMError as exc:
+                raise HTTPException(
+                    502,
+                    f"Claude could not answer ({exc.kind.value}). No mapping was changed.",
+                ) from exc
+            except ValueError as exc:
+                raise HTTPException(
+                    502, "Claude returned an unreadable answer. No mapping was changed."
+                ) from exc
+
+            with state.lock:
+                valid = validate_proposals(state.session, answer.mapping_proposals)
+                state.ai_history.extend(
+                    [
+                        {"role": "user", "content": body.message},
+                        {"role": "assistant", "content": answer.answer},
+                    ]
+                )
+                state.ai_history = state.ai_history[-12:]
+                visible_proposals = []
+                for proposal in valid:
+                    proposal_id = secrets.token_urlsafe(9)
+                    state.ai_proposals[proposal_id] = proposal
+                    account = next(
+                        row
+                        for row in state.session.tb.rows
+                        if row.account_code == proposal.account_code
+                    )
+                    visible_proposals.append(
+                        AIReviewProposalOut(
+                            proposal_id=proposal_id,
+                            account_code=proposal.account_code,
+                            account_name=account.account_name,
+                            category_id=proposal.category_id,
+                            category=CATEGORIES[proposal.category_id].title,
+                            subcategory=proposal.subcategory,
+                            section=proposal.section,
+                            reason=proposal.reason,
+                        )
+                    )
+                return AIReviewChatOut(
+                    answer=answer.answer,
+                    follow_up_questions=tuple(answer.follow_up_questions),
+                    mapping_proposals=tuple(visible_proposals),
+                )
+
+    @api.post("/ai-review/apply/{proposal_id}")
+    def ai_review_apply(proposal_id: str) -> DecisionOut:
+        with state.lock:
+            not_signed()
+            proposal = state.ai_proposals.get(proposal_id)
+            if proposal is None:
+                raise HTTPException(404, "This suggestion has expired. Ask AI Review again.")
+            old = current_line(proposal.account_code)
+            note = f"AI Review suggestion accepted by {state.session.reviewer}: {proposal.reason}"
+            try:
+                warnings = state.session.correct(
+                    proposal.account_code,
+                    proposal.category_id,
+                    note,
+                    subcategory=proposal.subcategory,
+                    section=proposal.section,
+                )
+            except ReviewError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            state.ai_proposals.pop(proposal_id, None)
+            state.session.acknowledged.clear()
+            state.move_details.clear()
+            record(
+                "AI mapping applied",
+                proposal.account_code,
+                old,
+                current_line(proposal.account_code),
+                proposal.reason,
+            )
+            return DecisionOut(
+                row=RowOut.model_validate(row_for(proposal.account_code)),
+                mapping_progress=state.session.statement_review().progress,
+                counts=tally(),
+                warnings=tuple(warnings),
                 category_totals=state.session.category_totals(),
                 detailed_draft=state.session.draft_statements(),
             )

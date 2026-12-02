@@ -42,7 +42,14 @@ class AnthropicClient:
     max_output_tokens: int
 
     @classmethod
-    def from_settings(cls, settings: Settings | None = None) -> "AnthropicClient":
+    def from_settings(
+        cls,
+        settings: Settings | None = None,
+        *,
+        model_override: str | None = None,
+        effort_override: Literal["low", "medium", "high", "xhigh", "max"] | None = None,
+        max_output_tokens_override: int | None = None,
+    ) -> "AnthropicClient":
         s = settings or get_settings()
         if not s.cloud_llm_enabled:
             raise LLMError(
@@ -50,14 +57,19 @@ class AnthropicClient:
                 "the cloud model is switched off (AUDITOR_AI_CLOUD_LLM_ENABLED); no client "
                 "data leaves the machine until the privacy design allows it",
             )
-        if s.llm_api_key is None:
+        if s.llm_api_key is None or not s.llm_api_key.get_secret_value().strip():
             raise LLMError(LLMErrorKind.DISABLED, "no API key configured (AUDITOR_AI_LLM_API_KEY)")
         sdk = anthropic.Anthropic(
             api_key=s.llm_api_key.get_secret_value(),
             timeout=s.llm_timeout_seconds,
             max_retries=s.llm_max_retries,
         )
-        return cls(sdk, s.llm_model, s.llm_effort, s.llm_max_output_tokens)
+        return cls(
+            sdk,
+            model_override or s.llm_model,
+            effort_override or s.llm_effort,
+            max_output_tokens_override or s.llm_max_output_tokens,
+        )
 
     def complete(self, request: LLMRequest) -> LLMReply:
         system = TextBlockParam(

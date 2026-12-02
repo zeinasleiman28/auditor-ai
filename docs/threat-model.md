@@ -28,7 +28,7 @@ the test per row). It is revisited before the first real client TB is processed.
 - Tampering with approved mappings or taxonomy files.
 - Supply-chain risk in dependencies and CI actions.
 
-## The LLM boundary (roadmap step 6)
+## The mapping-agent LLM boundary (roadmap step 6)
 
 - **What leaves the machine:** per account, the code, the name, the side of
   the net balance and the currency; never amounts, never the entity name, and
@@ -48,6 +48,21 @@ the test per row). It is revisited before the first real client TB is processed.
 - **Open:** whether the firm accepts any cloud model for client data, or only
   a local one (step 7 measures both); provider data retention; the heuristic
   flag for instruction-like names (failure matrix row 4).
+
+## Explicit AI Review chat
+
+The browser's AI Review chat is a separate, user-invoked cloud feature. Opening
+the tab makes no provider request. Before starting, the reviewer sees and
+accepts the data scope. A request sends the reporting period, deterministic
+debit/credit totals, up to 200 active accounts with codes, names, balances,
+mappings and warnings, and the reviewer's chat messages. The workbook file,
+entity name, source filename and reviewer name are omitted. Account data and
+messages are untrusted prompt content; the model has no tools. It can explain
+findings and suggest category mappings, but cannot post journals, change
+amounts, reporting dates or accounting policy. Suggestions are validated and
+only persisted after an explicit **Apply suggestion** action. Chat history is
+in memory only and is discarded when the review process exits. Use the feature
+only where sending this limited data to Anthropic is permitted.
 
 ## Local web UI (increment 5)
 

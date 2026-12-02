@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from auditor_ai.config import get_settings
 from auditor_ai.domain import (
     AccountRef,
     MappingDecision,
@@ -21,8 +22,10 @@ from auditor_ai.domain import (
 )
 from auditor_ai.ingest import IngestNote
 from auditor_ai.mapping import FIRST_SIGHT_FLAG, ChartRules, ClientMappings, MappingStore
+from auditor_ai.mapping.llm import LLMReply, LLMUsage
 from auditor_ai.observability import BatchMetrics, RunMetrics
 from auditor_ai.review import ReleaseStore, ReviewSession, statements_digest
+from auditor_ai.review.assistant import reply_schema
 from auditor_ai.statements import PriorYear, build_statements, triage_all, try_release
 from auditor_ai.taxonomy import Taxonomy
 from auditor_ai.web import app as app_module
@@ -130,6 +133,9 @@ ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/api/engagement", None),
     ("GET", "/api/queue", None),
     ("GET", "/api/statement-totals", None),
+    ("GET", "/api/ai-review/status", None),
+    ("POST", "/api/ai-review/chat", {"consent": True, "message": "Explain the warnings."}),
+    ("POST", "/api/ai-review/apply/test", None),
     ("GET", "/api/statements", None),
     ("GET", "/api/statements/export", None),
     ("GET", "/api/accounts/411", None),
@@ -158,8 +164,71 @@ def test_the_route_list_covers_every_api_route(state: AppState) -> None:
         for method in getattr(route, "methods", ())
         if getattr(route, "path", "").startswith("/api")
     }
-    listed = {(m, p.replace("/411", "/{code}")) for m, p, _ in ROUTES}
+    listed = {
+        (m, p.replace("/411", "/{code}").replace("/test", "/{proposal_id}")) for m, p, _ in ROUTES
+    }
     assert served == listed
+
+
+def test_ai_review_explains_context_and_applies_only_confirmed_mapping_suggestions(
+    client: TestClient, state: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeChatClient:
+        model = "fake-haiku"
+
+        def complete(self, request: Any) -> LLMReply:
+            self.request = request
+            return LLMReply(
+                text=(
+                    '{"answer":"The trial balance is in scope.",'
+                    '"follow_up_questions":["Is this the final account treatment?"],'
+                    '"mapping_proposals":[{"account_code":"444",'
+                    '"category_id":"category.payables","subcategory":"Taxes payable",'
+                    '"section":null,"reason":"The account is explicitly tax payable."}]}'
+                ),
+                model=self.model,
+                usage=LLMUsage(20, 15),
+            )
+
+    fake = FakeChatClient()
+    monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
+    monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", "sk-test-not-a-real-key")
+    get_settings.cache_clear()
+    monkeypatch.setattr(app_module, "make_ai_review_client", lambda _settings: fake)
+
+    reply = client.post(
+        "/api/ai-review/chat",
+        json={"consent": True, "message": "Explain the tax payable mapping."},
+    )
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert body["answer"] == "The trial balance is in scope."
+    assert body["follow_up_questions"] == ["Is this the final account treatment?"]
+    (proposal,) = body["mapping_proposals"]
+    assert proposal["account_code"] == "444"
+    assert proposal["category"] == "Payables"
+    assert "Sample Trading SAL" not in fake.request.user
+    assert "tb_small_usd.csv" not in fake.request.user
+
+    applied = client.post("/api/ai-review/apply/" + proposal["proposal_id"])
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["row"]["mapping"]["state"] == "manual"
+    assert applied.json()["row"]["mapping"]["category"] == "Payables"
+    assert state.session.overrides["444"].target == "category.payables"
+    assert state.events.for_code("444")[-1].action == "AI mapping applied"
+
+
+def test_ai_review_requires_explicit_consent_before_sending_data(client: TestClient) -> None:
+    response = client.post(
+        "/api/ai-review/chat", json={"consent": False, "message": "Review this workbook."}
+    )
+    assert response.status_code == 422
+
+
+def test_ai_review_response_schema_uses_the_supported_anthropic_subset(
+    api_schema_check: Any,
+) -> None:
+    api_schema_check(reply_schema())
 
 
 @pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[r[1] for r in ROUTES])

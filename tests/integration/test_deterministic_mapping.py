@@ -241,7 +241,9 @@ def test_completed_statements_include_every_posting_and_recalculate(upload_setti
 
 
 @pytest.mark.integration
-def test_closed_result_is_shown_once_and_mixed_ledger_is_blocked(upload_settings: None) -> None:
+def test_closed_result_is_shown_once_and_mixed_ledger_stays_visible_with_warning(
+    upload_settings: None,
+) -> None:
     closed = b"""Code,Name,Debit,Credit
 224001,Industrial machinery,100,0
 101001,Share capital,0,75
@@ -257,8 +259,8 @@ def test_closed_result_is_shown_once_and_mixed_ledger_is_blocked(upload_settings
 
     review.decide("138001", action="correct", line_id="category.other_liabilities", note="Test")
     progress = review.get("engagement")["mapping_progress"]
-    assert "belongs in equity" in progress["blocker"]
-    assert review.client.get(review.route + "api/statements").status_code == 409
+    assert "belongs in equity" in progress["accounting_warning"]
+    assert review.client.get(review.route + "api/statements").status_code == 200
 
     mixed = closed.replace(b"Share capital,0,75", b"Share capital,0,55").replace(
         b"Sales,0,0", b"Sales,0,20"
@@ -267,8 +269,10 @@ def test_closed_result_is_shown_once_and_mixed_ledger_is_blocked(upload_settings
     review.decide("138001", action="correct", line_id="category.equity", note="Booked profit")
     progress = review.get("engagement")["mapping_progress"]
     assert progress["complete"] == progress["required"]
-    assert "avoid counting profit twice" in progress["blocker"]
-    assert review.client.get(review.route + "api/statements").status_code == 409
+    assert "avoid counting profit twice" in progress["accounting_warning"]
+    statements = review.client.get(review.route + "api/statements")
+    assert statements.status_code == 200
+    assert "avoid counting profit twice" in statements.json()["accounting_warning"]
 
 
 @pytest.mark.integration
@@ -379,7 +383,7 @@ def test_valid_two_digit_vat_mapping_can_be_placed_without_changing_category(
     upload_settings: None, section: str, amount: str
 ) -> None:
     ledger = b"""Code,Name,Debit,Credit
-4425100000,VAT TO BE PAID,25,0
+4425100000,STATE TAX ACCOUNT,25,0
 47410001,Electricity payable,0,5
 10130001,Subscribed capital,0,20
 """
@@ -436,6 +440,35 @@ def test_valid_two_digit_vat_mapping_can_be_placed_without_changing_category(
     reset = reopened.decide("4425100000", action="reset")
     assert reset["row"]["mapping"]["state"] == "automatic"
     assert reset["mapping_progress"]["placement_pending"] == 1
+
+
+@pytest.mark.integration
+def test_explicit_vat_payable_name_is_automatically_placed_as_liability(
+    upload_settings: None,
+) -> None:
+    ledger = b"""Code,Name,Debit,Credit
+4425100000,VAT PAYABLE,0,25
+51200001,Bank account,50,0
+10130001,Subscribed capital,0,25
+"""
+    review = UploadedReview("vat-payable", workbook=ledger)
+    vat = review.get("accounts/4425100000")["row"]
+    assert vat["classification"]["chart_code"] == "44"
+    assert vat["mapping"]["state"] == "automatic"
+    assert vat["mapping"]["section"] == "liabilities"
+    assert vat["mapping"]["placement_required"] is False
+    assert vat["mapping"]["subcategory"] == "STATE AND PUBLIC ESTABLISHMENTS"
+    assert vat["mapping"]["warnings"]  # Catalog/name and debit-credit warnings stay visible.
+    assert review.get("engagement")["mapping_progress"]["placement_pending"] == 0
+
+    statements = review.get("statements")
+    liabilities = next(
+        group
+        for group in statements["groups"]
+        if group["id"] == "receivables_payables" and group["section"] == "liabilities"
+    )
+    assert Decimal(liabilities["amount"]) == 25
+    assert Decimal(statements["reconciliation"]["amount"]) == 0
 
 
 def test_existing_override_database_preserves_rows_when_adding_subcategories_and_sections(

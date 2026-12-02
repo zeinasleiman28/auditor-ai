@@ -72,6 +72,7 @@ def test_01_landing_tab_shows_actionable_accounts_and_counts_add_up(
         "Account Mapping",
         "Balance Sheet",
         "Income Statement",
+        "AI Review",
     ]
     counts = tab_counts(page)
     total = counts.pop("all")
@@ -346,7 +347,7 @@ def test_vat_mapping_editor_preselects_chart_match_and_unlocks_statements(
     path = tmp_path / "vat-trial-balance.csv"
     path.write_text(
         "Code,Name,Debit,Credit,Currency\n"
-        "4425100000,VAT TO BE PAID,25,0,USD\n"
+        "4425100000,STATE TAX ACCOUNT,25,0,USD\n"
         "10130001,Subscribed capital,0,25,USD\n",
         encoding="utf-8",
     )
@@ -386,6 +387,102 @@ def test_vat_mapping_editor_preselects_chart_match_and_unlocks_statements(
         page.click("#nav-balance")
         assert page.inner_text("#reconciliation .n") == "0.00"
         assert page.inner_text("#total-assets .n") == "25.00"
+        page.goto("about:blank")
+
+
+def test_explicit_vat_payable_is_automatically_placed_in_liabilities(
+    page: Any, upload_server: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "vat-payable-trial-balance.csv"
+    path.write_text(
+        "Code,Name,Debit,Credit,Currency\n"
+        "4425100000,VAT PAYABLE,0,25,USD\n"
+        "51200001,Bank account,50,0,USD\n"
+        "10130001,Subscribed capital,0,25,USD\n",
+        encoding="utf-8",
+    )
+    with upload_server() as server:
+        import_workbook(page, server, path, "vat-payable-test")
+        assert page.inner_text("#progress-count") == "3 of 3 required accounts mapped"
+        assert page.locator("#nav-balance").is_enabled()
+        assert page.get_by_role("button", name="Review statement placement").count() == 0
+        vat = page.locator('#rows [data-code="4425100000"]')
+        assert vat.get_by_text("Automatically mapped").is_visible()
+        page.click("#nav-balance")
+        assert page.inner_text("#total-liabilities .n") == "25.00"
+        assert page.inner_text("#reconciliation .n") == "0.00"
+        page.goto("about:blank")
+
+
+def test_ai_review_discloses_cloud_data_before_starting(
+    page: Any, upload_server: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "ai-review-disclosure.csv"
+    path.write_text(
+        "Code,Name,Debit,Credit,Currency\n"
+        "51200001,Bank account,25,0,USD\n"
+        "10130001,Subscribed capital,0,25,USD\n",
+        encoding="utf-8",
+    )
+    with upload_server() as server:
+        import_workbook(page, server, path, "ai-review-test")
+        page.click("#nav-ai")
+        assert page.get_by_role("heading", name="AI Review").is_visible()
+        assert page.get_by_text(
+            "No workbook details are sent just by opening this tab.", exact=False
+        ).is_visible()
+        assert page.get_by_text("up to 200 active account codes, names", exact=False).is_visible()
+        consent_label = (
+            "I understand that starting AI Review sends the listed review data "
+            "and my messages to Anthropic."
+        )
+        assert page.get_by_label(consent_label).is_disabled()
+        assert page.get_by_role("button", name="Start AI Review").is_disabled()
+        page.goto("about:blank")
+
+
+def test_statement_issue_opens_ai_review_with_the_issue_context_available(
+    page: Any, upload_server: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "statement-placement.csv"
+    path.write_text(
+        "Code,Name,Debit,Credit,Currency\n"
+        "44250001,State and public establishments,0,10,USD\n"
+        "51200001,Bank,10,0,USD\n",
+        encoding="utf-8",
+    )
+    with upload_server() as server:
+        import_workbook(page, server, path, "ai-issue-test")
+        button = page.get_by_role("button", name="Ask AI Review about this")
+        button.wait_for()
+        button.click()
+        assert page.get_by_role("heading", name="AI Review").is_visible()
+        assert page.locator("#ai-disclosure").is_visible()
+        assert page.get_by_role("button", name="Start AI Review").is_disabled()
+        page.goto("about:blank")
+
+
+def test_current_year_result_warning_does_not_hide_statement_or_reconciliation(
+    page: Any, upload_server: Any, tmp_path: Path
+) -> None:
+    path = tmp_path / "current-year-result.csv"
+    path.write_text(
+        "Code,Name,Debit,Credit,Currency\n"
+        "51200001,Bank,30,0,USD\n"
+        "10130001,Capital,0,10,USD\n"
+        "138001,Results for the year - profits,0,10,USD\n"
+        "701001,Sales,0,10,USD\n",
+        encoding="utf-8",
+    )
+    with upload_server() as server:
+        import_workbook(page, server, path, "result-warning-test")
+        assert page.locator("#nav-balance").is_enabled()
+        page.click("#nav-balance")
+        warning = page.locator(".statement-accounting-warning")
+        warning.wait_for()
+        assert "counting profit twice" in warning.inner_text()
+        assert page.locator("#reconciliation").is_visible()
+        assert page.get_by_role("button", name="Ask AI Review").is_visible()
         page.goto("about:blank")
 
 

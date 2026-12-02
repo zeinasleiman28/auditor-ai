@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from auditor_ai.mapping.reference import normalized_words
 from auditor_ai.taxonomy import Sign
 
 # One route per account family. The catalog supplies the subcategory independently.
@@ -67,7 +68,24 @@ _CONTRA_PREFIXES = (
 )
 
 
-def chart_placement(reference: str, net: Decimal) -> str | None:
+def _named_tax_placement(account_name: str) -> str | None:
+    """Route explicit tax/VAT receivable and payable labels without guessing generic taxes."""
+    name = normalized_words(account_name)
+    words = set(name.split())
+    if ("vat" in words or "tax" in words or "taxes" in words) and words.intersection(
+        {"receivable", "receivables", "recoverable", "input"}
+    ):
+        return "receivables"
+    if ("vat" in words or "tax" in words or "taxes" in words) and words.intersection(
+        {"payable", "payables", "due"}
+    ):
+        return "payables"
+    if "vat" in words and "to be paid" in name:
+        return "payables"
+    return None
+
+
+def chart_placement(reference: str, net: Decimal, account_name: str = "") -> str | None:
     """Find the statement section. An unresolved family needs a finer rule or review."""
     if (
         reference.startswith(("10", "11", "12", "14", "138", "139", "197", "4591", "4592", "501"))
@@ -85,7 +103,7 @@ def chart_placement(reference: str, net: Decimal) -> str | None:
     for group, prefixes in (*_LIABILITY_FAMILIES.items(), *_ASSET_FAMILIES.items()):
         if reference.startswith(prefixes):
             return group
-    return None
+    return _named_tax_placement(account_name) if reference.startswith("4") else None
 
 
 def expected_chart_balance(reference: str, normal: Sign) -> Sign:

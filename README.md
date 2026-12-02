@@ -77,15 +77,23 @@ substituting your file, entity, reporting dates, currency and reviewer:
 uv run auditor-ai serve "data/private/trial-balance.xls" --entity "Sample Trading" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client sample --reviewer "Your Name"
 ```
 
-Workbook checks and manual review work without a key. For Claude-assisted
-mapping on synthetic data, edit `.env` beside `pyproject.toml` (copy
-`.env.example` if needed). Set these values and add `--agent` to the command:
+Workbook checks and manual review work without a key. For the browser's
+**AI Review** tab, edit `.env` beside `pyproject.toml` (copy `.env.example` if
+needed):
 
 ```dotenv
 AUDITOR_AI_LLM_API_KEY=your-anthropic-api-key
-AUDITOR_AI_LLM_BACKEND=anthropic
 AUDITOR_AI_CLOUD_LLM_ENABLED=true
 ```
+
+AI Review uses Claude Haiku 5.5 by default. Nothing is sent just by opening the
+tab. Before the first request, the page lists the exact data sent and asks for
+consent. It sends up to 200 active account codes, names, balances, mappings,
+warnings, reporting period, deterministic totals and chat messages. It does not
+send the workbook file, entity name, file name or reviewer name. The chat is
+temporary; mapping suggestions are applied only when you click **Apply
+suggestion**. The mapping agent's `--agent` cloud path remains a separate
+feature and is intended for synthetic data and evals only.
 
 ## Checks
 
@@ -149,6 +157,10 @@ listens on this machine only. Use ↑ and ↓ to move, A to confirm, E to edit,
 S to skip, Shift+↑/↓ to select several, and Esc to close.
 Use **Export to Excel** on either statement to download the draft workbook. Stop the server
 with Ctrl+C. One process serves one trial balance for one reviewer.
+
+The **AI Review** tab can explain mapping and accounting warnings and ask for
+missing context. It cannot post journals, change balances or decide accounting
+policy. Any mapping suggestion must be explicitly applied by the reviewer.
 
 ## Run with a local model
 
