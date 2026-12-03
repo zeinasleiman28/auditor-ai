@@ -182,6 +182,14 @@ def test_adapter_refuses_to_start_without_a_key() -> None:
         AnthropicClient.from_settings(settings)
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t\n"])
+def test_adapter_refuses_to_start_with_a_blank_key(blank: str) -> None:
+    # An empty AUDITOR_AI_LLM_API_KEY= line in .env is no key, not a key to send.
+    settings = Settings(_env_file=None, cloud_llm_enabled=True, llm_api_key=blank)
+    with pytest.raises(LLMError, match="disabled: no API key configured"):
+        AnthropicClient.from_settings(settings)
+
+
 def test_adapter_builds_from_settings_when_enabled() -> None:
     settings = Settings(
         _env_file=None,

@@ -50,7 +50,7 @@ class AnthropicClient:
                 "the cloud model is switched off (AUDITOR_AI_CLOUD_LLM_ENABLED); no client "
                 "data leaves the machine until the privacy design allows it",
             )
-        if s.llm_api_key is None:
+        if s.llm_api_key is None or not s.llm_api_key.get_secret_value().strip():
             raise LLMError(LLMErrorKind.DISABLED, "no API key configured (AUDITOR_AI_LLM_API_KEY)")
         sdk = anthropic.Anthropic(
             api_key=s.llm_api_key.get_secret_value(),
