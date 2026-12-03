@@ -382,7 +382,11 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
         media_type = ASSETS.get(name)
         if media_type is None:
             raise HTTPException(404, "no such file")
-        return Response((STATIC / name).read_text(encoding="utf-8"), media_type=media_type)
+        return Response(
+            (STATIC / name).read_text(encoding="utf-8"),
+            media_type=media_type,
+            headers={"Cache-Control": "no-cache"},
+        )
 
     # --- routes ---
 

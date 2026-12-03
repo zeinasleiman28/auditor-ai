@@ -721,13 +721,14 @@ def test_the_page_and_its_assets_need_no_token_and_nothing_else_is_served(state:
     assert page.headers["content-type"] == "text/html; charset=utf-8"
     assert page.headers["Content-Security-Policy"].startswith("default-src 'self'")
     assert "Cache-Control" not in page.headers
-    assert '<script src="/static/app.js">' in page.text
+    assert '<script src="./static/app.js">' in page.text
     css = bare.get("/static/app.css")
     assert css.status_code == 200
     assert css.headers["content-type"] == "text/css; charset=utf-8"
     js = bare.get("/static/app.js")
     assert js.status_code == 200
     assert js.headers["content-type"] == "text/javascript; charset=utf-8"
+    assert js.headers["Cache-Control"] == "no-cache"
     assert "X-Review-Token" in js.text
     for name in ("index.html", "..%2Fapp.py", "app.py", "nope.css"):
         assert bare.get(f"/static/{name}").status_code == 404, name

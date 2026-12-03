@@ -441,6 +441,41 @@ def test_ai_review_discloses_cloud_data_before_starting(
         page.goto("about:blank")
 
 
+def test_ai_review_starts_after_consent(
+    page: Any, upload_server: Any, statement_workbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
+    monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", "test-key")
+    requests = []
+
+    def reply_to_chat(route: Any) -> None:
+        requests.append(route.request.post_data_json)
+        route.fulfill(json={"answer": "Sample review complete."})
+
+    page.route("**/api/ai-review/chat", reply_to_chat)
+    with upload_server() as server:
+        with page.expect_response(re.compile(r"/reviews/[^/]+/static/app\.js$")) as script:
+            import_workbook(page, server, statement_workbook, "ai-review-consent")
+        assert script.value.headers["cache-control"] == "no-cache"
+
+        page.get_by_role("button", name="AI Review", exact=True).click()
+        start = page.get_by_role("button", name="Start AI Review")
+        consent = page.get_by_role("checkbox", name="I understand", exact=False)
+        assert start.is_disabled()
+        consent.click()
+        assert consent.is_checked()
+        assert start.is_enabled()
+        consent.click()
+        assert start.is_disabled()
+        consent.click()
+        assert requests == []
+        start.click()
+        page.get_by_text("Sample review complete.").wait_for()
+        assert len(requests) == 1
+        assert requests[0]["consent"] is True
+        page.goto("about:blank")
+
+
 def test_statement_issue_opens_ai_review_with_the_issue_context_available(
     page: Any, upload_server: Any, tmp_path: Path
 ) -> None:

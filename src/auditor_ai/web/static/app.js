@@ -521,7 +521,6 @@
     $("ai-scope").textContent = S.aiStatus.context_scope;
     $("ai-disclosure").classList.toggle("hidden", S.aiConsent);
     $("ai-chat").classList.toggle("hidden", !S.aiConsent);
-    $("ai-consent").checked = S.aiConsent;
     $("ai-consent").disabled = !S.aiStatus.available || S.aiBusy;
     $("ai-start").disabled = !S.aiStatus.available || !$("ai-consent").checked || S.aiBusy;
     $("ai-send").disabled = S.aiBusy;
