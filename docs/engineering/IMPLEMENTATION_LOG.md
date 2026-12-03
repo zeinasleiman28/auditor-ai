@@ -387,3 +387,19 @@ Not done, and not to be read as done:
 Not done, and not to be read as done: nothing committed (the commit messages wait for Zeina's
 approval), so by the register's rule F-01 to F-05, F-36, F-04 and F-26 stay IN_PROGRESS; C1
 apart from the columns check has had no independent review. Cost: none.
+
+
+**3 Dec 2026, integration test of `slymanosky-version`** (Opus 5.5, no paid call; asked by
+Zeina; not a playbook stage).
+
+- Branch `integration/test-merge`, worktree `C:\Desktop\auditor-ai-integration`, from
+  `ingesting-agent` at `3619bca` plus a byte-for-byte copy of its 34 uncommitted files.
+  `main` and the `ingesting-agent` tree were not changed.
+- Merged: one line of `998d6ee` (a blank API key is refused); test and failure-matrix row 133.
+- Excluded: twelve groups of changes that weaken a control or contradict F-31, F-32, ADR 0016
+  or ADR 0019, or that `ingesting-agent` already has. Each is in
+  `evidence/2026-12-03-integration-slymanosky-version.md` with its reason.
+- `uv run poe check`: `2478 passed, 43 deselected, 2 xfailed`, coverage 99.54%, ruff, format
+  and mypy clean. `uv run poe check-browser`: `43 passed`.
+
+Not done: no independent review; no finding's status changed. Cost: none.
