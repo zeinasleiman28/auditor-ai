@@ -69,3 +69,27 @@ def test_header_after_row_20_is_not_found() -> None:
 def test_partial_header_is_skipped_for_a_complete_one() -> None:
     rows = [["Code", "Name"], ["Code", "Name", "Debit", "Credit"]]
     assert find_header(rows).row_index == 1
+
+
+def test_mecanix_trial_balance_headers_select_balance_columns() -> None:
+    header = find_header(
+        [
+            [
+                "Accounts Tree",
+                "Account Name",
+                "Cur",
+                "DB LL",
+                "CR LL",
+                "DB Bal LL",
+                "CR Bal LL",
+                "Bal LL",
+            ]
+        ]
+    )
+    assert dict(header.columns) == {
+        "code": 0,
+        "name": 1,
+        "currency": 2,
+        "debit": 5,
+        "credit": 6,
+    }

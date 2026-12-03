@@ -19,9 +19,10 @@
 # classes 8 and 9 appear in trial balances.
 # =============================================================================
 chart: lebanese
-version: "0.1.0-draft"
+version: "0.4.0-draft"
 status: DRAFT
 framework: ifrs_full
+account_catalog: "lebanese.accounts.yaml"
 classes:
   "1":  # Capital accounts: equity, long-term liabilities, provisions
     sections:
@@ -56,3 +57,226 @@ classes:
   "7":  # Revenues
     sections:
       - pl.income
+
+# Standard meanings checked against the Ministry of Finance trial-balance form, sh. 15/T:
+# https://finance.gov.lb/en-us/Taxation/Na/Tax%20on%20Commercial/%D8%B4-%D8%AA.pdf
+# Additional account definitions: Lebanese sheet of Lebanese and International - Chart of account.xlsx.
+# International numbering is a different chart. Statement destinations and name aliases are application rules. The source does not
+# prescribe these IFRS lines. Context-dependent destinations carry a review reason.
+reference:
+  "101":
+    meaning: "Capital"
+    line: "sofp.issued_capital"
+    names: ["share capital", "subscribed capital", "paid up capital", "capital social", "capital souscrit", "رأس المال"]
+    conflicts: ["unpaid", "uncalled", "non appelé", "non versé", "غير المستدعى", "غير المدفوع"]
+  "111":
+    meaning: "Legal reserve"
+    line: "sofp.other_reserves"
+    names: ["legal reserve", "legal reserves", "réserve légale", "احتياطي قانوني"]
+    # Both legal and other reserves use this application's Reserves line.
+    review_names: ["other reserves", "autres réserves", "احتياطيات أخرى"]
+  "112":
+    meaning: "Statutory and contractual reserves"
+    line: "sofp.other_reserves"
+    names: ["statutory reserve", "contractual reserve", "réserves statutaires", "احتياطيات نظامية"]
+  "119":
+    meaning: "Other reserves"
+    line: "sofp.other_reserves"
+    names: ["other reserves", "autres réserves", "احتياطيات أخرى"]
+  "121":
+    meaning: "Prior-period results carried forward, credit"
+    line: "sofp.retained_earnings"
+    names: ["retained earnings", "profit brought forward", "profits brought forward", "report à nouveau créditeur", "نتائج سابقة مدورة دائنة"]
+  "125":
+    meaning: "Prior-period results carried forward, debit"
+    line: "sofp.retained_earnings"
+    names: ["accumulated losses", "loss brought forward", "losses brought forward", "report à nouveau débiteur", "نتائج سابقة مدورة مدينة"]
+  "214":
+    meaning: "Patents, licences and similar rights"
+    line: "sofp.intangible_assets_and_goodwill"
+    names: ["patent", "patents", "licences", "licenses", "brevets", "براءات الاختراع"]
+  "219":
+    meaning: "Other intangible assets"
+    line: "sofp.intangible_assets_and_goodwill"
+    names: ["intangible", "intangibles", "software", "licences", "licenses", "incorporelles", "أصول ثابتة غير مادية أخرى"]
+  "221":
+    meaning: "Land"
+    line: "sofp.property_plant_and_equipment"
+    names: ["land", "terrains", "الأراضي"]
+    conflicts: ["investment property", "held for sale"]
+  "223":
+    meaning: "Buildings"
+    line: "sofp.property_plant_and_equipment"
+    names: ["building", "buildings", "bâtiment", "bâtiments", "construction", "الأبنية"]
+    conflicts: ["investment property", "held for sale"]
+  "224":
+    meaning: "Technical installations and industrial equipment"
+    line: "sofp.property_plant_and_equipment"
+    names: ["industrial equipment", "industrial machinery", "machinery", "clamping machine", "industrial tools", "technical installations", "matériel industriel", "آلات صناعية"]
+  "225":
+    meaning: "Transport equipment"
+    line: "sofp.property_plant_and_equipment"
+    names: ["vehicle", "vehicles", "car", "cars", "transport equipment", "véhicules", "matériel de transport", "آليات النقل"]
+  "281":
+    meaning: "Accumulated amortisation of other intangible assets"
+    expected_balance: credit
+    line: "sofp.intangible_assets_and_goodwill"
+    names: ["accumulated amortisation", "accumulated amortization", "amortissement", "استهلاكات"]
+  "282":
+    meaning: "Accumulated depreciation of tangible assets"
+    expected_balance: credit
+    line: "sofp.property_plant_and_equipment"
+    names: ["accumulated depreciation", "acc depreciation", "acc dep", "deprec", "depreciation", "amortissement", "استهلاكات"]
+    conflicts: ["depreciation expense"]
+  "311":
+    meaning: "Raw materials inventory"
+    line: "sofp.inventories"
+    names: ["raw materials", "matières premières", "مخزون مواد أولية"]
+  "355":
+    meaning: "Finished goods inventory"
+    line: "sofp.inventories"
+    names: ["finished goods", "produits finis", "مخزون منتجات تامة الصنع"]
+  "370":
+    meaning: "Merchandise inventory"
+    line: "sofp.inventories"
+    names: ["inventory", "stock", "merchandise", "مخزون"]
+  "411":
+    meaning: "Trade receivables from customers"
+    line: "sofp.trade_and_other_current_receivables"
+    names: ["accounts receivable", "trade receivables", "customer", "customers", "clients", "ذمم مدينة", "زبائن"]
+    conflicts: ["payable", "payables", "supplier", "suppliers", "vendors", "advance", "advances", "noncurrent", "non current", "long term", "fournisseurs", "موردين"]
+    suggest_by_code_for_review: true
+  "413":
+    meaning: "Bills receivable from customers"
+    line: "sofp.trade_and_other_current_receivables"
+    names: ["bills receivable", "notes receivable", "effets à recevoir", "أوراق قبض"]
+  "472":
+    meaning: "Prepaid expenses"
+    line: "sofp.other_current_nonfinancial_assets"
+    names: ["prepaid", "prepayments", "charges constatées d'avance", "أعباء محتسبة مسبقا"]
+  "491":
+    meaning: "Allowance for impairment of customer receivables"
+    line: "sofp.trade_and_other_current_receivables"
+    names: ["doubtful debts", "doubtful accounts", "receivables impairment", "dépréciation clients", "هبوط قيم الذمم المدينة"]
+  "512":
+    meaning: "Bank accounts"
+    line: "sofp.cash_and_cash_equivalents"
+    names: ["bank", "banks", "banque", "banques", "بنك", "مصرف", "بنوك"]
+    conflicts: ["overdraft", "loan", "restricted", "blocked", "time deposit", "term deposit", "découvert", "قرض"]
+  "530":
+    meaning: "Cash on hand"
+    line: "sofp.cash_and_cash_equivalents"
+    names: ["cash", "petty cash", "caisse", "الصندوق"]
+  "601":
+    meaning: "Purchases of merchandise"
+    line: "pl.cost_of_sales"
+    names: ["purchases of goods", "purchase of goods", "merchandise purchases", "purchase account", "purchases", "achats de marchandises", "مشتريات البضاعة"]
+    conflicts: ["equipment", "fixed assets", "capital expenditure", "vat receivable", "vat payable"]
+  "673":
+    meaning: "Interest and similar charges"
+    line: "pl.finance_costs"
+    names: ["interest expense", "interest paid", "interest charges", "intérêts", "فوائد"]
+  "690":
+    meaning: "Taxes on profit"
+    line: "pl.income_tax_expense_continuing_operations"
+    names: ["income tax", "tax on profits", "impôt sur les bénéfices", "الضرائب على الأرباح"]
+  "701":
+    meaning: "Invoiced sales of merchandise"
+    line: "pl.revenue"
+    names: ["sales", "ventes", "مبيعات"]
+    conflicts: ["sales tax", "tax payable", "vat payable"]
+  "709":
+    meaning: "Discounts granted on sales"
+    line: "pl.revenue"
+    names: ["sales discount", "sales discounts", "discounts allowed", "discounts granted", "remises accordées", "حسومات ممنوحة"]
+  "711":
+    meaning: "Sales"
+    line: "pl.revenue"
+    names: ["sales", "ventes", "مبيعات"]
+    conflicts: ["sales tax", "tax payable", "vat payable"]
+  "713":
+    meaning: "Services"
+    line: "pl.revenue"
+    names: ["services", "service revenue", "prestations de services", "خدمات"]
+  "773":
+    meaning: "Interest and similar income"
+    line: "pl.finance_income"
+    names: ["interest income", "interest received", "intérêts reçus", "فوائد"]
+
+  "226":
+    meaning: "Other tangible fixed assets"
+    line: "sofp.property_plant_and_equipment"
+    names: ["installation", "installations", "computer equipment", "office equipment", "telecom equipment", "safety system", "wireless link", "hdsl modem", "furniture", "mobilier", "أصول ثابتة مادية أخرى"]
+    conflicts: ["expense", "rental", "leased", "repairs and maintenance"]
+    review_reason: "Confirm the balance is capitalised equipment or an installation."
+  "37":
+    meaning: "Goods held for resale"
+    line: "sofp.inventories"
+    names: ["inventory", "stock", "merchandise", "marchandises", "مخزون البضائع"]
+    conflicts: ["inventory change", "stock variation", "expense"]
+  "401":
+    meaning: "Supplier accounts"
+    line: "sofp.trade_and_other_current_payables"
+    names: ["trade payables", "accounts payable", "supplier", "suppliers", "fournisseurs", "موردون"]
+    conflicts: ["advance", "advances", "prepaid", "receivable", "receivables", "non current", "long term", "discount"]
+    suggest_by_code_for_review: true
+    review_reason: "Confirm this is a current supplier payable and check what the supplier balance represents."
+  "409":
+    meaning: "Advances to suppliers"
+    line: "sofp.other_current_nonfinancial_assets"
+    names: ["advances to suppliers", "advances and payments", "advances payments", "acomptes versés", "سلفات ودفعات"]
+    review_reason: "Confirm the advance is current and relates to goods or services."
+  "431":
+    meaning: "Amounts due to social security institutions"
+    line: "sofp.trade_and_other_current_payables"
+    names: ["social security payable", "payable to s s", "organismes sociaux", "ذمم دائنة تجاه مؤسسات الضمان"]
+    conflicts: ["receivable", "advance"]
+  "474":
+    meaning: "Expenses payable"
+    line: "sofp.trade_and_other_current_payables"
+    names: ["payable", "accrued expenses", "charges à payer", "أعباء برسم الدفع"]
+    conflicts: ["tax payable", "loan payable", "interest payable", "non current"]
+  "53":
+    meaning: "Cash on hand"
+    line: "sofp.cash_and_cash_equivalents"
+    names: ["cash", "petty cash", "caisse", "الصندوق"]
+    conflicts: ["restricted", "security deposit", "cash transfer", "cash advance"]
+  "605":
+    meaning: "Change in merchandise inventories"
+    line: "pl.cost_of_sales"
+    names: ["stock variation", "inventory change", "changes in goods on hand", "variation des stocks de marchandises", "قيمة التغيير في مخزون البضاعة"]
+  "62615":
+    meaning: "Postage and telecommunications"
+    line: "pl.administrative_expense"
+    names: ["postage", "telephone", "mobile", "internet", "ptt", "telecommunications", "téléphone", "البريد"]
+    review_reason: "Confirm these external services support administration."
+  "62653":
+    meaning: "External professional fees"
+    line: "pl.administrative_expense"
+    names: ["audit fees", "auditor fees", "accounting fees", "professional fees", "legal fees", "honoraires"]
+    review_reason: "Confirm these fees support administration."
+  "642":
+    meaning: "Municipal taxes and duties"
+    line: "pl.administrative_expense"
+    names: ["municipal tax", "municipality tax", "taxes municipaux", "ضرائب ورسوم للبلديات"]
+    review_reason: "Confirm the expense function and whether the charges are directly attributable to an asset."
+  "651":
+    meaning: "Depreciation and amortisation expense"
+    line: "pl.other_expense_by_function"
+    names: ["deprec", "depreciation", "amortisation", "amortization", "dotations aux amortissements", "مخصصات الاستهلاكات"]
+    review_reason: "Depreciation may belong in production, distribution or administration. Confirm its function."
+  "661":
+    meaning: "Other ordinary operating expenses"
+    line: "pl.administrative_expense"
+    names: ["administrative expenses", "management fees", "charges de gestion courante", "أعباء إدارية"]
+    review_reason: "Confirm these expenses support administration."
+  "675":
+    meaning: "Foreign exchange losses"
+    line: "pl.finance_costs"
+    names: ["exchange loss", "loss on exchange", "negative diff exchan", "différences négatives de change", "فروقات صرف سلبية"]
+    review_reason: "Confirm the exchange loss relates to financing. Operating exchange differences may use a different line."
+  "775":
+    meaning: "Foreign exchange gains"
+    line: "pl.finance_income"
+    names: ["exchange gain", "profit on exchange", "positive difference", "différences positives de change", "فروقات صرف إيجابية"]
+    review_reason: "Confirm the exchange gain relates to financing. Operating exchange differences may use a different line."

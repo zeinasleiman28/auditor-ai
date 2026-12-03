@@ -3,21 +3,23 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Review queue</title>
+<title>Account Mapping</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 
 <header class="topbar">
-  <div class="brand"><span class="mark">A</span><span id="brand">Review queue</span></div>
+  <div class="brand"><span class="mark">A</span><span id="brand">Auditor AI</span></div>
   <div class="vdiv"></div>
   <div class="engagement" id="engagement">
     <b id="eng-entity">Loading</b><span class="sep">·</span><span id="eng-period"></span><span class="sep">·</span>
     <span class="ccy" id="eng-ccy"></span>
   </div>
-  <nav class="nav">
-    <button class="active" id="nav-queue" type="button">Review queue <span class="badge" id="nav-badge">0</span></button>
-    <button id="nav-release" type="button">Release <span class="dot" id="nav-dot"></span></button>
+  <nav class="nav" aria-label="Workbook views">
+    <button class="active" id="nav-queue" type="button" aria-current="page">Account Mapping</button>
+    <button id="nav-balance" type="button" aria-describedby="mapping-status" disabled>Balance Sheet</button>
+    <button id="nav-income" type="button" aria-describedby="mapping-status" disabled>Income Statement</button>
+    <button id="nav-ai" type="button">AI Review</button>
   </nav>
   <div class="right">
     <span class="file" id="eng-file"></span>
@@ -26,38 +28,73 @@
 </header>
 
 <div class="toolbar">
-  <div class="tabs" id="tabs"></div>
-  <div class="tools">
-    <label class="filter-input"><input id="filter" type="search" placeholder="Filter by code or name" autocomplete="off"><kbd>/</kbd></label>
+  <div class="mapping-progress" id="mapping-status" role="status" aria-live="polite">
+    <div><strong id="progress-count">Checking account mappings…</strong><progress id="progress-bar" value="0" max="1" aria-label="Account mapping progress"></progress></div>
+    <div id="progress-message"></div>
+    <button id="review-placement" class="btn hidden" type="button" data-tab="placement" aria-pressed="false">Review statement placement</button>
+    <button id="review-ai-issue" class="btn hidden" type="button">Ask AI Review about this</button>
+  </div>
+  <div class="filter-bar">
+    <div class="tabs" id="tabs" aria-label="Filter account mappings"></div>
+    <div class="tools">
+      <label><input id="include-dormant" type="checkbox"> Show zero balances</label>
+      <label class="filter-input"><input id="filter" aria-label="Filter accounts by code or name" type="search" placeholder="Filter by code or name" autocomplete="off"><kbd>/</kbd></label>
+    </div>
   </div>
 </div>
 
 <main class="main" id="main">
   <div class="grid-wrap" id="queue-view">
-    <div class="grid" id="grid">
-      <div class="ghead">
-        <div class="cell c"><span class="chk hdr"></span></div>
-        <div class="cell">Code</div><div class="cell">Account name</div><div class="cell c">Cls</div><div class="cell c">Side</div>
-        <div class="cell r">Amount</div><div class="cell">Proposed line</div>
-        <div class="cell r">Conf</div><div class="cell c">Flags</div><div class="cell">Status</div>
+    <div class="grid" id="grid" role="table" aria-label="Account mappings">
+      <div class="ghead" role="row">
+        <div class="cell c" role="columnheader" aria-label="Select account"></div>
+        <div class="cell" role="columnheader">Account code</div><div class="cell" role="columnheader">Account name</div><div class="cell r" role="columnheader">Closing balance</div>
+        <div class="cell" role="columnheader">Assigned category</div><div class="cell" role="columnheader">Assigned subcategory</div><div class="cell" role="columnheader">Status</div>
       </div>
-      <div class="rows" id="rows"></div>
+      <div class="rows" id="rows" role="rowgroup"></div>
     </div>
     <div class="selbar hidden" id="selbar">
       <span><span class="n" id="sel-count">0</span> selected</span><span class="vsep"></span>
-      <button class="btn" id="sel-approve" type="button">Approve <kbd>A</kbd></button>
-      <button class="btn" id="sel-reject" type="button">Reject <kbd>R</kbd></button>
+      <button class="btn" id="sel-approve" type="button">Confirm mappings <kbd>A</kbd></button>
       <button class="btn" id="sel-copy" type="button">Copy as TSV <kbd>⌃C</kbd></button>
       <button class="btn" id="sel-clear" type="button">Clear <kbd>Esc</kbd></button>
     </div>
   </div>
   <aside class="panel detail" id="panel"></aside>
-  <section class="release hidden" id="release-view"></section>
+  <section class="statement-view hidden" id="statement-view"></section>
+  <section class="ai-view hidden" id="ai-view" aria-labelledby="ai-title">
+    <article class="ai-page">
+      <header class="ai-header">
+        <div><p class="ai-kicker">CLAUDE HAIKU · WORKBOOK REVIEW</p><h1 id="ai-title">AI Review</h1>
+          <p>Ask about this workbook’s mapping, warnings, and statement checks.</p></div>
+        <span class="ai-model" id="ai-model">Checking setup…</span>
+      </header>
+      <section class="ai-disclosure" id="ai-disclosure">
+        <h2>Choose what to share</h2>
+        <p id="ai-config-message" class="ai-config-message"></p>
+        <p id="ai-scope"></p>
+        <label class="ai-consent"><input id="ai-consent" type="checkbox">
+          I understand that starting AI Review sends the listed review data and my messages to Anthropic.</label>
+        <button class="btn btn-accent" id="ai-start" type="button" disabled>Start AI Review</button>
+      </section>
+      <section class="ai-chat hidden" id="ai-chat">
+        <p class="ai-live-notice">Claude has the review context for this session. It can explain findings and suggest account mappings. It cannot change amounts or accounting policy. Mapping suggestions only take effect when you choose <strong>Apply suggestion</strong>.</p>
+        <div class="ai-messages" id="ai-messages" role="log" aria-live="polite"></div>
+        <div class="ai-proposals" id="ai-proposals"></div>
+        <form class="ai-composer" id="ai-form">
+          <label class="sr-only" for="ai-message">Ask AI Review</label>
+          <textarea id="ai-message" maxlength="2000" placeholder="Ask what a warning means or explain the details you confirmed…" required></textarea>
+          <button class="btn btn-accent" id="ai-send" type="submit">Send</button>
+        </form>
+        <p class="ai-footnote">Chat is temporary and is not saved after the app closes. Mapping changes you apply are saved in the company’s mapping history.</p>
+      </section>
+    </article>
+  </section>
 </main>
 
 <footer class="statusbar">
   <div id="sb-left"></div>
-  <div class="keys"><kbd>↑</kbd><kbd>↓</kbd><span>move</span><kbd>A</kbd><span>approve</span><kbd>R</kbd><span>reject</span><kbd>E</kbd><span>edit</span><kbd>S</kbd><span>skip</span><kbd>⇧</kbd><kbd>↕</kbd><span>select</span><kbd>Esc</kbd><span>close</span></div>
+
   <div class="right" id="sb-right"></div>
 </footer>
 
@@ -70,6 +107,6 @@
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<script src="./static/app.js"></script>
 </body>
 </html>

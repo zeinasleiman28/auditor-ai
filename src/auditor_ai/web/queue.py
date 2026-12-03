@@ -14,8 +14,11 @@ from decimal import Decimal
 from enum import StrEnum
 
 from auditor_ai.mapping import RULE_PREFIX, ChartRules
+from auditor_ai.mapping.overrides import BalanceSheetSection
 from auditor_ai.mapping.saved import balance_side
 from auditor_ai.review import ReviewSession
+from auditor_ai.statements.categories import CATEGORIES, AccountClassification
+from auditor_ai.statements.presentation import MappingSummary
 
 
 class QueueStatus(StrEnum):
@@ -37,6 +40,10 @@ class AmountView:
     debit: str
     credit: str
 
+    @property
+    def closing(self) -> str:
+        return _text(Decimal(self.debit) - Decimal(self.credit))
+
 
 @dataclass(frozen=True)
 class QueueRow:
@@ -54,6 +61,8 @@ class QueueRow:
     hard_flags: int
     rationale: str | None
     abstain_reason: str | None
+    classification: AccountClassification
+    mapping: MappingSummary
 
 
 @dataclass(frozen=True)
@@ -63,13 +72,17 @@ class LineOption:
     line_id: str
     title: str
     violates: tuple[str, ...]
+    sections: tuple[BalanceSheetSection, ...] = ()
+    default_section: BalanceSheetSection | None = None
 
 
 def _text(amount: Decimal) -> str:
     return format(amount, "f")
 
 
-def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
+def build_queue(
+    session: ReviewSession, rules: ChartRules, *, include_dormant: bool = False
+) -> list[QueueRow]:
     """One row per non-dormant TB account, in TB order."""
     by_code = {d.account.code: d for d in session.decisions}
     lines = session.taxonomy.lines_by_id()
@@ -83,10 +96,18 @@ def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
             AmountView(row.currency, _text(row.debit), _text(row.credit))
         )
     rows = []
+    classifications = session.classifications()
+    statement_state = session.statement_review(classifications)
     for code, pairs in sides.items():
         decision = by_code.get(code)
-        if decision is None and all(debit == credit for debit, credit in pairs):
+        if (
+            not include_dormant
+            and decision is None
+            and code not in session.overrides
+            and all(debit == credit for debit, credit in pairs)
+        ):
             continue  # dormant, exactly as ReviewSession.items()
+        override = session.overrides.get(code)
         line = lines.get(decision.target_line_id) if decision is not None else None
         rows.append(
             QueueRow(
@@ -110,8 +131,14 @@ def build_queue(session: ReviewSession, rules: ChartRules) -> list[QueueRow]:
                     if decision is not None
                     else 0
                 ),
-                rationale=decision.rationale if decision is not None else None,
+                rationale=(
+                    decision.rationale
+                    if decision is not None
+                    else (override.note if override and override.target else None)
+                ),
                 abstain_reason=session.abstained.get(code),
+                classification=classifications[code],
+                mapping=statement_state.assignments[code].summary,
             )
         )
     return rows
@@ -168,11 +195,33 @@ def empty_queue_reason(
 
 
 def line_options(
-    session: ReviewSession, rules: ChartRules, code: str, q: str = ""
+    session: ReviewSession,
+    rules: ChartRules,
+    code: str,
+    q: str = "",
+    *,
+    include_categories: bool = False,
 ) -> list[LineOption]:
     """Every leaf line whose id or title contains ``q``, with the rules' objections."""
     lines = session.taxonomy.lines_by_id()
-    return [
+    options = [
         LineOption(line_id, lines[line_id].title, tuple(rules.violations(code, line_id)))
         for line_id in session.leaf_lines(q)
     ]
+    categories = []
+    if include_categories:
+        assignment = session.statement_review().assignments[code]
+        for category in CATEGORIES.values():
+            title = f"{category.statement or 'Unmapped'} / {category.title}"
+            if q.casefold() in title.casefold() or q.casefold() in category.id:
+                sections = assignment.section_choices(category.id, code)
+                categories.append(
+                    LineOption(
+                        category.id,
+                        title,
+                        (),
+                        sections,
+                        assignment.default_section(category.id, code) if sections else None,
+                    )
+                )
+    return categories + options

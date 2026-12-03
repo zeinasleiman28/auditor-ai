@@ -15,7 +15,7 @@ Four commands:
 * ``auditor-ai serve FILE --client ID --reviewer NAME ...`` is the same pipeline
   followed by the review queue in the browser: it binds loopback only, prints a
   URL carrying a per-run token once, and serves one session until stopped. The
-  sign-off happens in the browser through the same ``finalize_sign_off``.
+  browser shows the statements and offers a draft Excel download once mappings are complete.
 * ``auditor-ai review FILE --client ID --reviewer NAME ...`` is the same
   pipeline followed by the review screen: every mapping that needs a human is
   decided one by one, large year-over-year moves are acknowledged, and the
@@ -41,7 +41,7 @@ import socket
 import sys
 import webbrowser
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -80,10 +80,13 @@ from auditor_ai.mapping import (
     unproposed_codes,
 )
 from auditor_ai.mapping.factory import make_llm_client
+from auditor_ai.mapping.overrides import MappingOverride, OverrideStore
+from auditor_ai.mapping.reference import propose_reference
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
+from auditor_ai.statements.categories import CATEGORIES
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
 from auditor_ai.web import server
 from auditor_ai.web.app import AppState, create_app
@@ -113,7 +116,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     def file_options(sub: argparse.ArgumentParser) -> None:
-        sub.add_argument("file", type=Path, help="CSV, XLSX or XLSM trial balance export")
+        sub.add_argument("file", type=Path, help="CSV, XLS, XLSX or XLSM trial balance export")
         sub.add_argument("--entity", required=True, help="entity name as it should appear")
         sub.add_argument(
             "--period-start", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD"
@@ -140,6 +143,9 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub.add_argument(
             "--mappings", type=Path, help="YAML of quoted code: line id pairs, approved by you"
+        )
+        sub.add_argument(
+            "--chart-map", action="store_true", help="suggest statement lines from chart codes"
         )
         sub.add_argument(
             "--agent", action="store_true", help="ask the LLM agent about unmapped accounts"
@@ -323,12 +329,44 @@ class Proposed:
     metrics: RunMetrics | None
     saved_found: bool = False
     """Whether the client had saved mappings; with ``metrics``, why a queue may be empty."""
+    overrides: dict[str, MappingOverride] = field(default_factory=dict)
+
+
+def _override_store(ctx: RunContext) -> OverrideStore:
+    return OverrideStore(ctx.store.root.parent / "statement-overrides.sqlite3")
+
+
+def _restore_overrides(
+    overrides: dict[str, MappingOverride], tb: TrialBalance, taxonomy: Taxonomy
+) -> list[MappingDecision]:
+    names = {row.account_code: row.account_name for row in tb.rows}
+    lines = taxonomy.lines_by_id()
+    decisions = []
+    for code, entry in overrides.items():
+        if code not in names or entry.target is None or entry.target in CATEGORIES:
+            continue
+        line = lines.get(entry.target)
+        if line is None or line.sign is None:
+            raise SavedMappingsError(
+                f"Saved override refers to an unavailable line: {entry.target}"
+            )
+        decisions.append(
+            MappingDecision(
+                account=AccountRef(code=code, name=names[code]),
+                target_line_id=entry.target,
+                confidence=1.0,
+                rationale=entry.note,
+                source=MappingSource.HUMAN,
+                status=MappingStatus.APPROVED,
+            )
+        )
+    return decisions
 
 
 def _propose(
     args: argparse.Namespace, tb: TrialBalance, approver: str | None, ctx: RunContext, out: TextIO
 ) -> Proposed:
-    """Saved mappings, then the hand-written file, then the agent; triaged.
+    """Saved and hand-written mappings, chart suggestions, then optional AI; triaged.
 
     Also returns the agent's reason for each account it abstained on, so the review
     screen can show it. An abstained account has no decision and stays unmapped.
@@ -352,13 +390,33 @@ def _propose(
         hand = _load_hand_mappings(args.mappings, tb, approver)
         covered = {d.account.code for d in hand}
         decisions = [d for d in decisions if d.account.code not in covered] + hand
+    overrides = _override_store(ctx).load(args.client)
+    decisions = [d for d in decisions if d.account.code not in overrides]
+    decisions += _restore_overrides(overrides, tb, ctx.taxonomy)
     remaining = unproposed_codes(tb, decisions)
     abstained: dict[str, str] = {}
     metrics: RunMetrics | None = None
-    if args.agent and remaining:
-        proposed, abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
+    chart_codes = [
+        code
+        for code in remaining
+        if (code in overrides and overrides[code].target is None)
+        or (args.chart_map and code not in overrides)
+    ]
+    if chart_codes:
+        reference, abstained = propose_reference(tb, ctx.rules, chart_codes)
+        decisions += reference
+        print(f"Chart reference suggested {len(reference)} mapping(s).", file=out)
+        remaining = unproposed_codes(tb, decisions)
+    remaining = [code for code in remaining if code not in overrides]
+    if args.agent and not args.chart_map and remaining:
+        proposed, agent_abstained, metrics = _agent_decisions(tb, remaining, ctx, out)
         decisions += proposed
-    return Proposed(triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None)
+        abstained.update(agent_abstained)
+        for decision in proposed:
+            abstained.pop(decision.account.code, None)
+    return Proposed(
+        triage_all(tb, decisions, ctx.rules), abstained, metrics, saved is not None, overrides
+    )
 
 
 def _report_metrics(args: argparse.Namespace, metrics: RunMetrics | None, err: TextIO) -> None:
@@ -451,6 +509,8 @@ def _review(  # noqa: PLR0913 (the four original inputs plus stderr and the read
         prior=_prior_year(args, tb, ctx, out),
         abstained=proposed.abstained,
         rules=ctx.rules,
+        overrides=proposed.overrides,
+        override_store=_override_store(ctx),
     )
     try:
         return _review_rest(args, result, ctx, out, err=err, read=read, session=session)
@@ -470,7 +530,8 @@ def _review_rest(  # noqa: PLR0913 (the review inputs plus stderr and the sessio
 ) -> int:
     screen = TerminalReview(session, read, out)
     if not screen.review_mappings():
-        print("Review stopped; nothing was saved.", file=out)
+        message = "Draft overrides were saved." if session.saved_edits else "nothing was saved."
+        print(f"Review stopped; {message}", file=out)
         return EXIT_BLOCKED
     released = screen.acknowledge_moves(session.release())
     screen.report_gates(released)
@@ -478,7 +539,8 @@ def _review_rest(  # noqa: PLR0913 (the review inputs plus stderr and the sessio
         print("Blocked: the statements cannot be signed off.", file=out)
         return EXIT_BLOCKED
     if not screen.confirm_sign_off():
-        print("Not signed off; nothing was saved.", file=out)
+        message = "Draft overrides were saved." if session.saved_edits else "nothing was saved."
+        print(f"Not signed off; {message}", file=out)
         return EXIT_BLOCKED
     signed = finalize_sign_off(
         session,
@@ -519,6 +581,19 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
             f"--host {args.host!r} is not loopback; the review server binds 127.0.0.1 or "
             "localhost only"
         )
+    state = prepare_browser_review(args, result, ctx, out)
+    try:
+        return _start_review(args, state, out, runner)
+    finally:
+        _report_metrics(args, state.metrics, err)
+
+
+def prepare_browser_review(
+    args: argparse.Namespace,
+    result: IngestResult,
+    ctx: RunContext,
+    out: TextIO,
+) -> AppState:
     tb = result.trial_balance
     summary = io.StringIO()
     proposed = _propose(args, tb, args.reviewer, ctx, summary)
@@ -533,34 +608,11 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
         prior=prior,
         abstained=proposed.abstained,
         rules=ctx.rules,
+        overrides=proposed.overrides,
+        override_store=_override_store(ctx),
+        catalog_mapping=args.chart_map,
     )
-    try:
-        return _serve_rest(
-            args,
-            result,
-            ctx,
-            out,
-            runner=runner,
-            session=session,
-            summary=summary.getvalue(),
-            proposed=proposed,
-        )
-    finally:
-        _report_metrics(args, proposed.metrics, err)
-
-
-def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its summary)
-    args: argparse.Namespace,
-    result: IngestResult,
-    ctx: RunContext,
-    out: TextIO,
-    *,
-    runner: Callable[..., Any] | None,
-    session: ReviewSession,
-    summary: str,
-    proposed: Proposed,
-) -> int:
-    state = AppState(
+    return AppState(
         session=session,
         rules=ctx.rules,
         taxonomy=ctx.taxonomy,
@@ -571,11 +623,19 @@ def _serve_rest(  # noqa: PLR0913 (the serve inputs plus the session and its sum
         file_name=args.file.name,
         notes=tuple(result.notes),
         export_path=args.export,
-        propose_summary=summary.strip(),
+        propose_summary=summary.getvalue().strip(),
         metrics=proposed.metrics,
         agent_ran=proposed.metrics is not None,
         saved_found=proposed.saved_found,
     )
+
+
+def _start_review(
+    args: argparse.Namespace,
+    state: AppState,
+    out: TextIO,
+    runner: Callable[..., Any] | None,
+) -> int:
     config = server.ServeConfig(args.host, args.port, not args.no_browser)
     _check_port_is_free(args.host, args.port)
     url = server.start_url(config, state.token)
@@ -618,13 +678,17 @@ def _context() -> RunContext:
     )
 
 
-def main(
+def main(  # noqa: PLR0911 (one exit per command or error)
     argv: Sequence[str] | None = None,
     out: TextIO = sys.stdout,
     err: TextIO = sys.stderr,
     read: Callable[[str], str] = input,
     runner: Callable[..., Any] | None = None,
 ) -> int:
+    if not (sys.argv[1:] if argv is None else argv):
+        from auditor_ai.web.upload import launch  # noqa: PLC0415
+
+        return launch(out)
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

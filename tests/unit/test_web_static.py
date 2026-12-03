@@ -22,9 +22,9 @@ def read(name: str) -> str:
 def test_index_references_only_the_two_assets() -> None:
     html = read("index.html")
     refs = re.findall(r'\b(?:href|src)="([^"]*)"', html)
-    assert sorted(refs) == ["/static/app.css", "/static/app.js"]
+    assert sorted(refs) == ["./static/app.js", "/static/app.css"]
     scripts = re.findall(r"<script\b[^>]*>", html)
-    assert scripts == ['<script src="/static/app.js">']  # no inline script
+    assert scripts == ['<script src="./static/app.js">']  # no inline script
     assert "<style" not in html
 
 
@@ -41,10 +41,9 @@ def test_index_has_no_inline_handlers_or_styles() -> None:
     assert re.search(r"\sstyle=", html, re.IGNORECASE) is None
 
 
-def test_the_script_sets_widths_through_the_cssom_not_style_attributes() -> None:
+def test_the_script_does_not_set_inline_styles() -> None:
     js = read("app.js")
     assert 'style="' not in js  # a style attribute in markup is blocked by the CSP
-    assert ".style.width" in js
 
 
 def js_function(name: str) -> str:
@@ -128,7 +127,7 @@ def test_the_three_files_ship_in_the_wheel(tmp_path: Path) -> None:
         assert f"auditor_ai/web/static/{name}" in names
 
 
-def test_the_empty_state_shows_the_engagement_reason() -> None:
+def test_the_empty_state_explains_the_current_view() -> None:
     render = js_function("render")
     assert "empty-state" in render
-    assert "S.engagement.empty_reason" in render
+    assert "No accounts match this view." in render

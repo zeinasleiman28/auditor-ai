@@ -21,6 +21,7 @@ from auditor_ai.statements.models import (
     StatementFigure,
     StatementLine,
 )
+from auditor_ai.statements.period_result import period_result_issue
 from auditor_ai.taxonomy import Sign, Statement, Taxonomy
 
 ZERO = Decimal(0)
@@ -113,6 +114,13 @@ def build_statements(
     link = taxonomy.profit_to_equity
     if link is None:
         raise BuildError(f"taxonomy {taxonomy.framework!r} declares no profit_to_equity")
+    income_lines = taxonomy.expand(link.profit)
+    income_codes = {m.account.code for m in mappings if m.target_line_id in income_lines}
+    equity_lines = taxonomy.expand(link.equity)
+    equity_codes = {m.account.code for m in mappings if m.target_line_id in equity_lines}
+    issue = period_result_issue(tb.rows, income_codes, equity_codes)
+    if issue:
+        raise BuildError(issue)
     leaf_net, codes = _leaf_balances(tb, mappings, taxonomy)
     evaluator = _Evaluator(taxonomy, leaf_net)
     profit = evaluator.amount(link.profit)

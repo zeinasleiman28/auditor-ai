@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Auditor AI | Import trial balance</title><link rel="stylesheet" href="/static/upload.css"></head><body><main>
+<header>Auditor AI</header><h1>Review a trial balance</h1>
+<div id="drop"><label for="file">Drop your workbook here</label><p>Excel or CSV · Up to 10 MB</p><input id="file" type="file" accept=".xls,.xlsx,.xlsm,.csv"></div>
+<p><a href="/sample" download>Download the sample Excel workbook</a></p>
+<section id="selection" hidden>
+<h2>Choose worksheets</h2>
+<p id="selected-file"></p>
+<p>Each selected sheet opens a separate review.</p>
+<button id="select-all" type="button">Select all</button>
+<div id="worksheets"></div>
+</section>
+<details><summary>Workbook settings</summary>
+<label>Currency for files without a currency column <input id="currency" placeholder="From workbook (sample uses USD)" maxlength="3"></label>
+<label>Reporting year <input id="year" type="number" min="1900" max="9999" placeholder="Current year (sample uses 2025)"></label>
+<label>Entity <input id="entity" placeholder="Workbook name"></label>
+<label>Company ID (optional) <input id="company_id" maxlength="64" placeholder="Reuse the same ID for subsequent uploads"></label>
+<label>Reviewer <input id="reviewer" placeholder="Your Windows user name"></label>
+<label><input type="checkbox" id="chart-map" checked> Suggest statement lines from the Lebanese chart of accounts</label>
+<label><input type="checkbox" id="synthetic"> This is synthetic data. Use the configured model if chart mapping is off.</label></details>
+<p class="hint">Mapping uses local chart rules by default.</p>
+<button id="import" type="button" hidden>Import selected sheets</button>
+<p id="status" role="status"></p>
+<ul id="results"></ul></main><script src="/static/upload.js"></script></body></html>

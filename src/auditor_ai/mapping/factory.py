@@ -26,3 +26,16 @@ def make_llm_client(settings: Settings | None = None) -> LLMClient:
         "no model backend selected; set AUDITOR_AI_LLM_BACKEND=local (or anthropic for "
         "synthetic data only)",
     )
+
+
+def make_ai_review_client(settings: Settings | None = None) -> LLMClient:
+    """Build Claude for the browser chat, which separately requires explicit data consent."""
+    s = settings or get_settings()
+    from auditor_ai.mapping.anthropic_client import AnthropicClient  # noqa: PLC0415
+
+    return AnthropicClient.from_settings(
+        s,
+        model_override=s.ai_review_model,
+        effort_override=s.ai_review_effort,
+        max_output_tokens_override=s.ai_review_max_output_tokens,
+    )

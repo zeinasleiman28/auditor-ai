@@ -54,7 +54,7 @@ def patch_sheet_xml(path: Path, old: bytes, new: bytes) -> None:
 
 
 def test_supported_suffixes_are_accepted(tmp_path: Path) -> None:
-    for name in ("tb.csv", "tb.XLSX", "tb.xlsm"):
+    for name in ("tb.csv", "tb.XLS", "tb.XLSX", "tb.xlsm"):
         (tmp_path / name).write_bytes(b"x")
         assert check_file(tmp_path / name) == Path(name).suffix.lower()
 
@@ -64,10 +64,10 @@ def test_missing_file_is_an_error(tmp_path: Path) -> None:
         check_file(tmp_path / "absent.csv")
 
 
-def test_old_xls_is_refused_with_advice(tmp_path: Path) -> None:
+def test_corrupt_legacy_file_is_refused(tmp_path: Path) -> None:
     (tmp_path / "tb.xls").write_bytes(b"x")
-    with pytest.raises(ReadError, match=r"save as .xlsx"):
-        check_file(tmp_path / "tb.xls")
+    with pytest.raises(ReadError, match="could not read legacy workbook"):
+        read_excel(tmp_path / "tb.xls")
 
 
 @pytest.mark.parametrize("name", ["tb.pdf", "tb"])
@@ -292,3 +292,24 @@ def test_zip_without_workbook_parts_is_an_error(tmp_path: Path) -> None:
         archive.writestr("hello.txt", "not a workbook")
     with pytest.raises(ReadError, match="could not read workbook"):
         read_excel(path)
+
+
+def test_modern_excel_error_in_account_code_is_rejected(tmp_path: Path) -> None:
+    path = save(simple_workbook(["#REF!", "Bank", 0, 0]), tmp_path / "error.xlsx")
+    with pytest.raises(ReadError, match="row 2, column 1: Excel cell error"):
+        read_excel(path)
+
+
+def test_macro_enabled_workbook_type_reads_the_same_cells(tmp_path: Path) -> None:
+    original = save(simple_workbook(["512", "Bank", 10, None]), tmp_path / "tb.xlsx")
+    target = tmp_path / "tb.xlsm"
+    with zipfile.ZipFile(original) as source, zipfile.ZipFile(target, "w") as dest:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "[Content_Types].xml":
+                data = data.replace(
+                    b"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                    b"application/vnd.ms-excel.sheet.macroEnabled.main+xml",
+                )
+            dest.writestr(name, data)
+    assert read_excel(target) == read_excel(original)

@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     synthetic_dir: Path = Path("data/synthetic")
     """Fabricated trial balances with ground truth (committed; never client data)."""
     llm_api_key: SecretStr | None = None
+    ai_review_model: str = "claude-haiku-5-5"
+    """Low-cost model used only by the browser's explicitly opted-in AI Review chat."""
+    ai_review_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    ai_review_max_output_tokens: int = Field(default=1200, ge=256, le=4096)
 
     # The LLM mapping agent (roadmap step 6). Client data never goes to a cloud
     # model until the privacy design allows it (principle 8): the switch below

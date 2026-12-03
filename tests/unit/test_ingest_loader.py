@@ -666,3 +666,62 @@ def test_multi_sheet_workbook_error_is_reported(tmp_path: Path) -> None:
     wb.save(path)
     assert "sheets with data" in errors_of(path)[0]
     assert "no header row found" in errors_of(path, sheet="Other")[0]
+
+
+def test_legacy_trial_balance_matches_modern_workbook(tmp_path: Path) -> None:
+    legacy = Path(__file__).parents[1] / "fixtures" / "legacy_tb.xls"
+    _, modern = xlsx(
+        tmp_path,
+        [
+            ["Code", "Name", "Debit", "Credit"],
+            ["00512", "Bank", 123.45, None],
+            [101, "Capital", None, 123.45],
+            ["Total", None, 123.45, 123.45],
+        ],
+    )
+    result = load(legacy, sheet="Trial Balance")
+    assert result.trial_balance == load(modern).trial_balance
+    assert result.trial_balance.rows[0].account_code == "00512"
+    assert (3, "row 3 is hidden in the workbook") in notes_of(result)
+    assert (None, "column B is hidden in the workbook") in notes_of(result)
+    assert "2 sheets with data" in errors_of(legacy)[0]
+    assert "formula has no cached value" in errors_of(legacy, sheet="Uncalculated")[0]
+
+
+def test_missing_formula_in_zero_total_is_an_error(tmp_path: Path) -> None:
+    _, path = xlsx(
+        tmp_path,
+        [
+            ["Code", "Name", "Debit", "Credit"],
+            ["512", "Bank", 0, 0],
+            ["Total", None, "=SUM(C2:C2)", 0],
+        ],
+    )
+    assert "row 3: column C: formula has no cached value" in errors_of(path)[0]
+
+
+def test_ll_account_tree_keeps_postings_and_flags_gross_root_difference(tmp_path: Path) -> None:
+    _, path = xlsx(
+        tmp_path,
+        [
+            [
+                "Accounts Tree",
+                "Account Name",
+                "Cur",
+                "DB LL",
+                "CR LL",
+                "DB Bal LL",
+                "CR Bal LL",
+                "Bal LL",
+            ],
+            ["Root", None, None, 60, 60, 11, 11, 0],
+            [10, "Cash rollup", "*", 40, 0, 10.125, 0, 10.125],
+            [101, "Cash", None, 30, 0, 10.125, 0, 10.125],
+            [20, "Equity", None, 0, 30, 0, 10.125, -10.125],
+        ],
+    )
+    result = load(path, currency=None)
+    assert [row.account_code for row in result.trial_balance.rows] == ["101", "20"]
+    assert result.trial_balance.totals_by_currency()["LBP"].debit == D("10.125")
+    assert any("Root gross balances" in note.message for note in result.notes)
+    assert any("rollup row" in note.message for note in result.notes)

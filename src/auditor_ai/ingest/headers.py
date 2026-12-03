@@ -30,6 +30,7 @@ HEADER_ALIASES: Mapping[str, frozenset[str]] = {
             "account no.",
             "account number",
             "account",
+            "accounts tree",
             "acct",
             "compte",
             "n° compte",
@@ -54,9 +55,9 @@ HEADER_ALIASES: Mapping[str, frozenset[str]] = {
             "البيان",
         }
     ),
-    "debit": frozenset({"debit", "dr", "débit", "مدين"}),
-    "credit": frozenset({"credit", "cr", "crédit", "دائن"}),
-    "currency": frozenset({"currency", "ccy", "devise", "monnaie", "العملة"}),
+    "debit": frozenset({"debit", "dr", "débit", "مدين", "db bal ll"}),
+    "credit": frozenset({"credit", "cr", "crédit", "دائن", "cr bal ll"}),
+    "currency": frozenset({"currency", "ccy", "cur", "devise", "monnaie", "العملة"}),
 }
 """Accepted header texts per field, already normalised."""
 
@@ -71,6 +72,7 @@ class HeaderMap:
 
     row_index: int
     columns: Mapping[str, int]
+    ll_account_tree: bool = False
 
 
 def normalize_header(cell: object) -> str:
@@ -99,7 +101,21 @@ def _match_row(cells: Sequence[str], row_index: int) -> HeaderMap | None:
         if found:
             columns[field] = found[0]
     if all(field in columns for field in REQUIRED_FIELDS):
-        return HeaderMap(row_index=row_index, columns=columns)
+        return HeaderMap(
+            row_index=row_index,
+            columns=columns,
+            ll_account_tree=tuple(cells[:8])
+            == (
+                "accounts tree",
+                "account name",
+                "cur",
+                "db ll",
+                "cr ll",
+                "db bal ll",
+                "cr bal ll",
+                "bal ll",
+            ),
+        )
     return None
 
 

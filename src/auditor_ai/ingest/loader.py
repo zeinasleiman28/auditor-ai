@@ -129,6 +129,8 @@ class IngestOptions:
     """CSV only: "utf-8" (default) or "cp1256"."""
     sheet: str | None = None
     """Excel only: the sheet to read; required if several sheets hold data."""
+    header: HeaderMap | None = None
+    """An explicitly confirmed source row and column mapping."""
     detect_parent_accounts: bool = True
     """Treat a code that starts other codes (5 for 512) as a summary of them."""
 
@@ -200,13 +202,43 @@ def _read(path: Path, options: IngestOptions) -> tuple[RawSheet, HeaderMap, list
         notes.append(IngestNote(row=None, message=f"CSV delimiter: {DELIMITER_NAMES[delimiter]}"))
     else:
         sheet = read_excel(path, options.sheet)
-        header = find_header([r.cells for r in sheet.rows])
+        if path.suffix.lower() == ".xls":
+            notes.append(
+                IngestNote(
+                    row=None,
+                    message="Legacy Excel values are read as saved. "
+                    "Recalculate formula workbooks in Excel before import.",
+                )
+            )
+        if options.header is None:
+            header = find_header([r.cells for r in sheet.rows])
+        else:
+            header = options.header
+        if header.row_index >= len(sheet.rows) or any(
+            col >= len(sheet.rows[header.row_index].cells) for col in header.columns.values()
+        ):
+            raise HeaderError("The selected header row or columns do not exist on this sheet.")
         notes += [
             IngestNote(
                 row=None, message=f"column {get_column_letter(c + 1)} is hidden in the workbook"
             )
             for c in sheet.hidden_columns
         ]
+    if header.ll_account_tree:
+        if options.currency and options.currency != "LBP":
+            raise HeaderError(
+                "DB Bal LL and CR Bal LL contain LBP amounts. Select LBP or leave currency blank."
+            )
+        notes.append(
+            IngestNote(
+                row=None,
+                message=(
+                    "LL account tree: imported closing balances in LBP at up to three "
+                    "decimal places. "
+                    "Rows marked * are rollups. Blank Cur identifies posting rows."
+                ),
+            )
+        )
     header_row = sheet.rows[header.row_index].number
     if header_row > 1:
         notes.append(
@@ -274,6 +306,10 @@ def _account_name(value: object, state: _State, row: int) -> str:
 
 def _currency(value: object, state: _State, row: int) -> str:
     option = state.options.currency
+    if state.header.ll_account_tree:
+        if _is_blank(value):
+            return "LBP"
+        raise _CellError("unexpected Cur value in the LL account tree")
     if "currency" not in state.header.columns or _is_blank(value):
         if option is None:
             raise _CellError("currency is missing (no currency column value and no option)")
@@ -359,7 +395,7 @@ def _parse_row(state: _State, raw: RawRow) -> None:
             problems.append(str(exc))
     try:
         currency = _currency(state.cell(raw, "currency"), state, n)
-        places = minor_unit(currency)
+        places = 3 if state.header.ll_account_tree else minor_unit(currency)
         debit = _amount(state.cell(raw, "debit"), "debit", places, state, n)
         credit = _amount(state.cell(raw, "credit"), "credit", places, state, n)
         parsed["debit"], parsed["credit"] = _signed_columns(debit, credit, state, n)
@@ -455,7 +491,7 @@ def _check_totals(state: _State) -> None:
             f"{len(currencies)} currencies"
         )
         return
-    places = minor_unit(next(iter(currencies)))
+    places = 3 if state.header.ll_account_tree else minor_unit(next(iter(currencies)))
     try:
         debit = _amount(totals.debit, "totals debit", places, state, totals.row)
         credit = _amount(totals.credit, "totals credit", places, state, totals.row)
@@ -464,6 +500,20 @@ def _check_totals(state: _State) -> None:
         return
     sum_debit = sum((r.debit for r in state.rows), Decimal(0))
     sum_credit = sum((r.credit for r in state.rows), Decimal(0))
+    if state.header.ll_account_tree:
+        if debit - credit != sum_debit - sum_credit:
+            state.errors.append(f"row {totals.row}: Root net balance differs from posting rows")
+        elif (debit, credit) != (sum_debit, sum_credit):
+            state.note(
+                totals.row,
+                (
+                    f"Root gross balances ({debit} debit / {credit} credit) differ from "
+                    "posting rows "
+                    f"({sum_debit} debit / {sum_credit} credit). The net balances match. "
+                    "The statements use the posting rows."
+                ),
+            )
+        return
     if (debit, credit) != (sum_debit, sum_credit):
         state.errors.append(
             f"row {totals.row}: totals row does not equal the sum of the account rows "
@@ -475,9 +525,18 @@ def _check_totals(state: _State) -> None:
 
 def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
     for raw in rows:
-        if all(_is_blank(cell) for cell in raw.cells):
+        if all(_is_blank(cell) for cell in raw.cells) and not _columns_note(
+            raw.uncached_formula_columns, state.header
+        ):
             state.blank_rows.append(raw.number)
-        elif _is_totals_row(state, raw):
+        elif state.header.ll_account_tree and state.cell(raw, "currency") == "*":
+            state.note(raw.number, "rollup row marked * was excluded")
+        elif _is_totals_row(state, raw) or (
+            state.header.ll_account_tree
+            and normalize_header(state.cell(raw, "code")) == "root"
+            and _is_blank(state.cell(raw, "name"))
+        ):
+            state.errors.extend(f"row {raw.number}: {p}" for p in _formula_checks(state, raw))
             state.totals.append(
                 _Totals(raw.number, state.cell(raw, "debit"), state.cell(raw, "credit"))
             )
@@ -493,7 +552,8 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
     if not state.rows and not state.errors:
         state.errors.append("no account rows found below the header")
     if state.rows:
-        _skip_parent_accounts(state)
+        if not state.header.ll_account_tree:
+            _skip_parent_accounts(state)
         _check_totals(state)
     if not state.errors:
         _check_balanced(state)

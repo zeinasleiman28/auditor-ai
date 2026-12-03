@@ -230,3 +230,32 @@ def test_structurally_invalid_file_names_the_path(tmp_path: Path) -> None:
     bad.write_text(yaml.safe_dump(spec_data(status="FINAL")), encoding="utf-8")
     with pytest.raises(ChartRulesError, match=r"bad\.yaml: invalid chart rules"):
         load_chart_spec(bad)
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("62615", ("62615", ("Postage and telecommunications",))),
+        ("62615001", ("62615", ("Postage and telecommunications",))),
+        ("15510001", ("1551", ("Provisions for deferred charges",))),
+        ("1111002", ("111", ("Legal reserves",))),
+        ("371", ("37", ("GOODS FOR RESALE",))),
+        ("000000", None),
+    ],
+)
+def test_english_catalog_finds_the_longest_named_prefix(
+    ifrs: Taxonomy, code: str, expected: tuple[str, tuple[str, ...]] | None
+) -> None:
+    assert ChartRules.load(ifrs, "lebanese").lookup_account(code) == expected
+
+
+def test_chart_catalog_rejects_duplicate_account_codes(tmp_path: Path) -> None:
+    chart_file = tmp_path / "demo.yaml"
+    chart_file.write_text(
+        yaml.safe_dump(spec_data(account_catalog="demo.accounts.yaml")), encoding="utf-8"
+    )
+    (tmp_path / "demo.accounts.yaml").write_text(
+        '"111": "Legal reserves"\n"111": "Other reserves"\n', encoding="utf-8"
+    )
+    with pytest.raises(ChartRulesError, match=r"demo\.accounts\.yaml: invalid YAML"):
+        load_chart_spec(chart_file)

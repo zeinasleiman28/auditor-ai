@@ -10,6 +10,40 @@ into **draft** full IFRS financial statements: deterministic rules and an LLM ag
 *propose* account-to-line mappings, an accountant approves them, and plain code
 does all the arithmetic, so every figure traces back to its TB rows.
 
+## Open the workbook review app
+
+From the project directory run `uv run auditor-ai`. Your browser opens the upload
+screen. Download the sample there, then drop it onto the page or choose it with
+the file picker. The sample uses USD and calendar year 2025. Other files use the
+current calendar year and their currency column. Choose one or more worksheets,
+check the preview and adjust Excel column selections if needed, then click
+Import selected sheets. Each sheet gets its own review. Workbook settings lets
+you change the year or provide a missing currency.
+Account Mapping assigns the main category from the first digit and uses the
+longest matching [Lebanese chart code](taxonomies/charts/lebanese.accounts.yaml)
+for the subcategory. Name differences and unusual balances appear as warnings.
+Missing chart matches need mapping review. If a valid match leaves the
+statement section open, choose **Review statement placement** and set the
+section in **Edit mapping**. Classes 8 and 9 remain unassigned by default.
+
+Use **Edit mapping** to choose a category or detailed line and change the
+subcategory. **Reset to automatic** restores the chart mapping. Overrides save
+for the company. Reuse the same **Company ID** across uploads if filenames
+change or companies share a display name.
+
+**Balance Sheet** and **Income Statement** unlock when all nonzero posting
+accounts have complete mappings. Expand a category to see its subcategories
+and expand a subcategory to see its accounts.
+Changes are reflected in both statements. This workflow uses local rules and
+works without a Claude key. It requires a single reporting currency. An
+upload that combines a booked current-year result with open income or expense
+balances needs a pre-closing or fully closed trial balance.
+
+Choose **Export to Excel** from either statement to download both draft statements
+in one workbook. Expand the grouped rows in Excel to see the accounts.
+
+Stop with Ctrl+C.
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 itself.
@@ -25,6 +59,41 @@ To run the tool without the git hooks (a firm machine, a fresh clone), `uv sync 
 alone is enough: every command below then works with no `.env` present (the agent stays
 off until `AUDITOR_AI_LLM_BACKEND` is set). Verified from a fresh clone on 9 Nov 2026
 (`docs/increments/finish-log.md`).
+
+## Excel files and Claude setup
+
+The same commands accept Excel 97–2003 (`.xls`), modern workbooks (`.xlsx`),
+macro-enabled workbooks (`.xlsm`), and CSV. Supply a trial balance with account
+code, account name, debit and credit columns. Use `--currency USD` (or the
+applicable currency) if the export has no currency column. For workbooks with
+several populated sheets, add `--sheet "Trial Balance"` using the actual tab
+name. Recalculate and save formula-based exports in Excel before import.
+The reader uses saved values and never runs workbook macros.
+
+To review a workbook from PowerShell, run this from the project folder,
+substituting your file, entity, reporting dates, currency and reviewer:
+
+```powershell
+uv run auditor-ai serve "data/private/trial-balance.xls" --entity "Sample Trading" --period-start 2025-01-01 --period-end 2025-12-31 --currency USD --client sample --reviewer "Your Name"
+```
+
+Workbook checks and manual review work without a key. For the browser's
+**AI Review** tab, edit `.env` beside `pyproject.toml` (copy `.env.example` if
+needed):
+
+```dotenv
+AUDITOR_AI_LLM_API_KEY=your-anthropic-api-key
+AUDITOR_AI_CLOUD_LLM_ENABLED=true
+```
+
+AI Review uses Claude Haiku 5.5 by default. Nothing is sent just by opening the
+tab. Before the first request, the page lists the exact data sent and asks for
+consent. It sends up to 200 active account codes, names, balances, mappings,
+warnings, reporting period, deterministic totals and chat messages. It does not
+send the workbook file, entity name, file name or reviewer name. The chat is
+temporary; mapping suggestions are applied only when you click **Apply
+suggestion**. The mapping agent's `--agent` cloud path remains a separate
+feature and is intended for synthetic data and evals only.
 
 ## Checks
 
@@ -72,26 +141,26 @@ signed, 2 the file could not be read, 3 usage.
 
 ## Review in the browser
 
-`serve` runs the same pipeline as `review` and then opens the review queue in
+`serve` runs the same pipeline as `review` and then opens Account Mapping in
 your browser ([ADR 0007](docs/adr/0007-web-review-ui-is-a-thin-layer.md)):
 
 ```sh
 uv run auditor-ai serve data/synthetic/tb_small_usd.csv \
   --entity "Sample Trading SAL" --period-start 2025-01-01 --period-end 2025-12-31 \
-  --currency USD --client demo --reviewer "Your Name" --export out/signed.xlsx
+  --currency USD --client demo --reviewer "Your Name"
 ```
 
 It prints one line, `Review queue: http://127.0.0.1:8765/#token=...`, and opens
 it (`--no-browser` to only print it). The token after `#` is this run's key: the
 page sends it with every request, nothing without it is answered, and the server
-listens on this machine only. Keys: ↑ ↓ move, A approve, R reject, E edit (pick a
-line, type a note), S skip, Shift+↑/↓ select several, Esc close. The Release
-view shows every gate, lists large year-over-year moves to acknowledge, and
-enables the sign-off form once everything passes. Signing off saves the
-mappings, the statements and the sign-off record exactly as the terminal
-`review` does, exports the workbook when `--export` was given, and locks the
-session. Stop the server with Ctrl+C; one process serves one trial balance for
-one reviewer.
+listens on this machine only. Use ↑ and ↓ to move, A to confirm, E to edit,
+S to skip, Shift+↑/↓ to select several, and Esc to close.
+Use **Export to Excel** on either statement to download the draft workbook. Stop the server
+with Ctrl+C. One process serves one trial balance for one reviewer.
+
+The **AI Review** tab can explain mapping and accounting warnings and ask for
+missing context. It cannot post journals, change balances or decide accounting
+policy. Any mapping suggestion must be explicitly applied by the reviewer.
 
 ## Run with a local model
 

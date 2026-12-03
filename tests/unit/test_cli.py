@@ -870,6 +870,13 @@ SERVE_ARGS = (
 def no_real_browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     opened: list[str] = []
     monkeypatch.setattr(cli_module.webbrowser, "open", lambda url: opened.append(url) or True)
+    check = cli_module._check_port_is_free
+    # These tests inject a runner. Keep default-port tests independent of a running app.
+    monkeypatch.setattr(
+        cli_module,
+        "_check_port_is_free",
+        lambda host, port: check(host, 0 if port == 8765 else port),
+    )
     return opened
 
 
