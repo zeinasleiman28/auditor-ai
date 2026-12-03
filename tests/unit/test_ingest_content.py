@@ -17,6 +17,7 @@ from auditor_ai.ingest import IngestError, IngestOptions, load_trial_balance
 from auditor_ai.ingest.content import (
     NO_SIDES,
     NO_TITLES,
+    SUMMARY_ROWS,
     TWO_CURRENCIES,
     Reading,
     read_by_content,
@@ -40,14 +41,31 @@ def sheet_of(rows: Rows, name: str = "Sheet1") -> RawSheet:
 
 
 def read(rows: Rows, **options: object) -> Reading:
+    """The worksheet as read once the reviewer has confirmed its summary rows (ADR 0019).
+    What is read before that answer is the first test's and ``test_review_findings_p0``'s."""
+    options.setdefault("summary_accounts", "all")
     return read_by_content(sheet_of(rows), **options)  # type: ignore[arg-type]
 
 
-def test_the_firms_layout_is_read_with_no_choice_made(tmp_path: Path) -> None:
+def test_the_firms_layout_is_read_and_only_its_summary_rows_are_asked(tmp_path: Path) -> None:
     path = firm_export(tmp_path / "TB made-up 31DEC18.xlsx")
     _, sheets = raw_sheets(path)
-    reading = read_by_content(sheets[1])
     assert sheets[1].name == "4 level"
+    # The columns are found with no choice made. The 26 codes that start other codes are a
+    # question, never a decision (ADR 0019): the reading says what each answer imports to.
+    asked = read_by_content(sheets[1])
+    assert (asked.proven, asked.questions) == (False, (SUMMARY_ROWS,))
+    assert asked.columns == {"code": 0, "name": 1, "debit": 5, "credit": 6}
+    assert asked.summary is not None
+    assert len(asked.summary.candidates) == 26
+    left_out, kept = asked.summary.set_aside, asked.summary.kept
+    assert (left_out.adds_up, left_out.accounts, left_out.total_debit) == (True, 8, 900000)
+    assert (kept.adds_up, kept.accounts) == (True, 34)
+    assert kept.total_debit != left_out.total_debit  # the summary rows counted as well
+    # The file's totals row agrees only without the summary rows: it corroborates the
+    # answer, and never gives it.
+    assert (left_out.totals_checked, kept.totals_checked) == (True, False)
+    reading = read_by_content(sheets[1], summary_accounts="all")
     assert reading == Reading(
         header_row=3,
         columns={"code": 0, "name": 1, "debit": 5, "credit": 6},  # the closing pair, F and G
@@ -70,6 +88,7 @@ def test_the_firms_layout_is_read_with_no_choice_made(tmp_path: Path) -> None:
             sheet="4 level",
             header_row=reading.header_row,
             columns=reading.columns,
+            summary_accounts="all",
         ),
     )
     rows = result.trial_balance.rows
@@ -82,7 +101,7 @@ def test_the_less_detailed_worksheet_also_balances_and_says_how_detailed_it_is(
     tmp_path: Path,
 ) -> None:
     _, sheets = raw_sheets(firm_export(tmp_path / "TB 31DEC18.xlsx"))
-    first = read_by_content(sheets[0])
+    first = read_by_content(sheets[0], summary_accounts="all")
     assert (first.proven, first.accounts, first.detail) == (True, 7, 4)
 
 

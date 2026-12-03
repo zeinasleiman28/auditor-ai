@@ -20,7 +20,7 @@ from test_web_ui_words import forbidden_in
 
 from auditor_ai.domain import TrialBalance
 from auditor_ai.ingest import ENGLISH
-from auditor_ai.ingest.content import Reading
+from auditor_ai.ingest.content import SUMMARY_ROWS, Reading
 from auditor_ai.ingest.layout import RememberedLayout, layout_key
 from auditor_ai.ingest.preview import preview_file, raw_sheets
 from auditor_ai.review import ReleaseStore
@@ -77,6 +77,13 @@ def import_as_read(client: TestClient, path: Path, sent: dict[str, Any]) -> Any:
         "period_to": period["end"],
         "confirmed_currency": money["value"],
     }
+    asked = reading["summary"]
+    if asked is not None:  # the accountant answered: they are summary rows
+        fields["summary_accounts"] = "all"
+    read = asked["set_aside"] if asked is not None else reading
+    fields["approved_accounts"] = str(read["accounts"])
+    fields["approved_total_debit"] = read["total_debit"]
+    fields["approved_total_credit"] = read["total_credit"]
     return send(client, path, **fields)
 
 
@@ -91,7 +98,7 @@ def broken_firm_file(tmp_path: Path) -> Path:
 # --- the firm's layout ---------------------------------------------------------------------------
 
 
-def test_the_firms_workbook_is_read_and_proven_with_nothing_to_choose(tmp_path: Path) -> None:
+def test_the_firms_workbook_is_read_and_only_its_summary_rows_are_asked(tmp_path: Path) -> None:
     _, client = program(tmp_path)
     no_period(client, currency=None)
     sent = look(client, firm_export(tmp_path / FIRM_FILE))
@@ -100,11 +107,23 @@ def test_the_firms_workbook_is_read_and_proven_with_nothing_to_choose(tmp_path: 
         "note": 'The worksheet "TB" also adds up, with fewer account levels; it is not read.',
     }
     tb, four = sent["readings"]
-    assert (tb["proven"], tb["detail"], four["proven"], four["detail"]) == (True, 4, True, 10)
+    assert (tb["readable"], tb["detail"], four["readable"], four["detail"]) == (True, 4, True, 10)
     assert four["columns"] == READ_AS
-    assert (four["header_row"], four["accounts"], four["summary_accounts"]) == (3, 8, 26)
-    assert four["totals_checked"] is True
-    assert four["questions"] == []
+    # ADR 0019: the 26 codes that start other codes are asked about, never decided. The
+    # screen is given what each answer imports to, with its control totals.
+    assert (four["proven"], four["header_row"]) == (False, 3)
+    assert four["questions"] == [SUMMARY_ROWS]
+    asked = four["summary"]
+    assert len(asked["candidates"]) == 26
+    assert asked["set_aside"] == {
+        "adds_up": True,
+        "accounts": 8,
+        "total_debit": "900000",
+        "total_credit": "900000",
+        "totals_checked": True,
+    }
+    assert (asked["kept"]["adds_up"], asked["kept"]["accounts"]) == (True, 34)
+    assert asked["kept"]["totals_checked"] is False
     assert four["notes"] == [
         "Columns D and E give the same balance on every row as F and G; F and G are read."
     ]
@@ -322,6 +341,7 @@ def remembered_preview(path: Path, layout: RememberedLayout) -> Any:
         detect_parent_accounts=True,
         expected_currency="LBP",
         last_currency=None,
+        summary_accounts="all",  # the summary rows confirmed (ADR 0019)
     )
 
 

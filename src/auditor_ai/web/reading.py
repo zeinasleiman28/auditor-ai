@@ -25,9 +25,10 @@ from pydantic import BaseModel, ConfigDict
 
 from auditor_ai.domain.money import MINOR_UNITS
 from auditor_ai.ingest.amounts import NumberFormat
-from auditor_ai.ingest.content import Reading, prove, read_by_content
+from auditor_ai.ingest.content import Outcome, Reading, prove, read_by_content
 from auditor_ai.ingest.preview import FilePreview
 from auditor_ai.ingest.reader import RawSheet
+from auditor_ai.ingest.validate import SummaryAnswer
 from auditor_ai.review import ReleaseStore, ReleaseStoreError
 from auditor_ai.web.period import PreviewOut
 from auditor_ai.web.wording import plain_problems
@@ -40,6 +41,40 @@ CURRENCY_LAST_PERIOD = (
     "The file does not say its currency. This client's last signed period was in {code}. Check it."
 )
 SAME_LAYOUT = "Read the same way as this client's last import, and the figures add up."
+
+
+class OutcomeOut(BaseModel):
+    """What the worksheet imports to under one answer about its summary rows."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adds_up: bool
+    accounts: int = 0
+    total_debit: str | None = None
+    total_credit: str | None = None
+    totals_checked: bool = False
+
+
+class CandidateOut(BaseModel):
+    """One row that may be a total of the accounts under it. The code is the file's own,
+    shown to the reviewer beside the first rows of the file; it is never logged."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    row: int
+    code: str
+    equals: bool
+    heading: bool
+
+
+class SummaryOut(BaseModel):
+    """The question about summary rows: the rows, and what each answer imports to."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    candidates: tuple[CandidateOut, ...]
+    set_aside: OutcomeOut
+    kept: OutcomeOut
 
 
 class ReadingOut(BaseModel):
@@ -61,6 +96,15 @@ class ReadingOut(BaseModel):
     """What the reviewer should know about the reading, in one sentence each."""
     questions: tuple[str, ...] = ()
     """What could not be decided, or did not add up, in one sentence each."""
+    total_debit: str | None = None
+    """The control totals of what was read, as the file's own decimals; None when the
+    worksheet is not read as it stands, or holds several currencies."""
+    total_credit: str | None = None
+    balance_agrees: bool = False
+    summary: SummaryOut | None = None
+    """Set when rows may be summary accounts and the accountant has not said."""
+    readable: bool = False
+    """Checked as it stands, or checked once the question about summary rows is answered."""
 
 
 class CurrencyOut(BaseModel):
@@ -119,35 +163,73 @@ def _notes(reading: Reading) -> tuple[str, ...]:
     return tuple(notes)
 
 
+def _text(amount: object) -> str | None:
+    return None if amount is None else str(amount)
+
+
+def _outcome_out(outcome: Outcome) -> OutcomeOut:
+    return OutcomeOut(
+        adds_up=outcome.adds_up,
+        accounts=outcome.accounts,
+        total_debit=_text(outcome.total_debit),
+        total_credit=_text(outcome.total_credit),
+        totals_checked=outcome.totals_checked,
+    )
+
+
+def _summary_out(reading: Reading) -> SummaryOut | None:
+    asked = reading.summary
+    if asked is None:
+        return None
+    return SummaryOut(
+        candidates=tuple(
+            CandidateOut(row=row, code=c.code, equals=c.equals, heading=c.heading)
+            for row, c in asked.candidates
+        ),
+        set_aside=_outcome_out(asked.set_aside),
+        kept=_outcome_out(asked.kept),
+    )
+
+
 def reading_out(reading: Reading, sheet: str | None, *, remembered: bool = False) -> ReadingOut:
     problems = plain_problems(reading.errors, sheet)
+    asked = reading.summary
+    answerable = asked is not None and (asked.set_aside.adds_up or asked.kept.adds_up)
     notes = (*reading.notes, *_notes(reading))
-    if remembered and reading.proven:
+    if remembered and (reading.proven or answerable):
         notes = (SAME_LAYOUT, *notes)
     return ReadingOut(
         header_row=reading.header_row,
         columns=dict(reading.columns) if reading.columns is not None else None,
         proven=reading.proven,
-        remembered=remembered and reading.proven,
+        remembered=remembered and (reading.proven or answerable),
         accounts=reading.accounts,
         summary_accounts=reading.summary_accounts,
         totals_checked=reading.totals_checked,
         detail=reading.detail,
         notes=notes,
         questions=(*reading.questions, *problems),
+        total_debit=_text(reading.total_debit),
+        total_credit=_text(reading.total_credit),
+        balance_agrees=reading.balance_agrees,
+        summary=_summary_out(reading),
+        readable=reading.proven or answerable,
     )
 
 
-def _read_one(
+def _read_one(  # noqa: PLR0913 (the worksheet, how to read it, and the answers given)
     sheet: RawSheet,
     described_remembered: object,
     *,
     number_format: NumberFormat,
     currency: str | None,
     detect_parent_accounts: bool,
+    summary_accounts: SummaryAnswer = None,
+    column_currency: str | None = None,
 ) -> tuple[Reading, bool]:
     """The client's remembered layout when the figures prove it again; else the reading by
-    content. The bool says which."""
+    content. The bool says which. ``column_currency`` is what a currency column must hold:
+    the engagement's currency, as the import requires (``currency_for_import``)."""
     kept = described_remembered
     if kept is not None:
         columns = dict(getattr(kept, "columns", {}))
@@ -159,14 +241,18 @@ def _read_one(
             currency=currency,
             balance_sign=sign,
             detect_parent_accounts=detect_parent_accounts,
+            summary_accounts=summary_accounts,
+            column_currency=column_currency,
         )
-        if again.proven:
+        if again.proven or again.summary is not None:
             return again, True
     found = read_by_content(
         sheet,
         number_format=number_format,
         currency=currency,
         detect_parent_accounts=detect_parent_accounts,
+        summary_accounts=summary_accounts,
+        column_currency=column_currency,
     )
     return found, False
 
@@ -176,7 +262,7 @@ def chosen_sheet(preview: FilePreview, readings: Sequence[ReadingOut]) -> SheetC
     proven, the rule of the preview (ADR 0012) stands."""
     if not preview.workbook:
         return SheetChoiceOut(name=preview.suggested)
-    proven = [(s, r) for s, r in zip(preview.sheets, readings, strict=True) if r.proven]
+    proven = [(s, r) for s, r in zip(preview.sheets, readings, strict=True) if r.readable]
     if not proven:
         return SheetChoiceOut(name=preview.suggested)
     most = max(r.detail for _, r in proven)
@@ -237,6 +323,7 @@ def read_sheets(  # noqa: PLR0913 (the file, how to read it, and what the client
     detect_parent_accounts: bool,
     expected_currency: str | None,
     last_currency: str | None,
+    summary_accounts: SummaryAnswer = None,
 ) -> tuple[tuple[ReadingOut, ...], tuple[CurrencyOut, ...], SheetChoiceOut]:
     """Each worksheet's reading and currency, and the worksheet read."""
     readings: list[ReadingOut] = []
@@ -248,6 +335,8 @@ def read_sheets(  # noqa: PLR0913 (the file, how to read it, and what the client
             number_format=number_format,
             currency=expected_currency or last_currency,
             detect_parent_accounts=detect_parent_accounts,
+            summary_accounts=summary_accounts,
+            column_currency=expected_currency,
         )
         readings.append(reading_out(reading, sheet.name or None, remembered=kept))
         columns = reading.columns or {}

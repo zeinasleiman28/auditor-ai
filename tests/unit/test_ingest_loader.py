@@ -17,6 +17,7 @@ from auditor_ai.ingest import (
     IngestResult,
     load_trial_balance,
 )
+from auditor_ai.ingest.validate import ASK_SUMMARY, BALANCE_DIFFERS
 
 D = Decimal
 RLM = chr(0x200F)
@@ -334,12 +335,13 @@ def test_parent_accounts_equal_to_their_sub_accounts_are_skipped_with_a_note(
         "512,Banks,600,\n"
         "531,Cash,400,\n"
     )
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts="all")
     assert [r.account_code for r in result.trial_balance.rows] == ["101", "512", "531"]
     assert notes_of(result)[1:] == [
         (2, "parent account 1 skipped: it equals the sum of its 1 sub-account(s)"),
         (3, "parent account 10 skipped: it equals the sum of its 1 sub-account(s)"),
         (5, "parent account 5 skipped: it equals the sum of its 2 sub-account(s)"),
+        (None, "3 summary account(s) left out as the reviewer confirmed"),
     ]
 
 
@@ -355,7 +357,7 @@ def test_every_skipped_parent_has_a_note(tmp_path: Path) -> None:
         "1,Capital accounts,,1000\n"
         "101,Share capital,,1000\n"
     )
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts="all")
     kept = {r.account_code for r in result.trial_balance.rows}
     skipped = {"5", "51", "53", "1"}
     assert kept == {"512", "531", "101"}
@@ -373,13 +375,13 @@ def test_parent_shown_gross_or_net_is_compared_on_its_net_balance(tmp_path: Path
         "41,Customers (gross),100,30\n411,Customers,100,\n419,Advances,,30\n"
         "4,Third parties (net),70,\n51,Banks,,70\n512,Bank,,70\n"
     )
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts="all")
     assert [r.account_code for r in result.trial_balance.rows] == ["411", "419", "512"]
 
 
 def test_parent_heading_without_a_balance_is_skipped_with_a_note(tmp_path: Path) -> None:
     text = HEADER + "60,Purchases,,\n601,Goods,100,\n101,Cap,,100\n"
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts="all")
     assert [r.account_code for r in result.trial_balance.rows] == ["601", "101"]
     assert (2, "parent account 60 skipped: a heading with no balance") in notes_of(result)
 
@@ -387,10 +389,10 @@ def test_parent_heading_without_a_balance_is_skipped_with_a_note(tmp_path: Path)
 def test_parent_that_does_not_equal_its_sub_accounts_is_skipped_with_a_note(
     tmp_path: Path,
 ) -> None:
-    # The lowest-level accounts balance on their own, so they are the trial balance; the
-    # summary that does not add up is said, not refused (ADR 0018).
+    # The reviewer confirmed 40 as a summary account (ADR 0019); that it does not add up is
+    # said, not refused (ADR 0018).
     text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1000,\n"
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts="all")
     assert [r.account_code for r in result.trial_balance.rows] == ["401", "512"]
     assert (
         2,
@@ -398,25 +400,75 @@ def test_parent_that_does_not_equal_its_sub_accounts_is_skipped_with_a_note(
     ) in notes_of(result)
 
 
-def test_parent_that_is_posted_to_is_read_when_only_that_balances(tmp_path: Path) -> None:
+def test_parent_that_is_posted_to_is_read_when_the_reviewer_says_so(tmp_path: Path) -> None:
     # 40 holds its own 900 beside sub-account 401: without it debits do not equal credits.
     text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1900,\n"
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts=frozenset())
     assert [r.account_code for r in result.trial_balance.rows] == ["40", "401", "512"]
     assert (
         2,
         (
-            "account 40 read as an account although 1 code(s) start with its code: it does not "
-            "equal their sum, and debits equal credits only with it"
+            "account 40 read as an account although 1 code(s) are under it: the reviewer said "
+            "it is not a summary account"
         ),
     ) in notes_of(result)
 
 
 def test_parent_that_does_not_add_up_in_a_file_that_never_balances(tmp_path: Path) -> None:
     text = HEADER + "40,Suppliers,,900\n401,Supplier A,,1000\n512,Bank,1500,\n"
-    assert errors_of(write_csv(tmp_path, text)) == (
+    assert errors_of(write_csv(tmp_path, text), summary_accounts="all") == (
         "trial balance does not balance: USD (debits and credits differ)",
     )
+
+
+def test_a_code_that_starts_other_codes_is_asked_about_and_never_decided(tmp_path: Path) -> None:
+    """ADR 0019: with no answer the file is refused, row by row; the reviewer's answer may
+    name some of the candidates, and a code that is not a candidate is never left out."""
+    text = HEADER + "40,Suppliers,,1000\n401,Supplier A,,1000\n512,Bank,1000,\n"
+    path = write_csv(tmp_path, text)
+    assert errors_of(path) == (f"row 2: {ASK_SUMMARY}",)
+    rows = load(path, summary_accounts=frozenset({"40"})).trial_balance.rows
+    assert [r.account_code for r in rows] == ["401", "512"]
+    not_one = (
+        "the answer about summary accounts names 1 code(s) that are not candidates: no other "
+        "account is ever left out"
+    )
+    assert errors_of(path, summary_accounts=frozenset({"512"})) == (not_one,)
+
+
+def test_a_balance_column_that_agrees_with_debit_and_credit_is_said(tmp_path: Path) -> None:
+    text = "code,name,debit,credit,balance\n512,Bank,100,,100\n101,Cap,,100,-100\n"
+    result = load(write_csv(tmp_path, text))
+    note = "column E (a balance) agrees with debit minus credit on every account row"
+    assert (None, note) in notes_of(result)
+
+
+def test_a_balance_cell_that_is_not_an_amount_is_not_compared(tmp_path: Path) -> None:
+    text = "code,name,debit,credit,balance\n512,Bank,100,,n/a\n101,Cap,,100,-100\n"
+    result = load(write_csv(tmp_path, text))
+    note = "column E (a balance) agrees with debit minus credit on every account row"
+    assert (None, note) in notes_of(result)
+
+
+def test_a_balance_column_that_differs_refuses_unless_the_reviewer_chose_the_columns(
+    tmp_path: Path,
+) -> None:
+    """ADR 0019, decision 2: the debit and credit here are the movement, not the balance."""
+    text = (
+        "code,name,debit,credit,balance\n"
+        "512,Bank,500,400,300\n101,Cap,,,-200\n701,Sales,,100,-100\n"
+    )
+    path = write_csv(tmp_path, text)
+    said = BALANCE_DIFFERS.format(letter="E")
+    assert errors_of(path) == (f"row 2: {said}", f"row 3: {said}")
+    result = load(path, accept_balance_difference=True)
+    chosen = (
+        "column E (a balance) differs from debit minus credit on 2 row(s); the columns the "
+        "reviewer chose are read"
+    )
+    assert (None, chosen) in notes_of(result)
+    both = "1 account(s) have an amount in both the debit and the credit column"
+    assert any(message.startswith(both) for _, message in notes_of(result))
 
 
 def test_parent_detection_can_be_turned_off_with_a_note(tmp_path: Path) -> None:
@@ -440,7 +492,7 @@ def test_parent_is_only_matched_within_its_currency(tmp_path: Path) -> None:
 
 def test_totals_row_is_checked_after_parents_are_skipped(tmp_path: Path) -> None:
     text = HEADER + "5,Financial,100,\n512,Bank,100,\n101,Cap,,100\nTotal,,100,100\n"
-    result = load(write_csv(tmp_path, text))
+    result = load(write_csv(tmp_path, text), summary_accounts="all")
     assert (5, "totals row skipped; it matches the sum of the account rows") in notes_of(result)
 
 

@@ -17,6 +17,33 @@
 #
 # TO CONFIRM WITH THE FIRM: how strictly clients follow the chart, and whether
 # classes 8 and 9 appear in trial balances.
+#
+# VERIFICATION (docs/engineering/REVIEW_FINDINGS.md, step K1; Zeina, 1 Dec 2026)
+# Every class below is UNVERIFIED: none has been read in an official text. Each
+# statement in this file will carry one status and its source:
+#   VERIFIED_OFFICIAL  read in the text; the reference and who checked are given
+#   UNVERIFIED         believed, the text not yet checked
+#   CONFIRMED_BY_FIRM  said by the firm's accountant; name and date are given
+#   OBSERVED           seen in a file, nothing more
+#   NOT_FOUND          looked for in the texts and not there
+# Only VERIFIED_OFFICIAL may be called official or enforced as official. Decided
+# (F-32, not yet in the code): a departure from an unverified rule is shown to the
+# accountant for a decision; it is not a hard violation.
+#
+# References to obtain and read. None has been read; none was found in an official
+# source on 1 Dec 2026. The list is not known to be complete, and which text amends
+# which is not known:
+#   Decree 4665/1981, Decision 111/1982, Decision 4779/1993,
+#   Decree 12408/1998, Decree 667/1999, Decision 788/2012
+#
+# This file is the general reference only. One company's own account codes are
+# never written here: they go in that client's own file, outside the repository.
+#
+# TO ASK THE FIRM'S ACCOUNTANT (the full list is in REVIEW_FINDINGS.md):
+# - the firm's official chart of accounts, with the company's own additions marked;
+# - what the "*" beside some accounts of the firm's export means (F-31). Nothing in
+#   the program reads it or relies on it. When answered, record here: the meaning,
+#   who said it, the date, and the ledger program the export comes from.
 # =============================================================================
 chart: lebanese
 version: "0.1.0-draft"

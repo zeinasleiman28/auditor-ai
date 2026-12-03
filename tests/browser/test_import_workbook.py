@@ -115,7 +115,10 @@ def test_two_candidate_worksheets_then_signed_balances_then_the_whole_review(  #
     assert page.locator('input[name="cf-sign"]:checked').count() == 0
     assert page.is_disabled("#cf-import")
     page.check('input[name="cf-sign"][value="debit_positive"]')
-    assert page.is_enabled("#cf-import")
+    # The columns chosen are read by the server before the import: their control totals are
+    # shown, and the import is tied to them (F-04).
+    page.wait_for_selector("#cf-import:enabled")
+    assert page.inner_text("#cf-totals").startswith("Control totals:")
     letters = " ".join(page.inner_text(".pv thead").split())
     assert letters == "A Account code B Account name C Balance"  # each column says its use
     page.click("#cf-back")

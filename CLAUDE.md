@@ -15,6 +15,28 @@ financial accuracy and usability are non-negotiable.
   playbook, follow the stricter rule and tell Zeina; do not settle the conflict yourself.
 - Only Zeina changes the playbook's gates or its ledger.
 
+## Where things are
+
+Read what the task needs, not all of it. Nothing below is loaded by itself.
+
+| For | Read |
+|---|---|
+| The gates, the security rules, the budget | `ENGINEERING_PLAYBOOK.md` |
+| The orders for the overnight run (Zeina, 1 Dec 2026) | `docs/engineering/OVERNIGHT_IMPLEMENTATION_DIRECTIVE.md` |
+| What is wrong, each finding's status, the steps and their order | `docs/engineering/REVIEW_FINDINGS.md` |
+| What was changed and run, by date | `docs/engineering/IMPLEMENTATION_LOG.md` |
+| A stage's or a run's report, for review and acceptance | `docs/engineering/evidence/` |
+| Fable's technical assessment of the whole product (1 Dec 2026), its critical path and milestones | `docs/engineering/FABLE_ASSESSMENT_2026-12-01.md` |
+| The product's steps and their order | `docs/plan.md` |
+| Why a design is as it is | the ADR named in "Layout" below, in `docs/adr/` |
+| The design, the threats, the known failures | `docs/architecture.md`, `docs/threat-model.md`, `docs/failure-matrix.md` |
+| History, not instructions | `docs/roadmap.md`, `docs/week-plan.md`, `docs/increments/`, `docs/project-brief.md` |
+
+- Every session that changes anything adds one entry at the end of the implementation log.
+  A finding's status changes only in the register, under the register's own rules.
+- Where these documents disagree, the register lists it (F-27, F-37 to F-42). Until Zeina
+  rules, the stricter rule applies.
+
 ## Project context
 
 Read `docs/project-brief.md` for background and decision history; where it
@@ -162,6 +184,10 @@ Run `uv run poe check` before declaring any change done.
   unchanged loader (`loader.load_sheet`); `web/reading.py` turns that into what the screen
   states, chooses the worksheet and proposes the currency (ADR 0016, superseding decisions 1
   and 2 of ADR 0012).
+  `validate.py` holds the checks kept apart from finding the columns (ADR 0019): the rows
+  that may be summary accounts, which only the reviewer's answer leaves out
+  (`IngestOptions.summary_accounts`, `--summary-accounts`), and a balance column compared
+  with the debit and credit read beside it. The loader calls them, so every path does.
 - `src/auditor_ai/reconcile/`: `auditor-ai reconcile FILE --period-end YYYY-MM-DD` imports a
   file the way the import screen does, then proves the import equals the file. `source.py`
   reads the raw cells a second time and `check.py` compares; neither may import

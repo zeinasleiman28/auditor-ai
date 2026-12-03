@@ -55,7 +55,7 @@ def new_engagement_by_its_name(page: Any, url: str) -> None:
     page.wait_for_selector("#import-view:not(.hidden)")
 
 
-def test_the_firms_layout_imports_with_no_choice_made(
+def test_the_firms_layout_asks_only_about_its_summary_rows(
     page: Any,
     program: Program,  # noqa: F811 (the imported fixture)
     tmp_path: Path,
@@ -78,12 +78,31 @@ def test_the_firms_layout_imports_with_no_choice_made(
         "Credit G (CR Bal LL)"
     )
     assert "Columns D and E give the same balance on every row as F and G" in columns
-    assert " ".join(page.inner_text("#cf-proof").split()) == (
-        "Checked: 8 accounts read; debits equal credits; 26 summary accounts equal their "
-        "sub-accounts and are not counted twice; the totals row equals the accounts."
+    # ADR 0019: the worksheet, the period, the currency and the columns are read with no
+    # choice made. The 26 codes that start other codes are asked about, never decided, and
+    # nothing is said to be checked before the accountant answers.
+    assert " ".join(page.inner_text("#cf-summary-ask").split()) == (
+        "26 rows may be totals of the accounts under them. Imported as accounts, their "
+        "amounts would be counted twice. Say what they are."
     )
-    assert page.locator("#confirm-card input:visible, #confirm-card select:visible").count() == 0
-    assert page.is_enabled("#cf-import")  # nothing to choose: one click
+    assert page.inner_text("#cf-summary-totals") == (
+        "The totals row of your file equals the accounts without these rows."
+    )
+    assert page.locator("#cf-proof").count() == 0
+    assert page.locator("#confirm-card input:visible, #confirm-card select:visible").count() == 2
+    assert page.is_disabled("#cf-import")
+    page.check('input[name="cf-summary"][value="none"]')  # imported as accounts: counted twice
+    assert "34 accounts" in page.inner_text("#cf-totals")
+    page.check('input[name="cf-summary"][value="all"]')
+    assert " ".join(page.inner_text("#cf-proof").split()) == (
+        "Checked: 8 accounts read; debits equal credits; 26 summary rows left out, as you "
+        "said; the totals row equals the accounts."
+    )
+    assert " ".join(page.inner_text("#cf-totals").split()) == (
+        "Control totals: 8 accounts · total debits 900,000 · total credits 900,000. Compare "
+        "them with the client's trial balance. Importing confirms them."
+    )
+    assert page.is_enabled("#cf-import")
     page.click("#cf-import")
     page.wait_for_selector("#tabs .tab.active")
     page.wait_for_selector('#tabs .tab[data-tab="none"]')
@@ -112,5 +131,61 @@ def test_a_file_that_is_not_in_balance_asks_and_says_so(
     assert page.locator("#cf-proof").count() == 0  # nothing is said to be checked
     assert page.input_value('select[data-col="debit"]') == "5"  # the reading is still shown
     assert page.is_disabled("#cf-import")  # the import would be refused for the same reason
-    page.select_option('select[data-col="debit"]', "3")  # a change: the server checks it again
+    # A change: the server reads the file with the columns chosen before anything is
+    # imported. Column D is the movement, so the figures still do not add up, the screen
+    # says so, and the import stays off: it would be refused for the same reason (F-04).
+    page.select_option('select[data-col="debit"]', "3")
+    page.wait_for_selector("#cf-proof", state="detached")  # the reply has come back
+    asked = [" ".join(t.split()) for t in page.locator("#confirm-card .cf-wrong").all_inner_texts()]
+    assert [text for text in asked if text] == [NOT_IN_BALANCE]
+    assert page.is_disabled("#cf-import")
+    page.select_option('select[data-col="debit"]', "5")  # back to the closing balance
+    page.wait_for_selector("#cf-proof", state="detached")
+    assert page.is_disabled("#cf-import")  # still not in balance: nothing is imported
+
+
+TYPE_BETWEEN: list[list[object]] = [
+    ["Acc", "Type", "Label", "DB Bal LL", "CR Bal LL"],
+    ["1000", "BS", "Current assets", 300000, None],
+    ["1100", "BS", "Cash", 100000, None],
+    ["1200", "BS", "Bank", 200000, None],
+    ["4000", "BS", "Liabilities", None, 120000],
+    ["4100", "BS", "Suppliers", None, 120000],
+    ["7000", "PL", "Income", None, 180000],
+    ["7100", "PL", "Sales", None, 180000],
+]
+"""A made-up export: a "Type" column between the code and the name, and summary accounts
+written with padding zeros (1000 over 1100 and 1200)."""
+
+
+def test_columns_chosen_by_hand_are_read_before_the_import_and_tied_to_it(
+    page: Any,
+    program: Program,  # noqa: F811 (the imported fixture)
+    tmp_path: Path,
+) -> None:
+    """F-04: the accountant changes a column, the server reads the file with the columns
+    chosen, the rows that may be summary accounts are listed and answered, the control
+    totals are shown, and the import brings in exactly that."""
+    page.set_default_timeout(30_000)
+    new_engagement_by_its_name(page, program.start(agent=False))
+    check_file(page, save(workbook({"TB": TYPE_BETWEEN}), tmp_path / FILE))
+    page.wait_for_selector("#confirm:not(.hidden)")
+    assert "Account name B (Type)" in line(page, "columns")  # F-07: the Type column is taken
+    page.click('[data-change="columns"]')
+    page.select_option('select[data-col="name"]', "2")  # the accountant names column C
+    page.wait_for_selector("#cf-summary-ask")  # the server has read the columns chosen
+    assert " ".join(page.inner_text("#cf-summary-ask").split()) == (
+        "3 rows may be totals of the accounts under them. Imported as accounts, their "
+        "amounts would be counted twice. Say what they are."
+    )
+    assert page.locator("#cf-totals").count() == 0  # nothing to approve before the answer
+    assert page.is_disabled("#cf-import")
+    page.check('input[name="cf-summary"][value="all"]')
+    assert " ".join(page.inner_text("#cf-totals").split()) == (
+        "Control totals: 4 accounts · total debits 300,000 · total credits 300,000. Compare "
+        "them with the client's trial balance. Importing confirms them."
+    )
     assert page.is_enabled("#cf-import")
+    page.click("#cf-import")
+    page.wait_for_selector("#tabs .tab.active")
+    assert " of 4 accounts shown" in page.inner_text("#sb-left")

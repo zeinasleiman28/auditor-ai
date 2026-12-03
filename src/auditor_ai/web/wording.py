@@ -490,6 +490,14 @@ def plain_ingest_problem(text: str, sheet: str | None = None) -> str:
 
 # --- The import's problems, grouped (plan of 29 Nov, step 1) -------------------------------------
 
+SUMMARY_ASK = (
+    "may be a total of the accounts under it. Say whether these rows are summary rows before "
+    "importing."
+)
+BALANCE_DIFFERS = (
+    "the balance in column {1} is not the debit less the credit read beside it, so those "
+    "debit and credit columns do not hold the closing balance. Choose the columns that do."
+)
 SUMMARY_DIFFERS = (
     "a summary account does not equal the sum of the accounts under it. Check those rows in "
     "the file; if they are accounts you post to, untick 'Skip summary accounts' where you "
@@ -536,6 +544,8 @@ _PROBLEM_KINDS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
     (re.compile(pattern), sentence)
     for pattern, sentence in (
         (r"^a parent account with ", SUMMARY_DIFFERS),
+        (r"^may be a summary account", SUMMARY_ASK),
+        (r"^the balance in column (\S+) differs from debit minus credit", BALANCE_DIFFERS),
         (r"^totals row does not equal the sum of the account rows", TOTALS_DIFFER),
         (r"^account code is missing$", "the account code is missing."),
         (r"^account name is missing$", "the account name is missing."),

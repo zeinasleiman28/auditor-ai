@@ -104,6 +104,17 @@ from auditor_ai.ingest.reader import (
     read_xls_sheets,
     sheets_with_data,
 )
+from auditor_ai.ingest.validate import (
+    ASK_SUMMARY,
+    BALANCE_DIFFERS,
+    Candidate,
+    SummaryAnswer,
+    balance_column,
+    differs,
+    not_candidates,
+    set_aside,
+    summary_candidates,
+)
 
 MAX_REPORTED_ERRORS = 50
 TOTAL_WORDS = frozenset(
@@ -159,9 +170,17 @@ class IngestResult(BaseModel):
 class IngestError(ValueError):
     """The file cannot become a trial balance. ``errors`` lists every problem found."""
 
-    def __init__(self, errors: Sequence[str], sheet: str | None = None) -> None:
+    def __init__(
+        self,
+        errors: Sequence[str],
+        sheet: str | None = None,
+        candidates: Sequence[tuple[int, Candidate]] = (),
+    ) -> None:
         self.errors = tuple(errors)
         self.sheet = sheet
+        self.candidates = tuple(candidates)
+        """The rows that may be summary accounts, each with its row number, when the file
+        was refused because nobody has said whether they are (ADR 0019)."""
         """The worksheet the problems are in; None for a CSV file or a problem with the
         whole workbook."""
         shown = "\n".join(self.errors[:MAX_REPORTED_ERRORS])
@@ -194,6 +213,13 @@ class IngestOptions:
     it, the titles are not interpreted at all."""
     balance_sign: BalanceSign | None = None
     """Required when amounts come from one balance column, refused otherwise."""
+    summary_accounts: SummaryAnswer = None
+    """The reviewer's answer about the rows that may be summary accounts (ADR 0019): the
+    codes that are, or ``"all"`` of the candidates. None: nobody has answered, and a file
+    with such rows is refused, naming them. No account is ever left out without it."""
+    accept_balance_difference: bool = False
+    """The reviewer chose the debit and credit columns after being told that a balance
+    column beside them differs: the difference is then a note, not a refusal."""
 
 
 class _CellError(ValueError):
@@ -226,6 +252,12 @@ class _State:
     balance does not balance, since one of them may be an account."""
     extra_places: list[int] = field(default_factory=list)
     """Rows holding an amount with more decimal places than the currency uses (ADR 0018)."""
+    other_balance: int | None = None
+    """A column titled as a balance beside the debit and credit read (ADR 0019)."""
+    balance_differs: list[int] = field(default_factory=list)
+    """Rows on which that balance is not debit minus credit, in either sign."""
+    candidates: list[tuple[int, Candidate]] = field(default_factory=list)
+    """Rows that may be summary accounts and that nobody has answered about."""
 
     def note(self, row: int | None, message: str) -> None:
         self.notes.append(IngestNote(row=row, message=message))
@@ -712,82 +744,111 @@ def _parse_row(state: _State, raw: RawRow) -> None:
         return
     state.first_seen[key] = n
     state.rows.append(row)
+    _compare_balance(state, raw, row)
 
 
-def _parents(rows: Sequence[TrialBalanceRow]) -> dict[tuple[str, str], list[TrialBalanceRow]]:
-    """Each parent account's sub-accounts, keyed by (code, currency).
-
-    Sorted by code, the codes starting with "5" sit right after "5" itself.
-    """
-    parents: dict[tuple[str, str], list[TrialBalanceRow]] = {}
-    for currency in {row.currency for row in rows}:
-        ordered = sorted((r for r in rows if r.currency == currency), key=lambda r: r.account_code)
-        for i, row in enumerate(ordered):
-            j = i + 1
-            while j < len(ordered) and ordered[j].account_code.startswith(row.account_code):
-                j += 1
-            if j > i + 1:
-                parents[(row.account_code, currency)] = ordered[i + 1 : j]
-    return parents
-
-
-def _check_parent(state: _State, parent: TrialBalanceRow, leaves: list[TrialBalanceRow]) -> bool:
-    """Whether the parent equals its sub-accounts (or is a heading), with a note when it does."""
-    n = state.first_seen[(parent.account_code, parent.currency)]
-    code = parent.account_code
-    if parent.debit == 0 and parent.credit == 0:
-        state.note(n, f"parent account {code} skipped: a heading with no balance")
-        return True
-    net = parent.debit - parent.credit
-    total = sum((leaf.debit - leaf.credit for leaf in leaves), Decimal(0))
-    if net == total:
-        message = f"it equals the sum of its {len(leaves)} sub-account(s)"
-        state.note(n, f"parent account {code} skipped: {message}")
-    return net == total
+def _compare_balance(state: _State, raw: RawRow, row: TrialBalanceRow) -> None:
+    """Keep the row when the balance column beside the debit and credit differs from them."""
+    column = state.other_balance
+    if column is None:
+        return
+    cell = raw.cells[column] if column < len(raw.cells) else None
+    try:
+        balance, _ = parse_amount(
+            cell, number_format=state.options.number_format, minor_unit=PLACES_WHEN_UNKNOWN
+        )
+    except AmountError:
+        return
+    if differs(row.debit, row.credit, balance):
+        state.balance_differs.append(raw.number)
 
 
-def _balanced(rows: Sequence[TrialBalanceRow]) -> bool:
-    """Whether debits equal credits in every currency."""
-    net: dict[str, Decimal] = {}
-    for row in rows:
-        net[row.currency] = net.get(row.currency, Decimal(0)) + row.debit - row.credit
-    return not any(net.values())
-
-
-def _skip_parent_accounts(state: _State) -> None:
-    """Set the parent accounts aside (ADR 0018). The accounts are the lowest-level codes. A
-    parent that does not equal its sub-accounts is set aside too, with a note, unless the
-    lowest-level accounts alone do not balance and do balance with those parents: then they
-    are accounts that are posted to, and they are read."""
-    if not state.options.detect_parent_accounts:
+def _settle_summary_accounts(state: _State) -> None:
+    """The rows that may be summary accounts (ADR 0019). A code that starts other codes, or
+    equals them once its trailing zeros are removed, is a candidate and no more: it is left
+    out only when the reviewer said it is a summary row. With no answer the file is refused,
+    naming each candidate; an account is never left out, or counted beside its accounts,
+    without that being said."""
+    options = state.options
+    if not options.detect_parent_accounts:
         state.note(None, "parent-account detection is off: every code is read as an account")
         return
-    parents = _parents(state.rows)
-    unequal: dict[tuple[str, str], int] = {}
-    for row in state.rows:
-        key = (row.account_code, row.currency)
-        subs = parents.get(key)
-        if subs is not None:
-            leaves = [r for r in subs if (r.account_code, r.currency) not in parents]
-            if not _check_parent(state, row, leaves):
-                unequal[key] = len(leaves)
-    lowest = [r for r in state.rows if (r.account_code, r.currency) not in parents]
-    posted = [
-        r
-        for r in state.rows
-        if (r.account_code, r.currency) not in parents or (r.account_code, r.currency) in unequal
-    ]
-    read = bool(unequal) and not _balanced(lowest) and _balanced(posted)
-    for key, count in unequal.items():
-        said = (
-            f"account {key[0]} read as an account although {count} code(s) start with its "
-            "code: it does not equal their sum, and debits equal credits only with it"
-            if read
-            else f"parent account {key[0]} skipped: it does not equal the sum of its "
-            f"{count} sub-account(s)"
+    candidates = summary_candidates(state.rows)
+    if not candidates:
+        return
+    rows_of = [(state.first_seen[(c.code, c.currency)], c) for c in candidates]
+    if options.summary_accounts is None:
+        state.candidates = rows_of
+        state.errors += [f"row {n}: {ASK_SUMMARY}" for n, _ in rows_of]
+        return
+    unknown = not_candidates(candidates, options.summary_accounts)
+    if unknown:
+        state.errors.append(
+            f"the answer about summary accounts names {unknown} code(s) that are not "
+            "candidates: no other account is ever left out"
         )
-        state.note(state.first_seen[key], said)
-    state.rows = posted if read else lowest
+        return
+    aside = set_aside(candidates, options.summary_accounts)
+    for n, c in rows_of:
+        if (c.code, c.currency) not in aside:
+            said = (
+                f"account {c.code} read as an account although {c.under} code(s) are under "
+                "it: the reviewer said it is not a summary account"
+            )
+        elif c.heading:
+            said = f"parent account {c.code} skipped: a heading with no balance"
+        elif c.equals:
+            said = (
+                f"parent account {c.code} skipped: it equals the sum of its "
+                f"{c.under} sub-account(s)"
+            )
+        else:
+            said = (
+                f"parent account {c.code} skipped: it does not equal the sum of its "
+                f"{c.under} sub-account(s)"
+            )
+        state.note(n, said)
+    if aside:
+        state.note(None, f"{len(aside)} summary account(s) left out as the reviewer confirmed")
+    state.rows = [r for r in state.rows if (r.account_code, r.currency) not in aside]
+
+
+def _say_balance_column(state: _State) -> None:
+    """What the balance column beside the debit and credit showed (ADR 0019, decision 2)."""
+    if state.other_balance is None:
+        return
+    letter = get_column_letter(state.other_balance + 1)
+    if not state.balance_differs:
+        state.note(
+            None,
+            f"column {letter} (a balance) agrees with debit minus credit on every account row",
+        )
+    elif state.options.accept_balance_difference:
+        state.note(
+            None,
+            f"column {letter} (a balance) differs from debit minus credit on "
+            f"{len(state.balance_differs)} row(s); the columns the reviewer chose are read",
+        )
+    else:
+        said = BALANCE_DIFFERS.format(letter=letter)
+        state.errors += [f"row {n}: {said}" for n in state.balance_differs]
+
+
+def _say_both_sides(state: _State) -> None:
+    """A closing balance sits on one side (ADR 0019, decision 3): a note, never a refusal."""
+    rows = [
+        state.first_seen[(r.account_code, r.currency)] for r in state.rows if r.debit and r.credit
+    ]
+    if not rows:
+        return
+    shown = ", ".join(map(str, rows[:MAX_ROWS_IN_A_NOTE]))
+    more = len(rows) - MAX_ROWS_IN_A_NOTE
+    state.note(
+        None,
+        f"{len(rows)} account(s) have an amount in both the debit and the credit column: the "
+        f"columns may hold the period's movement, not the closing balance: rows {shown}"
+        + (f" and {more} more" if more > 0 else ""),
+    )
 
 
 def _check_totals(state: _State) -> None:
@@ -842,7 +903,9 @@ def _parse_rows(state: _State, rows: Sequence[RawRow]) -> None:
             + (f" and {more} more" if more > 0 else ""),
         )
     if state.rows:
-        _skip_parent_accounts(state)
+        _settle_summary_accounts(state)
+        _say_balance_column(state)
+        _say_both_sides(state)
         _check_totals(state)
     _settle_nameless(state)
     if not state.errors:
@@ -966,9 +1029,10 @@ def load_sheet(  # noqa: PLR0913 (one worksheet, its engagement details and how 
     except HeaderError as exc:
         raise IngestError([str(exc)], sheet=name) from exc
     state = _State(header=header, options=opts, notes=notes + header_notes)
+    state.other_balance = balance_column(sheet.rows[header.row_index].cells, header.columns)
     _parse_rows(state, sheet.rows[header.row_index + 1 :])
     if state.errors:
-        raise IngestError(state.errors, sheet=name)
+        raise IngestError(state.errors, sheet=name, candidates=state.candidates)
     try:
         tb = TrialBalance(
             entity=entity, period_start=period_start, period_end=period_end, rows=tuple(state.rows)

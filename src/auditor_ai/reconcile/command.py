@@ -22,6 +22,7 @@ from typing import TextIO
 from auditor_ai.ingest import IngestError, IngestOptions, IngestResult, load_trial_balance
 from auditor_ai.ingest.amounts import ENGLISH, FRENCH_POINT, FRENCH_SPACE
 from auditor_ai.ingest.preview import describe_sheets, raw_sheets
+from auditor_ai.ingest.validate import answer_from
 from auditor_ai.reconcile.check import LINES, Claim, Imported, Outcome, check
 from auditor_ai.reconcile.source import read_cells
 from auditor_ai.web.engagements import period_start_for
@@ -35,6 +36,7 @@ NUMBER_FORMATS = {fmt.name: fmt for fmt in (ENGLISH, FRENCH_SPACE, FRENCH_POINT)
 ASKED_WORKSHEET = "asked_which_worksheet"
 ASKED_COLUMNS = "asked_which_columns"
 ASKED_FIGURES = "figures_not_proven"
+ASKED_SUMMARY_ROWS = "asked_summary_rows"
 ASKED_SIGN = "asked_the_sign_of_the_balance_column"
 ASKED_CURRENCY = "asked_the_currency"
 REFUSALS: tuple[tuple[str, str], ...] = (
@@ -82,6 +84,11 @@ def add_parser(commands: "argparse._SubParsersAction[argparse.ArgumentParser]") 
         "--no-parent-detection", action="store_true", help="read parent accounts as accounts"
     )
     sub.add_argument(
+        "--summary-accounts",
+        metavar="all|none|CODES",
+        help="which of the rows that may be summary accounts are: all, none, or their codes",
+    )
+    sub.add_argument(
         "--out", type=Path, default=DEFAULT_OUT, help="folder of the full report (private)"
     )
 
@@ -116,6 +123,7 @@ def _as_the_screen_reads(args: argparse.Namespace) -> _Read:
         described,
         number_format=NUMBER_FORMATS[args.number_format],
         detect_parent_accounts=not args.no_parent_detection,
+        summary_accounts=answer_from(args.summary_accounts),
         expected_currency=args.currency.strip().upper() if args.currency else None,
         last_currency=None,
     )
@@ -129,6 +137,8 @@ def _as_the_screen_reads(args: argparse.Namespace) -> _Read:
     asked = []
     if reading.columns is None or reading.header_row is None:
         asked.append(ASKED_COLUMNS)
+    elif reading.summary is not None:  # rows that may be summary accounts, and no answer
+        asked.append(ASKED_SUMMARY_ROWS)
     elif not reading.proven:
         one_balance = "balance" in reading.columns and not reading.questions
         asked.append(ASKED_SIGN if one_balance else ASKED_FIGURES)
@@ -145,6 +155,7 @@ def _as_the_screen_reads(args: argparse.Namespace) -> _Read:
         detect_parent_accounts=not args.no_parent_detection,
         header_row=reading.header_row,
         columns=reading.columns,
+        summary_accounts=answer_from(args.summary_accounts),
     )
     return _Read(sheet, options, (), tuple(details))
 
@@ -162,6 +173,7 @@ def _claim(result: IngestResult, options: IngestOptions, expected: tuple[date, d
         currency=options.currency,
         number_format=options.number_format.name,
         detect_summary_accounts=options.detect_parent_accounts,
+        summary_answer=options.summary_accounts,
     )
 
 

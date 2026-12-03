@@ -1451,12 +1451,71 @@
     I.choice = sheetChoice(sheet, reading);
     I.period = sheetPeriod(I.preview, sheet);
     I.money = sheetCurrency(I.preview, sheet);
+    I.summaryAnswer = null; // "all": they are summary rows; "none": they are accounts
+    I.checked = null; // the check of columns chosen by hand, and the one on its way
+    I.checking = null;
     I.open = openParts(I.preview, sheet, reading, I.period, I.money);
   }
 
   function readingOf(preview, sheet) {
     const i = sheet && preview.readings ? preview.sheets.indexOf(sheet) : -1;
     return i >= 0 ? preview.readings[i] : null;
+  }
+
+  function shownReading(I) {
+    // The reading the screen states: the server's own, or, for columns the accountant chose,
+    // the check of those columns once it has come back (null while it is on its way).
+    const sheet = I.preview.sheets.find((s) => s.name === I.choice.sheet) || null;
+    if (!I.choice.edited) return readingOf(I.preview, sheet);
+    return I.checked && I.checked.key === checkKey(I) ? I.checked.reading : null;
+  }
+
+  function checkFields(I) {
+    // What the server reads the file with: the columns chosen and the currency confirmed.
+    const fields = importFields(I.preview, I.choice);
+    if (I.money && I.money.value && !(I.money.from_column && I.choice.cols.currency !== undefined)) {
+      fields.confirmed_currency = I.money.value;
+    }
+    return fields;
+  }
+
+  function checkKey(I) {
+    return JSON.stringify(checkFields(I));
+  }
+
+  async function checkColumns() {
+    // Columns chosen by hand are read by the server as the import will read them, before the
+    // import: the screen then shows their control totals and the rows that may be summary
+    // accounts, and the import is tied to them (F-04). A later change wins over an earlier reply.
+    const I = S.importing;
+    if (!I || !I.choice.edited || importProblem(I.choice)) return;
+    const key = checkKey(I);
+    if (I.checked && I.checked.key === key && !I.checked.retry) { I.checking = null; return; } // a reply in flight is for other columns: dropped
+    if (I.checking === key) return;
+    I.checking = key;
+    const request = uploadRequest(I.file, Object.assign({}, I.fields, checkFields(I)));
+    request.url = request.url.replace("/api/upload?", "/api/upload/columns?");
+    let reply;
+    try {
+      reply = await sendFile(request);
+    } catch (err) {
+      if (S.importing === I && I.checking === key) I.checking = null;
+      throw err;
+    }
+    // Dropped: another file, other columns since, or the accountant left this screen.
+    if (S.importing !== I || I.checking !== key || $("confirm").classList.contains("hidden")) return;
+    I.checking = null;
+    const said = refusal(reply.data);
+    const reading = reply.ok ? reply.data
+      : { proven: false, summary: null, notes: [], questions: said.problems.length ? said.problems : [said.message] };
+    // A refusal that names what to fix in the file (422) stands until something changes; any
+    // other failure is asked again the next time these fields are checked.
+    I.checked = { key, reading: Object.assign({ byHand: true }, reading), retry: !reply.ok && reply.status !== 422 };
+    I.summaryAnswer = null; // the rows asked about are those of the columns now chosen
+    const focused = document.activeElement && document.activeElement.id;
+    showConfirm();
+    const again = focused && $("confirm-card").querySelector(`#${focused}`);
+    if (again) again.focus(); // the accountant may be typing the period or the currency
   }
 
   function sheetCurrency(preview, sheet) {
@@ -1468,7 +1527,7 @@
   function openParts(preview, sheet, reading, period, money) {
     // A part of the screen is open (its controls shown) when it holds a question; else it
     // is one line with Change. Nothing proven is asked again.
-    const proven = Boolean(reading && reading.proven);
+    const proven = Boolean(reading && (reading.proven || reading.summary));
     return {
       sheet: Boolean(preview.workbook) && !(sheet && proven),
       period: !period.to || period.choices.length > 0,
@@ -1826,20 +1885,75 @@
     }).filter(Boolean).join(" · ");
   }
 
-  function proofHtml(reading, choice) {
-    // What the figures proved, when the columns imported are the ones that were proven.
-    if (!reading || !reading.proven) return "";
-    if (choice.edited) return '<p class="cf-proof" id="cf-proof">Your choice of columns is checked when you import.</p>';
-    const parts = [`${reading.accounts} accounts read`, "debits equal credits"];
-    if (reading.summary_accounts) parts.push(`${reading.summary_accounts} summary accounts equal their sub-accounts and are not counted twice`);
-    if (reading.totals_checked) parts.push("the totals row equals the accounts");
-    return `<p class="cf-proof" id="cf-proof"><b>Checked:</b> ${esc(parts.join("; "))}.</p>`;
+  function grouped(amount) {
+    // "900000.5" as "900,000.5": the figure is the file's own, only easier to read.
+    const [whole, decimals] = String(amount).split(".");
+    return whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",") + (decimals === undefined ? "" : `.${decimals}`);
+  }
+
+  function readAs(reading, choice, answer) {
+    // What the file imports to as the screen stands: the accounts and their control totals.
+    // Null when that is not known: columns the accountant changed and not yet checked, a
+    // question not answered.
+    if (!reading || (choice.edited && !reading.byHand)) return null;
+    if (reading.summary) return answer === "all" ? reading.summary.set_aside : answer === "none" ? reading.summary.kept : null;
+    return reading.proven ? reading : null;
+  }
+
+  function totalsHtml(read) {
+    // The control totals the accountant compares with the client's own trial balance.
+    // Importing sends them back: the import is refused if it reads anything else.
+    if (!read || read.adds_up === false || read.total_debit == null) return "";
+    return `<p class="cf-totals" id="cf-totals"><b>Control totals:</b> ${read.accounts} accounts · total debits ${esc(grouped(read.total_debit))} · ` +
+      `total credits ${esc(grouped(read.total_credit))}. Compare them with the client's trial balance. Importing confirms them.</p>`;
+  }
+
+  function proofHtml(reading, choice, answer) {
+    // What was checked: for the columns the server read, or for those the accountant chose
+    // once the server has read them.
+    if (choice.edited && !reading && !importProblem(choice)) {
+      return '<p class="cf-proof" id="cf-proof" role="status">Reading the file with the columns you chose…</p>';
+    }
+    if (!reading || !(reading.proven || reading.summary)) return "";
+    const read = readAs(reading, choice, answer);
+    if (!read || read.adds_up === false) return "";
+    const parts = [`${read.accounts} accounts read`, "debits equal credits"];
+    if (reading.summary_accounts) parts.push(`${reading.summary_accounts} summary accounts left out as confirmed`);
+    if (reading.summary && answer === "all") parts.push(`${reading.summary.candidates.length} summary rows left out, as you said`);
+    if (reading.summary && answer === "none") parts.push(`${reading.summary.candidates.length} rows imported as accounts, as you said`);
+    if (reading.balance_agrees) parts.push("the balance column agrees with the debit and credit read");
+    if (read.totals_checked) parts.push("the totals row equals the accounts");
+    return `<p class="cf-proof" id="cf-proof"><b>Checked:</b> ${esc(parts.join("; "))}.</p>` + totalsHtml(read);
+  }
+
+  function summaryHtml(reading, choice, answer) {
+    // Rows that may be totals of the accounts under them. The program never decides: the
+    // accountant says, and the answer is recorded with the import.
+    const radio = (value, words) => `<label><input type="radio" name="cf-summary" value="${value}"${answer === value ? " checked" : ""}>${words}</label>`;
+    const choices = '<div class="cf-choice" role="radiogroup" aria-label="Summary rows">' +
+      radio("all", "They are summary rows. Leave them out.") + radio("none", "They are accounts. Import them.") + "</div>";
+    if (!reading || !reading.summary) return ""; // columns chosen by hand: asked once they are read
+    const asked = reading.summary;
+    const n = asked.candidates.length;
+    const what = (c) => c.heading ? "no amount" : c.equals ? "equals the accounts under it" : "does not equal the accounts under it";
+    const rows = asked.candidates.map((c) => `<li>Row ${c.row} · ${esc(c.code)} · ${what(c)}</li>`).join("");
+    const without = asked.set_aside.totals_checked && !asked.kept.totals_checked;
+    const withThem = asked.kept.totals_checked && !asked.set_aside.totals_checked;
+    const corroborates = without ? "The totals row of your file equals the accounts without these rows."
+      : withThem ? "The totals row of your file equals the accounts with these rows." : "";
+    const read = readAs(reading, choice, answer);
+    const wrong = read && read.adds_up === false ? "Read this way, debits do not equal credits. Choose the other answer, or check the file." : "";
+    return "<h2>Summary rows</h2>" +
+      `<p class="cf-wrong" id="cf-summary-ask" role="alert">${n} ${n === 1 ? "row" : "rows"} may be totals of the accounts under them. Imported as accounts, their amounts would be counted twice. Say what they are.</p>` +
+      `<details class="cf-rows"><summary>Show the ${n} ${n === 1 ? "row" : "rows"}</summary><ul>${rows}</ul></details>` +
+      (corroborates ? `<p class="cf-note" id="cf-summary-totals" role="note">${corroborates}</p>` : "") + choices +
+      `<p class="cf-wrong" id="cf-summary-problem" role="status">${wrong}</p>`;
   }
 
   function questionsHtml(reading, choice, sheet) {
     // What did not add up, or could not be decided, for the columns as the server read them.
     // A sentence the worksheet's own notes already say is not said twice.
-    if (!reading || choice.edited || !reading.questions.length) return "";
+    if (!reading || (choice.edited && !reading.byHand) || !reading.questions.length || reading.summary) return "";
     const said = new Set((sheet && sheet.messages) || []);
     return reading.questions.filter((q) => !said.has(q)).map((q) => `<p class="cf-wrong" role="alert">${esc(q)}</p>`).join("");
   }
@@ -1883,10 +1997,16 @@
     // keep it off until something is changed: the import would be refused for the same reason.
     const period = periodCheck(I.period, I.preview.period_rules);
     const money = currencyCheck(I.money, I.choice, I.preview);
-    const sheet = I.preview.sheets.find((s) => s.name === I.choice.sheet) || null;
-    const reading = readingOf(I.preview, sheet);
-    const failed = Boolean(reading && !reading.proven && reading.questions && reading.questions.length && !I.choice.edited);
-    return importProblem(I.choice) || (!period.ok ? "period" : "") || (!money.ok ? "currency" : "") || (failed ? "figures" : "");
+    // Columns chosen by hand wait for the server to read them: the import is tied to what it read.
+    const reading = "reading" in I ? I.reading : shownReading(I);
+    const checking = Boolean(I.choice.edited && !reading);
+    const asked = Boolean(reading && reading.summary);
+    const failed = Boolean(reading && !reading.proven && !reading.summary && reading.questions && reading.questions.length);
+    const read = readAs(reading, I.choice, I.summaryAnswer);
+    const unanswered = asked && !I.summaryAnswer;
+    const wrong = asked && read && read.adds_up === false;
+    return importProblem(I.choice) || (!period.ok ? "period" : "") || (!money.ok ? "currency" : "") ||
+      (checking ? "checking" : "") || (failed || wrong ? "figures" : "") || (unanswered ? "summary" : "");
   }
 
   function confirmHtml(preview, choice, fileName, currency, period, view) {
@@ -1896,14 +2016,15 @@
     const v = Object.assign({ currency }, view || ALL_OPEN);
     const sheet = preview.sheets.find((s) => s.name === choice.sheet) || null;
     const problem = importProblem(choice);
-    const blocked = importBlocked({ preview, choice, period, money: v.money });
+    const blocked = importBlocked({ preview, choice, period, money: v.money, summaryAnswer: v.summaryAnswer || null, reading: v.reading || null });
     const off = Boolean(blocked) || !sheet;
     return "<h1>Check the file before importing</h1>" +
       '<p class="lead">This is what was read from your file. Check it, change what is wrong, then import. This only says where the figures are in your file. ' +
       "Which statement line each account goes to is checked on the next screen.</p>" +
       `<p class="cf-file">${esc(fileName)}</p>` +
       (preview.workbook ? sheetPart(preview, choice, v) : "") +
-      (sheet ? periodPart(period, preview, v) + currencyPart(v.money, choice, preview, v) + columnsPart(sheet, choice, v.money, v) + proofHtml(v.reading, choice) : "") +
+      (sheet ? periodPart(period, preview, v) + currencyPart(v.money, choice, preview, v) + columnsPart(sheet, choice, v.money, v) +
+        summaryHtml(v.reading, choice, v.summaryAnswer || null) + proofHtml(v.reading, choice, v.summaryAnswer || null) : "") +
       (problem ? `<p class="cf-todo" role="status">${esc(problem)}</p>` : "") +
       '<div class="actions"><button class="btn" id="cf-back" type="button">Back</button>' +
       `<button class="btn btn-accent" id="cf-import" type="button"${off ? " disabled" : ""}>Import trial balance</button></div>`;
@@ -1911,7 +2032,7 @@
 
   function showConfirm() {
     const I = S.importing;
-    const view = { open: I.open, money: I.money, reading: readingOf(I.preview, I.preview.sheets.find((s) => s.name === I.choice.sheet) || null) };
+    const view = { open: I.open, money: I.money, summaryAnswer: I.summaryAnswer, reading: shownReading(I) };
     $("confirm-card").innerHTML = confirmHtml(I.preview, I.choice, I.file.name, I.money && I.money.value, I.period, view);
     showScreen("confirm");
   }
@@ -1931,6 +2052,7 @@
     S.importing.money.value = code;
     showConfirm();
     $("cf-import").focus();
+    if (S.importing.choice.edited) guarded(checkColumns)(); // the currency is part of the check
   }
 
   function typeCurrency(input) {
@@ -1938,6 +2060,11 @@
     I.money.value = input.value.trim().toUpperCase();
     $("cf-currency-problem").textContent = input.value.trim() ? currencyCheck(I.money, I.choice, I.preview).problem : "";
     $("cf-import").disabled = Boolean(importBlocked(I));
+    // A typed currency is part of the check (not when the file's own currency column is read):
+    // what was checked no longer holds until the server has read the file again.
+    if (I.choice.edited && !(I.money.from_column && I.choice.cols.currency !== undefined)) {
+      for (const id of ["cf-proof", "cf-totals"]) { const stale = $(id); if (stale) stale.remove(); }
+    }
   }
 
   function changeImport(target) {
@@ -1947,7 +2074,17 @@
     if (!I) return;
     const choice = I.choice;
     if (target.id === "cf-from" || target.id === "cf-to") { commitPeriod(); return; }
-    if (target.id === "cf-currency") return;
+    if (target.id === "cf-currency") {
+      if (choice.edited && currencyCheck(I.money, choice, I.preview).ok) guarded(checkColumns)();
+      return;
+    }
+    if (target.name === "cf-summary") {
+      I.summaryAnswer = target.value;
+      showConfirm();
+      const again = $("confirm-card").querySelector(`[name="cf-summary"][value="${target.value}"]`);
+      if (again) again.focus();
+      return;
+    }
     if (target.name === "cf-sheet") {
       startSheet(I.preview.sheets[Number(target.value)]);
       I.open.sheet = true; // the list stays in view after a choice made in it
@@ -1963,6 +2100,7 @@
     showConfirm();
     const control = $("confirm-card").querySelector(again);
     if (control) control.focus();
+    if (choice.edited) guarded(checkColumns)(); // the server reads the file with these columns
   }
 
   async function sendFile(request) {
@@ -1975,7 +2113,7 @@
       throw serverGone();
     }
     const data = await response.json().catch(() => null);
-    return { ok: response.ok, data };
+    return { ok: response.ok, status: response.status, data };
   }
 
   function refusal(data) {
@@ -1991,6 +2129,17 @@
     if (I.money && I.money.value && !(I.money.from_column && I.choice.cols.currency !== undefined)) {
       period.confirmed_currency = I.money.value;
     }
+    // The answer about summary rows, and what the accountant saw and approved: the number
+    // of accounts and the control totals. The import is refused if it reads anything else.
+    const read = readAs(shownReading(I), I.choice, I.summaryAnswer);
+    if (I.summaryAnswer) period.summary_accounts = I.summaryAnswer;
+    if (read) {
+      period.approved_accounts = String(read.accounts);
+      if (read.total_debit != null) { // null: rows in several currencies, no one total
+        period.approved_total_debit = read.total_debit;
+        period.approved_total_credit = read.total_credit;
+      }
+    }
     showWorking({ done: 0, total: 0 });
     const reply = await sendFile(uploadRequest(I.file, Object.assign({}, I.fields, importFields(I.preview, I.choice), period)));
     if (!reply.ok) { showFailed(refusal(reply.data)); return; }
@@ -2005,6 +2154,13 @@
     // Enter in From, To or Currency does what the import button does, once all is right.
     if (ev.key !== "Enter" || !["cf-from", "cf-to", "cf-currency"].includes(ev.target.id)) return;
     ev.preventDefault();
+    const I = S.importing;
+    // Columns chosen by hand and not yet read, or read and failed for a reason that may pass
+    // (a lost connection): first the check, then Enter again. A currency the page itself
+    // refuses is not sent.
+    const unread = I && I.choice.edited && currencyCheck(I.money, I.choice, I.preview).ok &&
+      (!shownReading(I) || (I.checked && I.checked.retry && I.checked.key === checkKey(I)));
+    if (unread) { await checkColumns(); return; }
     await importNow();
   }));
   $("engagement-form").addEventListener("submit", guarded(createEngagement));

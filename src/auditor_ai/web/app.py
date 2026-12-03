@@ -91,7 +91,7 @@ from auditor_ai.web.queue import (
     line_options,
     sort_rows,
 )
-from auditor_ai.web.reading import ImportPreviewOut, latest_currency
+from auditor_ai.web.reading import ImportPreviewOut, ReadingOut, latest_currency
 from auditor_ai.web.state import (
     FAILED_MESSAGE,
     REFUSED_MESSAGE,
@@ -103,6 +103,7 @@ from auditor_ai.web.state import (
     PreviewForm,
     StatusOut,
     Workspace,
+    check_columns,
     continue_engagement,
     display_name,
     missing_suggestions,
@@ -414,6 +415,7 @@ NO_ENGAGEMENT_MESSAGE = (
     "No engagement is open, so there is nowhere to import this file. Go to Home, choose New "
     "engagement, then import the trial balance inside it."
 )
+COLUMNS_NOT_CHOSEN = "Choose the row of the titles and the columns first."
 NOTHING_TO_REPLACE_MESSAGE = (
     "There is no trial balance to replace here. A trial balance can be replaced only before "
     "the sign-off, in an engagement opened from Home."
@@ -830,6 +832,44 @@ def create_app(given: AppState | Workspace) -> FastAPI:  # noqa: PLR0915 (one cl
             raise RefusalError(422, "the file was refused", REFUSED_MESSAGE, problems) from exc
         except Exception as exc:
             log_failure("preview_failed", exc, with_traceback=True)
+            raise RefusalError(500, "reading the file failed", FAILED_MESSAGE) from exc
+
+    @api.post("/upload/columns")
+    async def upload_columns(request: Request) -> ReadingOut:
+        """The worksheet read with the columns the accountant chose on the import screen,
+        before importing: the accounts, the control totals and the rows that may be summary
+        accounts, so that the import is tied to what was shown (F-04). The same fields as
+        the import and the same checks as the preview; nothing is kept, nothing is decided,
+        and the workspace is not touched."""
+        form = _form_from(request.query_params, ImportForm)
+        extension = _file_type(form.extension, request)
+        if workspace.pipeline is None or workspace.phase not in (Phase.EMPTY, Phase.FAILED):
+            raise RefusalError(409, "a trial balance is already open", _already_open_message())
+        engagement = workspace.engagement
+        if engagement is None:
+            raise RefusalError(409, "no engagement is open", NO_ENGAGEMENT_MESSAGE)
+        if form.header_row is None or form.columns is None:
+            raise RefusalError(422, "invalid form: header_row", COLUMNS_NOT_CHOSEN)
+        cap = reader.MAX_FILE_BYTES
+        data = await _read_capped(request, cap)
+        if data is None:
+            raise RefusalError(413, "file too large", _too_large(cap))
+        try:
+            currency = currency_for_import(
+                form.confirmed_currency,
+                expected=engagement.currency,
+                from_column=form.col_currency is not None,
+            )
+        except EngagementRefusedError as exc:
+            raise RefusalError(422, exc.detail, exc.message) from exc
+        try:
+            return await run_in_threadpool(check_columns, extension, data, form, currency)
+        except IngestError as exc:
+            log_failure("columns_refused", exc)
+            problems = list(plain_problems(exc.errors, exc.sheet))
+            raise RefusalError(422, "the file was refused", REFUSED_MESSAGE, problems) from exc
+        except Exception as exc:
+            log_failure("columns_failed", exc, with_traceback=True)
             raise RefusalError(500, "reading the file failed", FAILED_MESSAGE) from exc
 
     @api.post("/trial-balance/replace")

@@ -26,6 +26,7 @@ from auditor_ai.domain.mapping import Confidence, QuotedLineId
 from auditor_ai.domain.money import Currency
 from auditor_ai.domain.text import QuotedAccountCode, QuotedDate, QuotedLabel, QuotedStr, quoted
 from auditor_ai.ingest import ENGLISH, FRENCH_POINT, FRENCH_SPACE, IngestOptions, NumberFormat
+from auditor_ai.ingest.validate import answer_from
 
 NUMBER_FORMATS: dict[str, NumberFormat] = {
     fmt.name: fmt for fmt in (ENGLISH, FRENCH_SPACE, FRENCH_POINT)
@@ -72,6 +73,8 @@ class IngestSpec(BaseModel):
     encoding: Literal["utf-8", "cp1256"] = "utf-8"
     sheet: Quoted | None = None
     detect_parent_accounts: bool = True
+    summary_accounts: str | None = None
+    """The answer about the rows that may be summary accounts: ``all``, ``none`` or codes."""
 
     def options(self) -> IngestOptions:
         return IngestOptions(
@@ -80,6 +83,7 @@ class IngestSpec(BaseModel):
             encoding=self.encoding,
             sheet=self.sheet,
             detect_parent_accounts=self.detect_parent_accounts,
+            summary_accounts=answer_from(self.summary_accounts),
         )
 
 

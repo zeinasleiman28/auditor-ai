@@ -15,6 +15,9 @@ period_start: "2025-01-01"
 period_end: "2025-12-31"
 ingest:
   currency: "USD"
+  # ADR 0019: a code that starts other codes is only a candidate. The reviewer of this
+  # made-up file confirmed every candidate as a summary account.
+  summary_accounts: "all"
 mappings:
   "101": "sofp.issued_capital"
   "213": "sofp.property_plant_and_equipment"

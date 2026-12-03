@@ -30,7 +30,7 @@ No model, no guess between equals, and nothing is logged: the cells are client d
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from itertools import pairwise
@@ -47,8 +47,15 @@ from auditor_ai.ingest.headers import (
     normalize_header,
 )
 from auditor_ai.ingest.layout import CURRENCY_CODE, detect_layout
-from auditor_ai.ingest.loader import BalanceSign, IngestError, IngestOptions, load_sheet
+from auditor_ai.ingest.loader import (
+    BalanceSign,
+    IngestError,
+    IngestOptions,
+    IngestResult,
+    load_sheet,
+)
 from auditor_ai.ingest.reader import RawRow, RawSheet
+from auditor_ai.ingest.validate import ALL, ASK_SUMMARY, Candidate, SummaryAnswer
 
 TOTALS_NOTES = ("totals row skipped", "no account name, and its amounts equal")
 """The loader's notes for a totals row that was checked against the accounts."""
@@ -101,6 +108,10 @@ NO_SIDES = (
     "credit. Choose the debit and credit columns."
 )
 NO_TITLES = "No row of column titles was found above the accounts. Choose the row and the columns."
+SUMMARY_ROWS = (
+    "Some rows may be totals of the accounts under them. Say whether they are summary rows "
+    "before importing."
+)
 TWO_CURRENCIES = (
     "The debit and the credit column name two different currencies. Choose the columns, "
     "then the currency."
@@ -108,8 +119,37 @@ TWO_CURRENCIES = (
 
 
 @dataclass(frozen=True)
+class Outcome:
+    """What the worksheet imports to under one answer about its summary rows."""
+
+    adds_up: bool
+    """The import accepts it: debits equal credits and every row can be read."""
+    accounts: int = 0
+    total_debit: Decimal | None = None
+    """None when the file is not read, or holds several currencies."""
+    total_credit: Decimal | None = None
+    totals_checked: bool = False
+    """The file's own totals row equals the accounts read this way. It corroborates the
+    answer and never replaces it (ADR 0019)."""
+    summary_accounts: int = 0
+    detail: int = 0
+
+
+@dataclass(frozen=True)
+class SummaryQuestion:
+    """Rows that may be summary accounts, and what each answer imports to."""
+
+    candidates: tuple[tuple[int, Candidate], ...]
+    """Each candidate with its row number."""
+    set_aside: Outcome
+    kept: Outcome
+
+
+@dataclass(frozen=True)
 class Reading:
-    """What one worksheet was read as, and whether that reading was proven."""
+    """What one worksheet was read as, and whether that reading was checked: the import
+    accepted it. That shows the debits equal the credits; it does not show that the right
+    columns were read (ADR 0019)."""
 
     header_row: int | None = None
     """The row of the column titles, as Excel numbers it."""
@@ -132,6 +172,14 @@ class Reading:
     errors: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     """What the reader set aside and why (a currency title over amounts), for the screen."""
+    total_debit: Decimal | None = field(default=None, compare=False)
+    """The control totals of what was read; None when not read, or in several currencies."""
+    total_credit: Decimal | None = field(default=None, compare=False)
+    balance_agrees: bool = field(default=False, compare=False)
+    """A balance column beside the debit and credit read agrees with them on every row."""
+    summary: SummaryQuestion | None = field(default=None, compare=False)
+    """Set when the worksheet holds rows that may be summary accounts and nobody has said
+    whether they are: the reading is then not checked, and this is the question."""
 
 
 @dataclass(frozen=True)
@@ -474,11 +522,19 @@ def prove(  # noqa: PLR0913 (the worksheet, the reading and how to read the amou
     currency: str | None = None,
     balance_sign: BalanceSign | None = None,
     detect_parent_accounts: bool = True,
+    summary_accounts: SummaryAnswer = None,
+    accept_balance_difference: bool = False,
+    column_currency: str | None = None,
 ) -> Reading:
-    """Import the worksheet with the columns read, by the unchanged loader. A reading with a
-    question is returned as it is, and so is one with one balance column unless its sign is
-    given: the program never proves the sign, the accountant (or this client's last import)
-    says it."""
+    """Import the worksheet with the columns read, by the loader. A reading with a question
+    is returned as it is, and so is one with one balance column unless its sign is given:
+    the program never proves the sign, the accountant (or this client's last import) says
+    it. A worksheet with rows that may be summary accounts, and no answer about them, comes
+    back as a question with what each answer imports to (``Reading.summary``).
+    ``accept_balance_difference`` is the import's own option: columns the accountant chose
+    are read even when a balance column beside them differs, as the import reads them.
+    ``column_currency`` is the currency a currency column must hold on every row (the
+    import's rule: the engagement's); None reads the column as it stands."""
     columns = reading.columns
     one_balance = columns is not None and BALANCE_FIELD in columns
     if columns is None or reading.header_row is None or reading.questions:
@@ -486,45 +542,94 @@ def prove(  # noqa: PLR0913 (the worksheet, the reading and how to read the amou
     if layout_problem(columns) is not None or (one_balance and balance_sign is None):
         return reading
     options = IngestOptions(
-        currency=None if "currency" in columns else reading.currency or currency or TRIAL_CURRENCY,
+        currency=column_currency
+        if "currency" in columns
+        else reading.currency or currency or TRIAL_CURRENCY,
         number_format=number_format,
         header_row=reading.header_row,
         columns=columns,
         detect_parent_accounts=detect_parent_accounts,
         balance_sign=balance_sign if one_balance else None,
+        summary_accounts=summary_accounts,
+        accept_balance_difference=accept_balance_difference,
     )
-    day = date(2000, 1, 1)
     try:
-        result = load_sheet(
-            sheet, entity="reading", period_start=day, period_end=day, options=options
-        )
+        result = _load(sheet, options)
     except IngestError as exc:
+        if exc.candidates and all(ASK_SUMMARY in error for error in exc.errors):
+            aside, errors = _outcome(sheet, replace(options, summary_accounts=ALL))
+            kept, _ = _outcome(sheet, replace(options, summary_accounts=frozenset()))
+            if not (aside.adds_up or kept.adds_up):  # no answer makes it a trial balance
+                return _with(reading, errors=errors)
+            return _with(
+                reading,
+                questions=(SUMMARY_ROWS,),
+                detail=max(aside.detail, kept.detail, reading.detail),
+                summary=SummaryQuestion(exc.candidates, aside, kept),
+            )
         return _with(reading, errors=exc.errors)
-    notes = [note.message for note in result.notes]
-    rows = result.trial_balance.rows
+    read = _read(result)
     return _with(
         reading,
         proven=True,
+        accounts=read.accounts,
+        summary_accounts=read.summary_accounts,
+        totals_checked=read.totals_checked,
+        detail=read.detail,
+        total_debit=read.total_debit,
+        total_credit=read.total_credit,
+        balance_agrees=any(BALANCE_AGREES in note.message for note in result.notes),
+    )
+
+
+BALANCE_AGREES = "(a balance) agrees with debit minus credit"
+
+
+def _load(sheet: RawSheet, options: IngestOptions) -> IngestResult:
+    day = date(2000, 1, 1)
+    return load_sheet(sheet, entity="reading", period_start=day, period_end=day, options=options)
+
+
+def _read(result: IngestResult) -> Outcome:
+    notes = [note.message for note in result.notes]
+    rows = result.trial_balance.rows
+    one_currency = len({row.currency for row in rows}) == 1
+    return Outcome(
+        adds_up=True,
         accounts=len(rows),
-        summary_accounts=sum(m.startswith("parent account") for m in notes),
+        total_debit=sum((row.debit for row in rows), Decimal(0)) if one_currency else None,
+        total_credit=sum((row.credit for row in rows), Decimal(0)) if one_currency else None,
         totals_checked=any(m.startswith(TOTALS_NOTES) for m in notes),
+        summary_accounts=sum(m.startswith("parent account") for m in notes),
         detail=max(len(row.account_code) for row in rows),
     )
+
+
+def _outcome(sheet: RawSheet, options: IngestOptions) -> tuple[Outcome, tuple[str, ...]]:
+    """What the worksheet imports to with these options, and why not when it does not."""
+    try:
+        return _read(_load(sheet, options)), ()
+    except IngestError as exc:
+        return Outcome(adds_up=False), exc.errors
 
 
 def _with(reading: Reading, **changes: object) -> Reading:
     return replace(reading, **changes)  # type: ignore[arg-type]
 
 
-def read_by_content(
+def read_by_content(  # noqa: PLR0913 (the worksheet and how to read the amounts)
     sheet: RawSheet,
     *,
     number_format: NumberFormat = ENGLISH,
     currency: str | None = None,
     detect_parent_accounts: bool = True,
+    summary_accounts: SummaryAnswer = None,
+    column_currency: str | None = None,
 ) -> Reading:
     """What ``sheet`` is read as, and whether that was proven. ``currency`` is the one the
-    engagement already has, used when the titles name none. Never raises."""
+    engagement already has, used when the titles name none; ``column_currency`` the one a
+    currency column must hold (the import's rule), None to read it as it stands. Never
+    raises."""
     if sheet.too_large is not None or not sheet.has_data:
         return Reading()
     grid = _Grid(sheet.rows, number_format)
@@ -535,4 +640,6 @@ def read_by_content(
         number_format=number_format,
         currency=currency,
         detect_parent_accounts=detect_parent_accounts,
+        summary_accounts=summary_accounts,
+        column_currency=column_currency,
     )

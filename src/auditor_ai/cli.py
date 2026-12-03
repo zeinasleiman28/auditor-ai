@@ -76,6 +76,7 @@ from auditor_ai.ingest import (
     IngestResult,
     load_trial_balance,
 )
+from auditor_ai.ingest.validate import answer_from
 from auditor_ai.mapping import (
     AgentProposer,
     ChartRules,
@@ -187,6 +188,12 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(
             "--no-parent-detection", action="store_true", help="read parent accounts as accounts"
         )
+        sub.add_argument(
+            "--summary-accounts",
+            metavar="all|none|CODES",
+            help="which of the rows that may be summary accounts are: all of them, none, or "
+            "their codes separated by commas. A file with such rows is refused without it",
+        )
 
     ingest = commands.add_parser("ingest", help="read the file and report what was read")
     file_options(ingest)
@@ -239,6 +246,7 @@ PER_FILE_OPTIONS: tuple[tuple[str, str, object], ...] = (
     ("--sheet", "sheet", None),
     ("--balance-sign", "balance_sign", None),
     ("--no-parent-detection", "no_parent_detection", False),
+    ("--summary-accounts", "summary_accounts", None),
     ("--client", "client", None),
     ("--reviewer", "reviewer", None),
 )
@@ -274,6 +282,7 @@ def _options(args: argparse.Namespace) -> IngestOptions:
         sheet=args.sheet,
         detect_parent_accounts=not args.no_parent_detection,
         balance_sign=args.balance_sign,
+        summary_accounts=answer_from(args.summary_accounts),
     )
 
 

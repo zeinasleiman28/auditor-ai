@@ -27,6 +27,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
@@ -48,10 +49,12 @@ from auditor_ai.ingest import (
     IngestOptions,
     IngestResult,
 )
+from auditor_ai.ingest.content import Reading, prove
 from auditor_ai.ingest.headers import FIELDS
 from auditor_ai.ingest.layout import RememberedLayout
 from auditor_ai.ingest.preview import describe_sheets, raw_sheets
 from auditor_ai.ingest.reader import MAX_COLUMNS, MAX_ROWS
+from auditor_ai.ingest.validate import answer_from
 from auditor_ai.mapping import ChartRules, MappingStore
 from auditor_ai.mapping.saved import ClientId
 from auditor_ai.observability import log_failure
@@ -72,7 +75,7 @@ from auditor_ai.web.engagements import EngagementFileError, EngagementStore, Ope
 from auditor_ai.web.events import EventLog, ReviewEvent
 from auditor_ai.web.layouts import LAYOUTS_SUBDIR, LayoutStore
 from auditor_ai.web.period import Period, sheet_periods, today
-from auditor_ai.web.reading import ImportPreviewOut, read_sheets
+from auditor_ai.web.reading import ImportPreviewOut, ReadingOut, read_sheets, reading_out
 from auditor_ai.web.wording import SETUP_MESSAGES, plain_problems
 
 EXTENSIONS: dict[str, str] = {"csv": ".csv", "xlsx": ".xlsx", "xls": ".xls"}
@@ -90,6 +93,10 @@ Progress = Callable[[int, int], None]
 REFUSED_MESSAGE = (
     "The file could not be read as a trial balance. Fix the rows below in the export and "
     "choose the file again."
+)
+NOT_AS_APPROVED = (
+    "The number of accounts or the totals read from the file are not the ones you approved. "
+    "Nothing was imported. Check the file again."
 )
 FAILED_MESSAGE = (
     "Something went wrong while preparing the review. Nothing was saved. Choose the file "
@@ -236,6 +243,27 @@ class ImportForm(BaseModel):
     confirmed_currency: Annotated[str, Field(max_length=8)] | None = None
     """The currency as confirmed on the import screen; checked by ``currency_for_import``.
     Absent when the file is sent without that screen: the engagement's own is used."""
+    summary_accounts: Annotated[str, Field(max_length=200_000)] | None = None
+    """The accountant's answer about the rows that may be summary accounts (ADR 0019):
+    ``all``, ``none``, or their codes separated by commas. Absent: not answered, and a file
+    with such rows is refused."""
+    approved_accounts: Annotated[int, Field(ge=0, le=MAX_ROWS)] | None = None
+    """The number of accounts and the control totals the accountant saw and approved on the
+    import screen. The import is refused when what it reads is anything else."""
+    approved_total_debit: Annotated[str, Field(max_length=60)] | None = None
+    approved_total_credit: Annotated[str, Field(max_length=60)] | None = None
+
+    @field_validator("approved_total_debit", "approved_total_credit")
+    @classmethod
+    def _an_amount(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                finite = Decimal(value).is_finite()
+            except ArithmeticError as exc:
+                raise ValueError("an approved total is not an amount") from exc
+            if not finite:
+                raise ValueError("an approved total is not an amount")
+        return value
 
     @property
     def columns(self) -> dict[str, int] | None:
@@ -296,7 +324,20 @@ class UploadForm(ImportForm):
             header_row=self.header_row,
             columns=self.columns,
             balance_sign=self.balance_sign,
+            summary_accounts=answer_from(self.summary_accounts),
         )
+
+    def not_as_approved(self, result: IngestResult) -> bool:
+        """Whether the import read anything else than the accountant approved on the import
+        screen: another number of accounts, or other totals. False when the screen sent none."""
+        rows = result.trial_balance.rows
+        if self.approved_accounts is not None and self.approved_accounts != len(rows):
+            return True
+        totals = (
+            (self.approved_total_debit, sum((row.debit for row in rows), Decimal(0))),
+            (self.approved_total_credit, sum((row.credit for row in rows), Decimal(0))),
+        )
+        return any(said is not None and Decimal(said) != read for said, read in totals)
 
 
 class PreviewForm(BaseModel):
@@ -869,6 +910,54 @@ def preview_upload(  # noqa: PLR0913 (the file, how to read it, and what the cli
     )
 
 
+NO_SUCH_WORKSHEET = "The worksheet chosen is not in this file. Choose the file again."
+COLUMNS_INCOMPLETE = (
+    "These columns cannot be read as a trial balance. Choose the row of the titles, the code, "
+    "the name and the amounts."
+)
+
+
+def check_columns(
+    extension: str, data: bytes, form: ImportForm, currency: str | None
+) -> ReadingOut:
+    """The worksheet read with the columns the accountant chose on the import screen, by the
+    unchanged loader, as the import will read it: the accounts, the control totals and the
+    rows that may be summary accounts, before anything is imported (ADR 0019, decision 6;
+    finding F-04). ``currency`` is the import's own (``currency_for_import``): None when the
+    file's currency column gives each row its own. A balance column beside the columns
+    chosen that differs from them refuses the check, row by row, as the import will.
+    The bytes go to a private temporary folder, removed whatever happens; nothing is kept.
+    Raises ``IngestError`` when the file cannot be read."""
+    folder = Path(tempfile.mkdtemp(prefix="auditor-ai-"))
+    try:
+        path = folder / f"upload{extension}"
+        path.write_bytes(data)
+        _, raw = raw_sheets(path, form.encoding)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    named = [sheet for sheet in raw if form.sheet is None or sheet.name == form.sheet]
+    if len(named) != 1:
+        return ReadingOut(
+            header_row=form.header_row, columns=None, proven=False, questions=(NO_SUCH_WORKSHEET,)
+        )
+    reading = prove(
+        named[0],
+        Reading(header_row=form.header_row, columns=form.columns),
+        number_format=NUMBER_FORMATS[form.number_format],
+        currency=currency,
+        balance_sign=form.balance_sign,
+        detect_parent_accounts=form.detect_parent_accounts,
+        summary_accounts=answer_from(form.summary_accounts),
+        accept_balance_difference=False,  # a balance column that differs is said, never hidden
+        column_currency=currency,  # a currency column must hold the import's currency
+    )
+    if not (reading.proven or reading.summary or reading.errors or reading.questions):
+        reading = Reading(
+            header_row=form.header_row, columns=form.columns, questions=(COLUMNS_INCOMPLETE,)
+        )
+    return reading_out(reading, named[0].name or None)
+
+
 def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: bytes) -> bool:
     """Write the bytes to a private temporary file, read them as a trial balance with the
     unchanged ingest, and start the review thread. True when the review is being built; False
@@ -886,6 +975,9 @@ def read_upload(workspace: Workspace, form: UploadForm, extension: str, data: by
         path = folder / f"upload{extension}"
         path.write_bytes(data)
         result = pipeline.read(form, path)
+        if form.not_as_approved(result):
+            workspace.fail(REFUSED_MESSAGE, (NOT_AS_APPROVED,))
+            return False
     except IngestError as exc:
         workspace.fail(REFUSED_MESSAGE, plain_problems(exc.errors, exc.sheet))
         log_failure("ingest_refused", exc)

@@ -353,6 +353,10 @@ code{font-family:var(--mono);font-size:11.5px}
 .cf-change{height:26px;padding:0 10px;font-size:12px}
 .cf-proof{margin:12px 0 0;padding:9px 12px;border-radius:6px;background:var(--green-bg);border:1px solid var(--green-br);color:var(--green);font-size:13px;line-height:1.5}
 .cf-proof b{font-weight:600}
+.cf-totals{margin:8px 0 0;padding:9px 12px;border-radius:6px;border:1px solid var(--green-br);font-size:13px;line-height:1.5}
+.cf-totals b{font-weight:600}
+.cf-rows{margin:8px 0 0;font-size:13px}
+.cf-rows ul{margin:6px 0 0;padding-left:18px;max-height:180px;overflow:auto}
 .cf-wrong:empty{display:none}
 .cf-from-file{margin:10px 0 0;font-size:13px;color:var(--fg-2)}
 .cf-period{grid-template-columns:repeat(2,minmax(0,240px));margin-top:10px}
