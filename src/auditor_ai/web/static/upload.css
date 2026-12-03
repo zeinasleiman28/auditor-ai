@@ -9,3 +9,12 @@
 button{background:#155b46;color:white;border:0;padding:9px 14px;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.55;cursor:default}
 #results li{white-space:pre-wrap;margin-bottom:12px}
+#signin,#account{background:white;border:1px solid #cad8d2;border-radius:12px;padding:16px 20px;margin-bottom:20px}
+a.button{display:inline-block;background:#155b46;color:white;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:600}
+button.secondary{background:white;color:#155b46;border:1px solid #80a398;padding:4px 10px}
+#account label{display:block;margin:12px 0}
+#account select,#account input{display:block;width:100%;padding:8px;border:1px solid #9fb4ac;border-radius:4px;margin-top:4px}
+.invitation{background:#d9eee6;border-radius:8px;padding:8px 12px}
+#member-list,#pending-list{padding-left:20px}
+#member-list li,#pending-list li{margin:6px 0}
+#signin-status,#notice{color:#8a2b1d}

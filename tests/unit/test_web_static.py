@@ -35,6 +35,31 @@ def test_no_external_url_in_any_file(name: str) -> None:
     assert "https://" not in text
 
 
+UPLOAD_FILES = ("upload.html", "upload.css", "upload.js")
+
+
+def test_the_upload_page_references_only_its_own_routes() -> None:
+    html = read("upload.html")
+    refs = re.findall(r'\b(?:href|src)="([^"]*)"', html)
+    assert sorted(refs) == ["/auth/login", "/sample", "/static/upload.css", "/static/upload.js"]
+    assert re.findall(r"<script\b[^>]*>", html) == ['<script src="/static/upload.js">']
+    assert "<style" not in html
+    assert re.search(r"\son[a-z]+=", html, re.IGNORECASE) is None
+
+
+@pytest.mark.parametrize("name", UPLOAD_FILES)
+def test_no_external_url_in_the_upload_page(name: str) -> None:
+    assert "http://" not in read(name)
+    assert "https://" not in read(name)
+
+
+def test_the_upload_script_writes_text_never_html() -> None:
+    """Firm names, emails and sheet names come from other people: shown as text only."""
+    js = read("upload.js")
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+        assert sink not in js
+
+
 def test_index_has_no_inline_handlers_or_styles() -> None:
     html = read("index.html")
     assert re.search(r"\son[a-z]+=", html, re.IGNORECASE) is None

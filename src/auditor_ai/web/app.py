@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -61,6 +61,9 @@ from auditor_ai.web.queue import (
     line_options,
     sort_rows,
 )
+
+if TYPE_CHECKING:
+    from auditor_ai.web.auth import ReviewAccess
 
 TOKEN_HEADER = "X-Review-Token"  # noqa: S105 (a header name, not a secret)
 SECURITY_HEADERS = {
@@ -110,6 +113,8 @@ class AppState:
     """Temporary conversation context; discarded when this local review process exits."""
     ai_proposals: dict[str, MappingProposal] = field(default_factory=dict)
     """Unapplied mapping suggestions that the reviewer may explicitly accept."""
+    access: "ReviewAccess | None" = None
+    """With sign-in on (ADR 0009): only the uploader, while a member of the firm, gets in."""
 
 
 # --- Wire models (amounts are strings; nothing here is a number but counts and confidence) ---
@@ -328,6 +333,8 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
         own = "http://" + request.headers.get("host", "")  # the server's own origin
         if origin is not None and origin != own:
             raise HTTPException(403, "forbidden origin")
+        if state.access is not None:
+            state.access.check(request)
 
     api = APIRouter(prefix="/api", dependencies=[Depends(guard)])
 

@@ -14,9 +14,12 @@ the test per row). It is revisited before the first real client TB is processed.
 
 - TB files → ingest (untrusted content).
 - Application → LLM provider (data leaves the machine).
-- Reviewer → mapping store and release store (who may approve and sign). Today
-  the reviewer is a name typed on the command line; every decision and the
-  sign-off carry it, but nothing authenticates it. Authentication is open.
+- Reviewer → mapping store and release store (who may approve and sign). With
+  sign-in off (the default) the reviewer is a name typed on the command line or
+  in the upload form, and nothing authenticates it. With sign-in on (ADR 0009)
+  it is the signed-in Google email; see "Sign-in and audit firms" below.
+- Application → Supabase (sign-in on only): firm names, member emails, roles
+  and invitations; never trial balance data.
 - Browser → local review server (increment 5): a per-run token and an origin
   check, loopback only; see "Local web UI" below.
 
@@ -102,6 +105,38 @@ folder), a reviewer who shares the printed URL, and anything on the path
 between the browser and a server that is not this one (there is no HTTPS,
 because nothing leaves the loopback interface). Authentication beyond the token
 and HTTPS are deliberately out of scope for this increment (ADR 0007).
+
+## Sign-in and audit firms (ADR 0009)
+
+Off unless `AUDITOR_AI_AUTH_PROVIDER=supabase`. What can go wrong, and what stops it:
+
+- **A stranger with a Google account.** Signing in gives nothing: uploads, reviews and firm
+  pages need membership of the firm, checked by the database functions as the user and by
+  the app before every upload and review request (401 without a session, 403 for a
+  non-member, 404 from the roster for a firm they are not in, so it learns nothing).
+- **A member acting as owner.** Inviting, cancelling, removing and the roster are owner-only
+  in the SQL (403).
+- **Login CSRF and replayed codes.** PKCE: the verifier never leaves the server, is bound to
+  the browser by a `SameSite=Lax`, `HttpOnly` cookie limited to `/auth/callback`, expires
+  after ten minutes and is used once.
+- **A password sign-up claiming someone's address**, if someone turns it on in the project.
+  The callback accepts only a verified Google email, and the SQL refuses any token whose
+  provider is not Google, so such a user cannot accept an invitation.
+- **A removed member, or another user in the same browser.** A review opens only for the
+  user who uploaded it, while a member: removal takes effect within 60 seconds (at once in
+  this process); signing out closes every open review.
+- **Supabase down, slow or answering oddly.** Ten-second timeout, no retry, a fixed 503
+  message; no Supabase text, token or email reaches a page, an exception chain or a log.
+  Nothing proceeds without an answer.
+- **Path tricks through a firm id.** A firm id must be a UUID before it names a folder.
+- **Hostile firm names or emails** shown to other users: control and bidi characters are
+  refused before Supabase is called, and the page writes them as text, never HTML.
+- **The anon key in `.env`.** It is public by design; the database rules are the
+  protection. The service-role key, which bypasses them, is never used.
+- **`serve` as a way around sign-in.** It refuses to start while sign-in is on.
+
+Not stopped: someone with access to the reviewer's Google account; a compromised machine
+(sessions and tokens are in this process's memory); the owner inviting the wrong address.
 
 ## Existing controls
 

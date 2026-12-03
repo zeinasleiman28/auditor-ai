@@ -3,10 +3,26 @@ const byId = id => document.getElementById(id);
 const drop = byId("drop");
 const fields = {code:"Account code", name:"Account name", debit:"Debit", credit:"Credit", currency:"Currency"};
 const status = byId("status");
-const token = new URLSearchParams(location.hash.slice(1)).get("token");
+const TOKEN_KEY = "auditor-ai-token";
+const SIGNIN = {
+  failed:"Sign-in did not finish. Try again.",
+  refused:"Only a verified Google account can sign in.",
+  unavailable:"The sign-in service is unavailable. Try again shortly.",
+};
+// The Google round trip comes back to "/" without the fragment, so this tab keeps the token.
+function readToken() {
+  const fromHash = new URLSearchParams(location.hash.slice(1)).get("token");
+  try {
+    if (fromHash) sessionStorage.setItem(TOKEN_KEY, fromHash);
+    return fromHash || sessionStorage.getItem(TOKEN_KEY);
+  } catch (error) { return fromHash; }
+}
+const token = readToken();
 let workbook;
 let sheets = [];
 let busy = false;
+let account = null;
+let firmId = null;
 
 function element(tag, text) {
   const item = document.createElement(tag);
@@ -171,6 +187,7 @@ byId("import").onclick = async () => {
   for (const key of ["currency","year","entity","company_id","reviewer"]) {
     if (byId(key).value.trim()) params[key] = byId(key).value.trim();
   }
+  if (firmId) params.firm_id = firmId;
   busy = byId("file").disabled = true;
   refreshSelection();
   const results = byId("results");
@@ -200,3 +217,151 @@ byId("file").onchange = event => openFile(event.target.files[0]);
 drop.ondragover = event => { event.preventDefault(); drop.classList.add("active"); };
 drop.ondragleave = () => drop.classList.remove("active");
 drop.ondrop = event => { event.preventDefault(); drop.classList.remove("active"); openFile(event.dataTransfer.files[0]); };
+
+// --- Sign-in and audit firms (ADR 0009). With sign-in off, /account is 404 and none of this shows.
+
+async function api(method, path, body) {
+  if (!token) throw new Error("Open the full address printed in PowerShell.");
+  const init = {method, headers:{"X-Review-Token":token}};
+  if (body !== undefined) {
+    init.headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, init);
+  if (response.status === 204) return null;
+  let data = null;
+  try { data = await response.json(); } catch (error) { data = null; }
+  if (!response.ok) {
+    const detail = data && data.detail;
+    const message = typeof detail === "string" ? detail
+      : Array.isArray(detail) && detail.length ? String(detail[0].msg).replace(/^Value error, /, "")
+      : "Request refused (" + response.status + ").";
+    const error = new Error(message);
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+function button(text, secondary) {
+  const item = element("button", text);
+  item.type = "button";
+  if (secondary) item.className = "secondary";
+  return item;
+}
+
+async function act(task, message, roster) {
+  const note = byId("account-status");
+  note.textContent = "";
+  try {
+    await task();
+    note.textContent = message;
+  } catch (error) { note.textContent = error.message; }
+  await loadAccount();
+  if (roster && byId("members").open) loadRoster().catch(error => { note.textContent = error.message; });
+}
+
+function renderInvitations(list) {
+  const box = byId("invitations");
+  box.replaceChildren();
+  for (const item of list) {
+    const row = element("p", item.firm_name + " (" + item.invited_by + ") invited you. ");
+    row.className = "invitation";
+    const accept = button("Accept");
+    const decline = button("Decline", true);
+    accept.onclick = () => act(async () => {
+      firmId = (await api("POST", "/invitations/" + item.id + "/accept")).id;
+    }, "You joined " + item.firm_name + ".");
+    decline.onclick = () => act(() => api("POST", "/invitations/" + item.id + "/decline"), "Invitation declined.");
+    row.append(accept, " ", decline);
+    box.append(row);
+  }
+}
+
+function selectedFirm() {
+  return account && account.firms.find(firm => firm.id === firmId);
+}
+
+function render(data) {
+  account = data;
+  byId("signin").hidden = data.signed_in;
+  byId("account").hidden = !data.signed_in;
+  if (!data.signed_in) {
+    byId("workspace").hidden = true;
+    return;
+  }
+  byId("who").textContent = data.email;
+  byId("reviewer-field").hidden = true;  // the review records the signed-in email
+  renderInvitations(data.invitations);
+  if (!selectedFirm()) firmId = data.firms.length ? data.firms[0].id : null;
+  const select = byId("firm");
+  select.replaceChildren(...data.firms.map(firm =>
+    new Option(firm.name + (firm.role === "owner" ? " (owner)" : ""), firm.id)));
+  if (firmId) select.value = firmId;
+  byId("firm-row").hidden = !data.firms.length;
+  byId("no-firm").hidden = data.firms.length > 0;
+  byId("workspace").hidden = !firmId;
+  const owner = Boolean(selectedFirm() && selectedFirm().role === "owner");
+  byId("members").hidden = !owner;
+  if (!owner) byId("members").open = false;
+}
+
+async function loadAccount() {
+  try {
+    render(await api("GET", "/account"));
+  } catch (error) {
+    if (error.status === 404) byId("workspace").hidden = false;  // sign-in is off
+    else byId("notice").textContent = error.message;
+  }
+}
+
+async function loadRoster() {
+  const id = firmId;
+  const roster = await api("GET", "/firms/" + id + "/roster");
+  if (id !== firmId) return;
+  byId("member-list").replaceChildren(...roster.members.map(member => {
+    const item = element("li", member.email + " · " + member.role + " ");
+    if (member.role !== "owner") {
+      const remove = button("Remove", true);
+      remove.onclick = () => {
+        if (!confirm("Remove " + member.email + " from this firm?")) return;
+        act(() => api("DELETE", "/firms/" + id + "/members/" + member.user_id), member.email + " was removed.", true);
+      };
+      item.append(remove);
+    }
+    return item;
+  }));
+  byId("pending-list").replaceChildren(...roster.invitations.map(invitation => {
+    const item = element("li", invitation.email + " ");
+    const cancel = button("Cancel", true);
+    cancel.onclick = () => act(() => api("DELETE", "/firms/" + id + "/invitations/" + invitation.id), "Invitation cancelled.", true);
+    item.append(cancel);
+    return item;
+  }));
+}
+
+byId("firm").onchange = event => {
+  firmId = event.target.value;
+  byId("members").open = false;
+  render(account);
+};
+byId("members").addEventListener("toggle", () => {
+  if (byId("members").open) loadRoster().catch(error => { byId("account-status").textContent = error.message; });
+});
+byId("create-firm").onclick = () => act(async () => {
+  firmId = (await api("POST", "/firms", {name:byId("firm-name").value})).id;
+  byId("firm-name").value = "";
+  byId("create").open = false;
+}, "Firm created. You are its owner.");
+byId("invite").onclick = () => act(async () => {
+  await api("POST", "/firms/" + firmId + "/invitations", {email:byId("invite-email").value});
+  byId("invite-email").value = "";
+}, "Invitation saved. Ask your colleague to sign in with that Google account.", true);
+byId("signout").onclick = () => act(() => api("POST", "/auth/logout"), "Signed out.");
+
+const outcome = new URLSearchParams(location.search).get("signin");
+if (outcome) {
+  byId("signin-status").textContent = Object.hasOwn(SIGNIN, outcome) ? SIGNIN[outcome] : SIGNIN.failed;
+  history.replaceState(null, "", "/");
+}
+loadAccount();

@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated, Any, TextIO
+from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -40,9 +41,13 @@ from auditor_ai.mapping import PromptError, SavedMappingsError
 from auditor_ai.taxonomy import TaxonomyError
 from auditor_ai.web import server
 from auditor_ai.web.app import SECURITY_HEADERS, TOKEN_HEADER, create_app
+from auditor_ai.web.auth import Auth, AuthConfig, AuthConfigError, ReviewAccess, add_auth_routes
+from auditor_ai.web.firms import add_firm_routes
 
 STATIC = Path(__file__).parent / "static"
 SAMPLE = STATIC / "Sample Trial Balance.xlsx"
+FIRMS_SUBDIR = "orgs"
+"""With sign-in on, each firm's mappings, releases and exports live in ``orgs/<firm id>/``."""
 
 
 def sheet_preview(raw: RawSheet, header: HeaderMap | None) -> dict[str, Any]:
@@ -60,8 +65,12 @@ def sheet_preview(raw: RawSheet, header: HeaderMap | None) -> dict[str, Any]:
     }
 
 
-def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarations)
+def upload_app(token: str, auth: Auth | None = None) -> FastAPI:  # noqa: PLR0915 (local endpoint declarations)
+    """The workbook app. With ``auth``, every upload needs a sign-in and a firm (ADR 0009)."""
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    if auth is not None:
+        add_auth_routes(app, auth, token)
+        add_firm_routes(app, auth, token)
 
     @app.get("/")
     def home() -> HTMLResponse:
@@ -80,6 +89,8 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
             raise HTTPException(401, "Reopen the address printed in the terminal.")
         if request.headers.get("origin", "").removeprefix("http://") != request.headers.get("host"):
             raise HTTPException(403, "Invalid origin")
+        if auth is not None:
+            await run_in_threadpool(auth.user, request)
         name = Path(filename).name
         if Path(name).suffix.lower() not in {".xls", ".xlsx", ".xlsm", ".csv"}:
             raise HTTPException(400, "Choose an Excel workbook or CSV file.")
@@ -136,11 +147,20 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
         reviewer: str = "",
         layout: str = "",
         separate: bool = False,
+        firm_id: UUID | None = None,
     ) -> dict[str, str]:
         name, body = await read_upload(request, filename)
         example = body == SAMPLE.read_bytes()
         period = year or (2025 if example else datetime.now(UTC).year)
         settings = get_settings()
+        root, access = settings.private_data_dir, None
+        if auth is not None:
+            if firm_id is None:
+                raise HTTPException(422, "Choose a firm first.")
+            user, firm = await run_in_threadpool(auth.require_member, request, firm_id)
+            root = settings.private_data_dir / FIRMS_SUBDIR / str(firm.id)
+            access = ReviewAccess(auth, firm.id, user.user_id)
+            reviewer = user.email  # the signed-in Google account, never a typed name
         session_id = secrets.token_hex(12)
         entity_name = entity.strip() or Path(name).stem
         company_key = company_id.strip().casefold()
@@ -181,10 +201,12 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
                     period_end=args.period_end,
                     options=options,
                 )
-            export_dir = settings.private_data_dir / "exports"
+            export_dir = root / "exports"
             export_dir.mkdir(parents=True, exist_ok=True)
             args.export = export_dir / (session_id + ".xlsx")
-            state = cli.prepare_browser_review(args, result, cli._context(), io.StringIO())
+            context = cli._context(None if access is None else root)
+            state = cli.prepare_browser_review(args, result, context, io.StringIO())
+            state.access = access
             return create_app(state), state.token, result.notes
 
         try:
@@ -240,14 +262,20 @@ def parse_layout(layout: str, source: Path, sheet: str | None) -> HeaderMap:
 def launch(out: TextIO) -> int:
     config = server.ServeConfig("127.0.0.1", 8765, True)
     try:
+        auth_config = AuthConfig.from_settings(get_settings())
         cli._check_port_is_free(config.host, config.port)
-    except cli.UsageError as exc:
+    except (AuthConfigError, cli.UsageError) as exc:
         print(str(exc), file=out)
         return cli.EXIT_USAGE
     token = secrets.token_urlsafe(32)
     url = server.start_url(config, token)
     print(f"Open Auditor AI: {url}", file=out, flush=True)
-    app = upload_app(token)
+    auth = None
+    if auth_config is not None:
+        callback = f"http://{config.host}:{config.port}/auth/callback"
+        auth = Auth.from_config(auth_config, callback)
+        print("Sign-in is on: continue with Google in the browser.", file=out, flush=True)
+    app = upload_app(token, auth)
     webbrowser.open(url)
     server.run(app, config)
     return 0

@@ -44,6 +44,45 @@ in one workbook. Expand the grouped rows in Excel to see the accounts.
 
 Stop with Ctrl+C.
 
+## Sign in with Google (optional)
+
+Off by default. When it is on, `uv run auditor-ai` opens a **Continue with Google** page.
+Anyone can sign in, but only members of an audit firm can upload to it. The creator of a firm
+is its owner and invites colleagues by email address (no email is sent: they see the
+invitation when they sign in with that Google account). Each review records the signed-in
+email as the reviewer, and each firm's files are kept in `data/private/orgs/<firm id>/`.
+Firms, members and invitations are stored in Supabase; trial balances never are
+([ADR 0009](docs/adr/0009-sign-in-and-audit-firms.md)).
+
+One-time setup:
+
+1. Create a free project at supabase.com.
+2. In Google Cloud Console, create an OAuth client ID (Web application) with the authorized
+   redirect URI `https://<project-ref>.supabase.co/auth/v1/callback`.
+3. In Supabase, open Authentication, then Sign In / Providers. Enable Google with that client
+   ID and secret, and turn off email sign-up.
+4. In Authentication, then URL Configuration, set the Site URL to `http://127.0.0.1:8765`
+   and add `http://127.0.0.1:8765/auth/callback` to the redirect URLs.
+5. In the SQL Editor, paste all of [supabase/firms.sql](supabase/firms.sql) and run it.
+6. Add these lines to `.env`. The anon key is under Project Settings, then API. Never use
+   the service-role key.
+
+```dotenv
+AUDITOR_AI_AUTH_PROVIDER=supabase
+AUDITOR_AI_SUPABASE_URL=https://<project-ref>.supabase.co
+AUDITOR_AI_SUPABASE_ANON_KEY=your-anon-key
+```
+
+Then run `uv run auditor-ai` and open the printed address with `127.0.0.1`, not `localhost`.
+While sign-in is on, `auditor-ai serve` refuses to start.
+
+Manual check of the database rules, with three Google accounts A, B and C:
+
+1. A creates a firm and invites B.
+2. B accepts and uploads the sample workbook.
+3. C sees no firm and no invitation, and cannot open B's review link.
+4. A removes B; within a minute B's open review answers "You are not a member of this firm."
+
 ## Setup
 
 Requires [uv](https://docs.astral.sh/uv/). uv installs Python 3.12 itself.

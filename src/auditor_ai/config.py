@@ -78,6 +78,17 @@ class Settings(BaseSettings):
     eval_machine: str = "unspecified"
     """Free text recorded in eval reports (CPU, RAM, GPU), so latency figures are comparable."""
 
+    # Sign-in (ADR 0009). Off by default: without a Supabase project the app runs as before.
+    auth_provider: Literal["none", "supabase"] = "none"
+    """``supabase``: Google sign-in through Supabase, audit firms and invitations; ``none``:
+    no sign-in. The workbook app refuses to start when ``supabase`` is half configured."""
+    supabase_url: str | None = None
+    """The project URL, ``https://<ref>.supabase.co``; ``http://`` only on this machine."""
+    supabase_anon_key: SecretStr | None = None
+    """The project's public anon key. Never the service-role key, which bypasses every rule."""
+    auth_session_hours: int = Field(default=8, ge=1, le=24)
+    """How long a sign-in lasts before the user signs in again."""
+
     # Triage and release thresholds. All three are assumptions until the firm
     # confirms them (docs/roadmap.md, open domain questions).
     auto_pass_confidence: float = Field(default=0.90, ge=0.0, le=1.0)

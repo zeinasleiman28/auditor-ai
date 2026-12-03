@@ -110,6 +110,10 @@ Run `uv run poe check` before declaring any change done.
   view models (amounts as strings), `events.py` in-memory audit log, `app.py` the FastAPI
   routes (per-run token + origin check on every `/api` route), `server.py` the uvicorn
   runner (loopback only, access log off), `static/` the page (no framework, CSP-clean).
+  Sign-in (ADR 0009, off unless `AUDITOR_AI_AUTH_PROVIDER=supabase`): `supabase.py` the
+  Supabase wire (standard library, PKCE, firm functions), `auth.py` sessions, the sign-in
+  routes and membership, `firms.py` the audit-firm routes; `supabase/firms.sql` is the
+  database side (tables, rules, functions), pasted into the Supabase SQL editor.
 - `src/auditor_ai/review/`: the review session, the terminal review screen, the sign-off
   record and the release store (statements JSON plus sign-off YAML, append-only).
 - `src/auditor_ai/review/signoff.py`: `finalize_sign_off`, the saving half of a sign-off,

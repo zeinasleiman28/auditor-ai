@@ -1,6 +1,6 @@
 # ADR 0007: The web review UI is a thin layer over the session
 
-- Status: Accepted
+- Status: Accepted; sign-in for the workbook app added by ADR 0009
 - Date: 2026-11-05
 
 ## Context

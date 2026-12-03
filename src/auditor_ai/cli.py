@@ -82,9 +82,11 @@ from auditor_ai.mapping import (
 from auditor_ai.mapping.factory import make_llm_client
 from auditor_ai.mapping.overrides import MappingOverride, OverrideStore
 from auditor_ai.mapping.reference import propose_reference
+from auditor_ai.mapping.saved import MAPPINGS_SUBDIR
 from auditor_ai.netguard import host_kind
 from auditor_ai.observability import RunMetrics, get_logger
 from auditor_ai.review import ReleaseStore, ReviewSession, TerminalReview, finalize_sign_off
+from auditor_ai.review.store import RELEASES_SUBDIR
 from auditor_ai.statements import PriorYear, ReleaseResult, triage_all, try_release
 from auditor_ai.statements.categories import CATEGORIES
 from auditor_ai.taxonomy import Taxonomy, TaxonomyError, UniqueKeySafeLoader, load_framework
@@ -576,6 +578,11 @@ def _serve(  # noqa: PLR0913 (the four original inputs plus stderr and the runne
     runner: Callable[..., Any] | None,
 ) -> int:
     """The pipeline up to the session, then the browser review queue on loopback."""
+    if get_settings().auth_provider != "none":
+        raise UsageError(
+            "sign-in is on (AUDITOR_AI_AUTH_PROVIDER) and serve has no sign-in; run "
+            "auditor-ai with no arguments and upload the file there"
+        )
     if host_kind(f"http://{args.host}:{args.port}/") != "loopback":
         raise UsageError(
             f"--host {args.host!r} is not loopback; the review server binds 127.0.0.1 or "
@@ -668,14 +675,14 @@ def _check_port_is_free(host: str, port: int) -> None:
             ) from exc
 
 
-def _context() -> RunContext:
+def _context(root: Path | None = None) -> RunContext:
+    """The stores under ``root`` (one firm's folder, ADR 0009), or the configured ones."""
     taxonomy = load_framework("ifrs_full")
-    return RunContext(
-        taxonomy,
-        ChartRules.load(taxonomy),
-        MappingStore.from_settings(),
-        ReleaseStore.from_settings(),
-    )
+    if root is None:
+        store, releases = MappingStore.from_settings(), ReleaseStore.from_settings()
+    else:
+        store, releases = MappingStore(root / MAPPINGS_SUBDIR), ReleaseStore(root / RELEASES_SUBDIR)
+    return RunContext(taxonomy, ChartRules.load(taxonomy), store, releases)
 
 
 def main(  # noqa: PLR0911 (one exit per command or error)

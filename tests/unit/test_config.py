@@ -146,3 +146,31 @@ def test_a_dotenv_selecting_the_local_backend_changes_nothing(
     assert get_settings().llm_backend == "none"
     assert get_settings().local_llm_model is None
     assert Settings().llm_backend == "none"
+
+
+def test_sign_in_defaults_off_and_reads_its_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    defaults = Settings()
+    assert defaults.auth_provider == "none"
+    assert defaults.supabase_url is None
+    assert defaults.supabase_anon_key is None
+    assert defaults.auth_session_hours == 8
+    monkeypatch.setenv("AUDITOR_AI_AUTH_PROVIDER", "supabase")
+    monkeypatch.setenv("AUDITOR_AI_SUPABASE_URL", "https://abc.supabase.co")
+    monkeypatch.setenv("AUDITOR_AI_SUPABASE_ANON_KEY", "anon-key-value")
+    monkeypatch.setenv("AUDITOR_AI_AUTH_SESSION_HOURS", "4")
+    configured = Settings()
+    assert configured.auth_provider == "supabase"
+    assert configured.auth_session_hours == 4
+    assert "anon-key-value" not in repr(configured)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("AUDITOR_AI_AUTH_PROVIDER", "firebase"), ("AUDITOR_AI_AUTH_SESSION_HOURS", "25")],
+)
+def test_bad_sign_in_settings_are_rejected(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        Settings()

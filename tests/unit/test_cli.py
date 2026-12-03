@@ -962,6 +962,75 @@ def test_serve_refuses_a_busy_port_before_printing_the_url(
     assert no_real_browser == []
 
 
+def test_serve_refuses_to_start_when_sign_in_is_on(
+    private_dir: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """serve has no sign-in, so with sign-in on it would be a way around it (ADR 0009)."""
+    monkeypatch.setenv("AUDITOR_AI_AUTH_PROVIDER", "supabase")
+    runner = RecordingRunner()
+    code, out, err = serve(runner, *SERVE_ARGS)
+    assert code == EXIT_USAGE
+    assert "sign-in is on" in err
+    assert runner.calls == []
+    assert "#token=" not in out
+    assert no_real_browser == []
+
+
+# --- the workbook app's launcher (sign-in, ADR 0009) ----------------------------------------
+
+
+@pytest.fixture
+def launcher(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """``auditor-ai`` with no arguments, with no browser, no port probe and no real server."""
+    from auditor_ai.web import upload as upload_module  # noqa: PLC0415
+
+    served: list[Any] = []
+    monkeypatch.setattr(upload_module.webbrowser, "open", lambda url: True)
+    monkeypatch.setattr(cli_module, "_check_port_is_free", lambda host, port: None)
+    monkeypatch.setattr(upload_module.server, "run", lambda app, config: served.append(app))
+    return served
+
+
+def test_the_app_refuses_to_start_with_sign_in_half_configured(
+    launcher: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_AUTH_PROVIDER", "supabase")
+    monkeypatch.setenv("AUDITOR_AI_SUPABASE_URL", "http://abc.supabase.co")
+    out = io.StringIO()
+    assert main([], out=out) == EXIT_USAGE
+    assert "AUDITOR_AI_SUPABASE_URL" in out.getvalue()
+    assert "Open Auditor AI" not in out.getvalue()
+    assert launcher == []
+
+
+def test_the_app_with_sign_in_on_sends_the_browser_to_google(
+    launcher: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+
+    monkeypatch.setenv("AUDITOR_AI_AUTH_PROVIDER", "supabase")
+    monkeypatch.setenv("AUDITOR_AI_SUPABASE_URL", "https://abc.supabase.co")
+    monkeypatch.setenv("AUDITOR_AI_SUPABASE_ANON_KEY", "anon")
+    out = io.StringIO()
+    assert main([], out=out) == EXIT_READY
+    assert "Sign-in is on" in out.getvalue()
+    (app,) = launcher
+    reply = TestClient(app).get("/auth/login", follow_redirects=False)
+    assert reply.status_code == 303
+    location = reply.headers["location"]
+    assert location.startswith("https://abc.supabase.co/auth/v1/authorize?provider=google&")
+    assert "redirect_to=http%3A%2F%2F127.0.0.1%3A8765%2Fauth%2Fcallback" in location
+
+
+def test_the_app_without_sign_in_has_no_sign_in_routes(launcher: list[Any]) -> None:
+    from fastapi.testclient import TestClient  # noqa: PLC0415
+
+    out = io.StringIO()
+    assert main([], out=out) == EXIT_READY
+    assert "Sign-in is on" not in out.getvalue()
+    assert TestClient(launcher[0]).get("/auth/login").status_code == 404
+
+
 def test_serve_builds_the_same_session_as_review(
     private_dir: Path, truth_file: Path, no_real_browser: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
