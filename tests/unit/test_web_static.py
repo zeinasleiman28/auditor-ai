@@ -22,7 +22,7 @@ def read(name: str) -> str:
 def test_index_references_only_the_two_assets() -> None:
     html = read("index.html")
     refs = re.findall(r'\b(?:href|src)="([^"]*)"', html)
-    assert sorted(refs) == ["./static/app.js", "/static/app.css"]
+    assert sorted(refs) == ["./static/app.css", "./static/app.js"]
     scripts = re.findall(r"<script\b[^>]*>", html)
     assert scripts == ['<script src="./static/app.js">']  # no inline script
     assert "<style" not in html

@@ -12,7 +12,6 @@ from auditor_ai.domain import MappingDecision, MappingStatus, TrialBalance, Tria
 from auditor_ai.domain.mapping import FINAL_STATUSES
 from auditor_ai.domain.money import minor_unit
 from auditor_ai.mapping.overrides import BalanceSheetSection, MappingOverride
-from auditor_ai.mapping.reference import normalized_words
 from auditor_ai.mapping.rules import ChartRules, longest_prefix
 from auditor_ai.statements.categories import CATEGORIES, AccountClassification, default_category
 from auditor_ai.statements.chart_placement import chart_placement, expected_chart_balance
@@ -239,20 +238,16 @@ def _catalog_group(
 def _catalog_warnings(
     row: TrialBalanceRow, classification: AccountClassification, placement: Group | None
 ) -> tuple[str, ...]:
-    warnings = []
-    if classification.chart_name and normalized_words(row.account_name) != normalized_words(
-        classification.chart_name
-    ):
-        warnings.append("Workbook account name differs from the chart description.")
     if placement is not None and classification.chart_code and row.debit != row.credit:
         expected = expected_chart_balance(classification.chart_code, placement.sign)
         if (row.debit > row.credit) != (expected is Sign.DEBIT):
             side = "credit" if row.credit > row.debit else "debit"
-            warnings.append(
+            warning = (
                 f"Closing balance is {side}. "
                 f"The chart account normally has a {expected.value} balance."
             )
-    return tuple(warnings)
+            return (warning,)
+    return ()
 
 
 def _catalog_state(

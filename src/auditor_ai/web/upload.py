@@ -1,7 +1,6 @@
 """Local workbook upload and review launcher."""
 
 import argparse
-import getpass
 import hashlib
 import io
 import json
@@ -152,7 +151,7 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
             file=Path(name),
             entity=entity_name,
             client="upload-" + client,
-            reviewer=reviewer.strip() or getpass.getuser(),
+            reviewer=reviewer.strip() or "Local reviewer",
             period_start=date(period, 1, 1),
             period_end=date(period, 12, 31),
             currency=currency.strip().upper() or ("USD" if example else None),

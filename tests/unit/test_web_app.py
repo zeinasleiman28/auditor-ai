@@ -1,6 +1,7 @@
 """Unit tests for the web app: token and origin on every route, headers, decisions, release,
 sign-off, and the rule that no amount is ever a JSON number."""
 
+import json
 import re
 import secrets
 import threading
@@ -216,6 +217,57 @@ def test_ai_review_explains_context_and_applies_only_confirmed_mapping_suggestio
     assert applied.json()["row"]["mapping"]["category"] == "Payables"
     assert state.session.overrides["444"].target == "category.payables"
     assert state.events.for_code("444")[-1].action == "AI mapping applied"
+
+
+def test_ai_review_keeps_a_readable_answer_when_reply_exceeds_limits(
+    client: TestClient, state: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class FakeChatClient:
+        def complete(self, _request: Any) -> LLMReply:
+            body = {
+                "answer": "Check the reporting period. " * 160,
+                "follow_up_questions": [
+                    "When was this workbook exported?",
+                    "x" * 501,
+                    "",
+                    "Was the period closed?",
+                    "Which currency is used?",
+                    "Can you share the journal details?",
+                ],
+                "mapping_proposals": [
+                    {"account_code": "444"},
+                    {
+                        "account_code": "444",
+                        "category_id": "category.payables",
+                        "subcategory": "Taxes payable",
+                        "section": None,
+                        "reason": "The account is explicitly tax payable.",
+                    },
+                ],
+            }
+            return LLMReply(text=json.dumps(body), model="fake-haiku", usage=LLMUsage(20, 15))
+
+    monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
+    monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", "sk-test-not-a-real-key")
+    get_settings.cache_clear()
+    monkeypatch.setattr(app_module, "make_ai_review_client", lambda _settings: FakeChatClient())
+
+    response = client.post(
+        "/api/ai-review/chat", json={"consent": True, "message": "Check for possible issues."}
+    )
+    assert response.status_code == 200, response.text
+    reply = response.json()
+    assert reply["answer"].startswith("Check the reporting period.")
+    assert reply["answer"].endswith("…")
+    assert len(reply["answer"]) <= 4000
+    assert reply["follow_up_questions"] == [
+        "When was this workbook exported?",
+        "Was the period closed?",
+        "Which currency is used?",
+    ]
+    (proposal,) = reply["mapping_proposals"]
+    assert proposal["account_code"] == "444"
+    assert "444" not in state.session.overrides
 
 
 def test_ai_review_requires_explicit_consent_before_sending_data(client: TestClient) -> None:

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Account Mapping</title>
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="./static/app.css">
 </head>
 <body>
 
@@ -81,6 +81,7 @@
         <p class="ai-live-notice">Claude has the review context for this session. It can explain findings and suggest account mappings. It cannot change amounts or accounting policy. Mapping suggestions only take effect when you choose <strong>Apply suggestion</strong>.</p>
         <div class="ai-messages" id="ai-messages" role="log" aria-live="polite"></div>
         <div class="ai-proposals" id="ai-proposals"></div>
+        <button class="btn ai-prompt" id="ai-check-issues" type="button">Check for possible issues</button>
         <form class="ai-composer" id="ai-form">
           <label class="sr-only" for="ai-message">Ask AI Review</label>
           <textarea id="ai-message" maxlength="2000" placeholder="Ask what a warning means or explain the details you confirmed…" required></textarea>

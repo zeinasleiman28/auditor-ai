@@ -21,7 +21,7 @@ Import selected sheets. Each sheet gets its own review. Workbook settings lets
 you change the year or provide a missing currency.
 Account Mapping assigns the main category from the first digit and uses the
 longest matching [Lebanese chart code](taxonomies/charts/lebanese.accounts.yaml)
-for the subcategory. Name differences and unusual balances appear as warnings.
+for the subcategory. Unusual balances appear as warnings.
 Missing chart matches need mapping review. If a valid match leaves the
 statement section open, choose **Review statement placement** and set the
 section in **Edit mapping**. Classes 8 and 9 remain unassigned by default.

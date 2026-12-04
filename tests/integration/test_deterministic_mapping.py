@@ -340,11 +340,16 @@ def test_catalog_subcategories_keep_equity_liabilities_and_contra_balances_separ
     assert eos["mapping"]["category"] == "Shareholders' equity and long-term liabilities"
     assert accounts["51200001"]["mapping"]["subcategory"] == "Banks"
     assert accounts["51200001"]["mapping"]["category"] == "Banks and cash"
-    assert "normally has a debit balance" in accounts["41100001"]["mapping"]["warnings"][1]
-    assert len(accounts["4119099999"]["mapping"]["warnings"]) == 1  # expected contra credit
+    assert accounts["41100001"]["mapping"]["warnings"] == [
+        "Closing balance is credit. The chart account normally has a debit balance."
+    ]
+    assert not accounts["4119099999"]["mapping"]["warnings"]  # expected contra credit
+    assert not accounts["51200001"]["mapping"]["warnings"]  # a different name alone is fine
     progress = review.get("engagement")["mapping_progress"]
     assert progress["warnings"] == sum(len(row["mapping"]["warnings"]) for row in accounts.values())
-    assert progress["warning_accounts"] == len(accounts)
+    assert progress["warning_accounts"] == sum(
+        bool(row["mapping"]["warnings"]) for row in accounts.values()
+    )
 
     view = review.get("statements")
     groups = {(g["id"], g["section"]): g for g in view["groups"]}
@@ -399,7 +404,7 @@ def test_valid_two_digit_vat_mapping_can_be_placed_without_changing_category(
     assert vat["mapping"]["subcategory"] == subcategory
     assert vat["mapping"]["state"] == "automatic"
     assert vat["mapping"]["placement_required"]
-    assert vat["mapping"]["warnings"]
+    assert not vat["mapping"]["warnings"]
     progress = review.get("engagement")["mapping_progress"]
     assert progress["complete"] == progress["required"] == 3
     assert progress["needs_review"] == progress["unmapped"] == 0
@@ -458,7 +463,7 @@ def test_explicit_vat_payable_name_is_automatically_placed_as_liability(
     assert vat["mapping"]["section"] == "liabilities"
     assert vat["mapping"]["placement_required"] is False
     assert vat["mapping"]["subcategory"] == "STATE AND PUBLIC ESTABLISHMENTS"
-    assert vat["mapping"]["warnings"]  # Catalog/name and debit-credit warnings stay visible.
+    assert not vat["mapping"]["warnings"]
     assert review.get("engagement")["mapping_progress"]["placement_pending"] == 0
 
     statements = review.get("statements")

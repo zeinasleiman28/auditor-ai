@@ -524,14 +524,22 @@
     $("ai-consent").disabled = !S.aiStatus.available || S.aiBusy;
     $("ai-start").disabled = !S.aiStatus.available || !$("ai-consent").checked || S.aiBusy;
     $("ai-send").disabled = S.aiBusy;
+    $("ai-check-issues").disabled = S.aiBusy;
     $("ai-message").disabled = S.aiBusy;
-    $("ai-messages").innerHTML = S.aiTurns.map((turn) => `
-      <div class="ai-turn ${turn.role === "user" ? "user" : "assistant"}">
+    const messages = $("ai-messages");
+    messages.innerHTML = S.aiTurns.map((turn) => `
+      <div class="ai-turn ${turn.role === "user" ? "ai-turn--user" : ""}">
         <span class="ai-turn-label">${turn.role === "user" ? "You" : "AI Review"}</span>
-        ${esc(turn.text)}
+        <p class="ai-turn-text">${esc(turn.text)}</p>
         ${turn.questions?.length ? `<ul class="ai-questions">${turn.questions.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}
       </div>`).join("");
-    $("ai-messages").scrollTop = $("ai-messages").scrollHeight;
+    if (S.aiBusy) {
+      const pending = document.createElement("div");
+      pending.className = "ai-turn ai-turn--waiting";
+      pending.textContent = "Thinking…";
+      messages.append(pending);
+    }
+    messages.scrollTop = messages.scrollHeight;
     $("ai-proposals").innerHTML = S.aiProposals.map((p) => `
       <div class="ai-proposal"><div class="ai-proposal-copy">
         <strong>${esc(p.account_code)} · ${esc(p.account_name)}</strong>
@@ -551,7 +559,6 @@
       const reply = await api("POST", "/api/ai-review/chat", { consent: true, message: text });
       S.aiTurns.push({ role: "assistant", text: reply.answer, questions: reply.follow_up_questions });
       S.aiProposals = reply.mapping_proposals || [];
-      $("ai-message").value = "";
     } finally {
       S.aiBusy = false;
       renderAI();
@@ -683,6 +690,13 @@
       S.aiInitialPrompt = null;
       return sendAI(initial);
     }
+    if (t.id === "ai-check-issues") {
+      return sendAI(
+        "Review this workbook for possible issues with the account mappings, unusual balances, " +
+        "and statement checks. Prioritize the findings, cite the account codes or totals that " +
+        "support them, and tell me what to verify. Distinguish confirmed issues from possibilities."
+      );
+    }
     if (t.dataset.aiProposal) return applyAIProposal(t.dataset.aiProposal);
     if (t.id === "export-statements") return downloadStatements(t);
     if (t.id === "sel-approve") return bulk();
@@ -730,7 +744,9 @@
     ev.preventDefault();
     const input = $("ai-message");
     const text = input.value;
-    if (text.trim()) await sendAI(text);
+    if (!text.trim() || S.aiBusy || !S.aiConsent) return;
+    await sendAI(text);
+    input.value = "";
   }));
 
   document.addEventListener("change", (ev) => {

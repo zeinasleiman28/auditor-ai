@@ -279,6 +279,28 @@ def check_fixed_assets_drilldown(page: Any) -> None:
     assert "1,000.00" in group.locator('tr:has-text("224001")').inner_text()
 
 
+def test_workbook_upload_uses_local_defaults(
+    page: Any, upload_server: Any, statement_workbook: Path
+) -> None:
+    with upload_server() as server:
+        page.goto(server.url)
+        page.get_by_text("Workbook settings", exact=True).click()
+        field_ids = page.locator("main > details input").evaluate_all(
+            "inputs => inputs.map(input => input.id)"
+        )
+        assert field_ids == ["currency", "year", "entity", "company_id"]
+
+        page.locator("#file").set_input_files(statement_workbook)
+        page.get_by_role("button", name="Import selected sheets").click()
+        page.get_by_role("link", name="Open review").click()
+        page.wait_for_selector("#rows .row")
+        assert page.locator("#reviewer").inner_text() == "Local reviewer"
+        assert (
+            page.locator('#rows [data-code="224001"] .chip').inner_text() == "Automatically mapped"
+        )
+        page.goto("about:blank")
+
+
 def test_excel_upload_statements_recalculate_and_company_override_survives_restart(
     page: Any, upload_server: Any, statement_workbook: Path
 ) -> None:
@@ -383,7 +405,7 @@ def test_vat_mapping_editor_preselects_chart_match_and_unlocks_statements(
         wait_toast(page, "Mapping saved")
 
         assert page.locator("#nav-income").is_enabled()
-        assert "accounting warning" in page.inner_text("#progress-message")
+        assert page.inner_text("#progress-message") == "Both statements are ready to view."
         page.click("#nav-balance")
         assert page.inner_text("#reconciliation .n") == "0.00"
         assert page.inner_text("#total-assets .n") == "25.00"
@@ -428,9 +450,9 @@ def test_ai_review_discloses_cloud_data_before_starting(
         import_workbook(page, server, path, "ai-review-test")
         page.click("#nav-ai")
         assert page.get_by_role("heading", name="AI Review").is_visible()
-        assert page.get_by_text(
+        page.get_by_text(
             "No workbook details are sent just by opening this tab.", exact=False
-        ).is_visible()
+        ).wait_for()
         assert page.get_by_text("up to 200 active account codes, names", exact=False).is_visible()
         consent_label = (
             "I understand that starting AI Review sends the listed review data "
@@ -446,13 +468,12 @@ def test_ai_review_starts_after_consent(
 ) -> None:
     monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
     monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", "test-key")
-    requests = []
+    requests: list[Any] = []
 
-    def reply_to_chat(route: Any) -> None:
-        requests.append(route.request.post_data_json)
-        route.fulfill(json={"answer": "Sample review complete."})
+    def hold_reply(route: Any) -> None:
+        requests.append(route)
 
-    page.route("**/api/ai-review/chat", reply_to_chat)
+    page.route("**/api/ai-review/chat", hold_reply)
     with upload_server() as server:
         with page.expect_response(re.compile(r"/reviews/[^/]+/static/app\.js$")) as script:
             import_workbook(page, server, statement_workbook, "ai-review-consent")
@@ -465,14 +486,72 @@ def test_ai_review_starts_after_consent(
         consent.click()
         assert consent.is_checked()
         assert start.is_enabled()
-        consent.click()
-        assert start.is_disabled()
-        consent.click()
         assert requests == []
-        start.click()
-        page.get_by_text("Sample review complete.").wait_for()
+        with page.expect_request("**/api/ai-review/chat"):
+            start.click()
+        thinking = page.get_by_text("Thinking…", exact=True)
+        thinking.wait_for()
+        assert page.get_by_role("button", name="Send", exact=True).is_disabled()
         assert len(requests) == 1
-        assert requests[0]["consent"] is True
+        assert requests[0].request.post_data_json["consent"] is True
+        requests[0].fulfill(json={"answer": "Sample review complete."})
+        page.get_by_text("Sample review complete.").wait_for()
+        thinking.wait_for(state="hidden")
+
+        page.set_viewport_size({"width": 480, "height": 720})
+        message = "Please explain this account mapping. " * 40
+        page.get_by_role("textbox", name="Ask AI Review").fill(message)
+        send = page.get_by_role("button", name="Send", exact=True)
+        with page.expect_request("**/api/ai-review/chat"):
+            send.click()
+        thinking.wait_for()
+        assert len(requests) == 2
+        requests[1].fulfill(
+            json={"answer": "Review the chart match and the statement section. " * 32}
+        )
+        thinking.wait_for(state="hidden")
+        assert send.is_enabled()
+
+        user_turn = page.locator(".ai-turn--user").last
+        text = user_turn.locator(".ai-turn-text").bounding_box()
+        bubble = user_turn.bounding_box()
+        reply = page.locator(".ai-turn").last.bounding_box()
+        assert text
+        assert bubble
+        assert reply
+        assert bubble["height"] > 100
+        assert text["y"] + text["height"] <= bubble["y"] + bubble["height"]
+        assert bubble["y"] + bubble["height"] <= reply["y"]
+        page.goto("about:blank")
+
+
+def test_ai_review_preset_sends_prompt_after_consent(
+    page: Any, upload_server: Any, statement_workbook: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUDITOR_AI_CLOUD_LLM_ENABLED", "true")
+    monkeypatch.setenv("AUDITOR_AI_LLM_API_KEY", "test-key")
+    page.route(
+        "**/api/ai-review/chat",
+        lambda route: route.fulfill(json={"answer": "Check the statement placement."}),
+    )
+    with upload_server() as server:
+        import_workbook(page, server, statement_workbook, "ai-review-preset")
+        page.get_by_role("button", name="AI Review", exact=True).click()
+        preset = page.get_by_role("button", name="Check for possible issues")
+        assert preset.is_hidden()
+
+        page.get_by_role("checkbox", name="I understand", exact=False).check()
+        page.get_by_role("button", name="Start AI Review").click()
+        preset.wait_for()
+        input_box = page.get_by_role("textbox", name="Ask AI Review")
+        input_box.fill("Keep this draft question.")
+        with page.expect_response("**/api/ai-review/chat") as response:
+            preset.click()
+        request_body = response.value.request.post_data_json
+        assert request_body["consent"] is True
+        assert "unusual balances" in request_body["message"]
+        assert "confirmed issues from possibilities" in request_body["message"]
+        assert input_box.input_value() == "Keep this draft question."
         page.goto("about:blank")
 
 

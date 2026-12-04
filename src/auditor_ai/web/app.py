@@ -511,7 +511,9 @@ def create_app(state: AppState) -> FastAPI:  # noqa: PLR0915 (one closure per ro
                 ) from exc
             except ValueError as exc:
                 raise HTTPException(
-                    502, "Claude returned an unreadable answer. No mapping was changed."
+                    502,
+                    "Claude returned an unreadable answer. Try a question about a specific "
+                    "account or statement.",
                 ) from exc
 
             with state.lock:
