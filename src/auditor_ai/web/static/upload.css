@@ -9,3 +9,13 @@
 button{background:#155b46;color:white;border:0;padding:9px 14px;border-radius:6px;cursor:pointer}
 button:disabled{opacity:.55;cursor:default}
 #results li{white-space:pre-wrap;margin-bottom:12px}
+.findings{white-space:normal;margin-top:10px;background:white;border:1px solid #cad8d2;border-radius:10px;padding:12px}
+.findings h3{margin:0 0 8px;font-size:16px}
+.finding{border-top:1px solid #e3ebe8;padding:8px 0}
+.finding p{margin:2px 0}
+.finding .source{color:#50675e;font-size:13px}
+.finding button{margin:4px 6px 0 0;padding:5px 10px;font-size:13px}
+.badge{font-size:11px;font-weight:700;padding:2px 6px;border-radius:4px;background:#d9eee6}
+.finding.warning .badge{background:#fde9b8}
+.finding.error .badge{background:#f6c9c4}
+.finding.info .badge{background:#dbe7f5}

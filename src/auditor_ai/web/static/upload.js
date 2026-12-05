@@ -25,6 +25,56 @@ async function send(path, file, parameters = {}) {
   return data;
 }
 
+async function decide(session, finding, decision) {
+  const query = new URLSearchParams({decision});
+  const response = await fetch("/findings/" + session + "/" + finding + "?" + query, {
+    method:"POST", headers:{"X-Review-Token":token}
+  });
+  if (!response.ok) throw new Error("The decision was not logged.");
+  return response.json();
+}
+
+function showFindings(container, session, findings) {
+  const panel = element("section", "");
+  panel.className = "findings";
+  panel.append(element("h3", "Import checks (proposals only; nothing is changed)"));
+  for (const finding of findings) {
+    const item = element("div", "");
+    item.className = "finding " + finding.severity;
+    const badge = element("span", finding.severity.toUpperCase());
+    badge.className = "badge";
+    const head = element("p", "");
+    head.append(badge, document.createTextNode(" " + finding.id + " · " + finding.reason));
+    item.append(head);
+    if (finding.explanation) item.append(element("p", "Model wording: " + finding.explanation));
+    const source = [];
+    if (finding.reference) source.push(finding.reference);
+    if (finding.sheet) source.push("Sheet " + finding.sheet);
+    if (finding.rows.length) source.push("Row " + finding.rows.join(", "));
+    if (finding.accounts.length) source.push("Accounts " + finding.accounts.join(", "));
+    if (source.length) {
+      const detail = element("p", source.join(" · "));
+      detail.className = "source";
+      item.append(detail);
+    }
+    const logged = element("span", "");
+    const buttons = ["accept", "reject"].map(decision => {
+      const button = element("button", decision === "accept" ? "Accept" : "Reject");
+      button.type = "button";
+      button.onclick = async () => {
+        try {
+          await decide(session, finding.id, decision);
+          logged.textContent = " Logged: " + decision + "ed. No data was changed.";
+        } catch (error) { logged.textContent = " " + error.message; }
+      };
+      return button;
+    });
+    item.append(...buttons, logged);
+    panel.append(item);
+  }
+  container.append(panel);
+}
+
 function refreshSelection() {
   const all = sheets.length && sheets.every(sheet => sheet.toggle.checked);
   byId("select-all").textContent = all ? "Clear selection" : "Select all";
@@ -167,6 +217,7 @@ byId("import").onclick = async () => {
     chart_map:byId("chart-map").checked,
     synthetic:byId("synthetic").checked,
     separate:sheets.length > 1,
+    explain_checks:true,
   };
   for (const key of ["currency","year","entity","company_id","reviewer"]) {
     if (byId(key).value.trim()) params[key] = byId(key).value.trim();
@@ -187,6 +238,7 @@ byId("import").onclick = async () => {
         link.href = data.url;
         result.append(link);
         if (data.warning) result.append(element("p", data.warning));
+        if (data.findings) showFindings(result, data.session, data.findings);
       } catch (error) { result.append(document.createTextNode(error.message)); }
     }
     status.textContent = "";

@@ -11,7 +11,7 @@ import webbrowser
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Annotated, Any, TextIO
+from typing import Annotated, Any, Literal, TextIO
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse
@@ -21,6 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from auditor_ai import cli
 from auditor_ai.config import get_settings
 from auditor_ai.ingest import ENGLISH, IngestError, IngestNote, load_trial_balance
+from auditor_ai.ingest.checks import Finding, explain, run_checks
 from auditor_ai.ingest.headers import (
     OPTIONAL_FIELDS,
     REQUIRED_FIELDS,
@@ -37,6 +38,8 @@ from auditor_ai.ingest.reader import (
     worksheet_names,
 )
 from auditor_ai.mapping import PromptError, SavedMappingsError
+from auditor_ai.mapping.factory import make_llm_client
+from auditor_ai.mapping.llm import LLMError
 from auditor_ai.taxonomy import TaxonomyError
 from auditor_ai.web import server
 from auditor_ai.web.app import SECURITY_HEADERS, TOKEN_HEADER, create_app
@@ -62,6 +65,9 @@ def sheet_preview(raw: RawSheet, header: HeaderMap | None) -> dict[str, Any]:
 
 def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarations)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    session_findings: dict[str, tuple[Finding, ...]] = {}
+    finding_decisions: list[dict[str, str]] = []
+    app.state.finding_decisions = finding_decisions
 
     @app.get("/")
     def home() -> HTMLResponse:
@@ -73,13 +79,16 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
     def sample() -> FileResponse:
         return FileResponse(SAMPLE, filename=SAMPLE.name)
 
-    async def read_upload(request: Request, filename: str) -> tuple[str, bytes]:
+    def check_caller(request: Request) -> None:
         if not secrets.compare_digest(
             request.headers.get(TOKEN_HEADER, "").encode(), token.encode()
         ):
             raise HTTPException(401, "Reopen the address printed in the terminal.")
         if request.headers.get("origin", "").removeprefix("http://") != request.headers.get("host"):
             raise HTTPException(403, "Invalid origin")
+
+    async def read_upload(request: Request, filename: str) -> tuple[str, bytes]:
+        check_caller(request)
         name = Path(filename).name
         if Path(name).suffix.lower() not in {".xls", ".xlsx", ".xlsm", ".csv"}:
             raise HTTPException(400, "Choose an Excel workbook or CSV file.")
@@ -136,7 +145,8 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
         reviewer: str = "",
         layout: str = "",
         separate: bool = False,
-    ) -> dict[str, str]:
+        explain_checks: bool = False,
+    ) -> dict[str, Any]:
         name, body = await read_upload(request, filename)
         example = body == SAMPLE.read_bytes()
         period = year or (2025 if example else datetime.now(UTC).year)
@@ -165,7 +175,7 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
             agent=not chart_map and synthetic and settings.llm_backend in {"local", "anthropic"},
         )
 
-        def prepare() -> tuple[FastAPI, str, tuple[IngestNote, ...]]:
+        def prepare() -> tuple[FastAPI, str, tuple[IngestNote, ...], tuple[Finding, ...]]:
             with tempfile.TemporaryDirectory() as folder:
                 source = Path(folder) / ("input" + Path(name).suffix)
                 source.write_bytes(body)
@@ -185,10 +195,16 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
             export_dir.mkdir(parents=True, exist_ok=True)
             args.export = export_dir / (session_id + ".xlsx")
             state = cli.prepare_browser_review(args, result, cli._context(), io.StringIO())
-            return create_app(state), state.token, result.notes
+            findings = run_checks(result, sheet=args.sheet, manual_layout=bool(layout))
+            if explain_checks and (
+                settings.llm_backend == "local"
+                or (settings.llm_backend == "anthropic" and synthetic)
+            ):
+                findings = explain_findings(findings)
+            return create_app(state), state.token, result.notes, findings
 
         try:
-            review, review_token, notes = await run_in_threadpool(prepare)
+            review, review_token, notes, findings = await run_in_threadpool(prepare)
         except (
             IngestError,
             ReadError,
@@ -204,10 +220,42 @@ def upload_app(token: str) -> FastAPI:  # noqa: PLR0915 (local endpoint declarat
         warning = next(
             (n.message for n in notes if n.message.startswith("Root gross balances")), ""
         )
-        return {"url": route + "/#token=" + review_token, "warning": warning}
+        session_findings[session_id] = findings
+        return {
+            "url": route + "/#token=" + review_token,
+            "warning": warning,
+            "session": session_id,
+            "findings": [f.model_dump(mode="json") for f in findings],
+        }
+
+    @app.post("/findings/{session}/{finding_id}")
+    def decide(
+        request: Request, session: str, finding_id: str, decision: Literal["accept", "reject"]
+    ) -> dict[str, Any]:
+        """Record what the reviewer said about one finding. Log only: nothing else changes."""
+        check_caller(request)
+        if finding_id not in {f.id for f in session_findings.get(session, ())}:
+            raise HTTPException(404, "Unknown finding.")
+        finding_decisions.append(
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "session": session,
+                "finding": finding_id,
+                "decision": decision,
+            }
+        )
+        return {"decisions": [d for d in finding_decisions if d["session"] == session]}
 
     app.mount("/static", StaticFiles(directory=STATIC))
     return app
+
+
+def explain_findings(findings: tuple[Finding, ...]) -> tuple[Finding, ...]:
+    """Ask the configured model for wording only; without a model the findings stand."""
+    try:
+        return explain(findings, make_llm_client())
+    except LLMError:
+        return findings
 
 
 def parse_layout(layout: str, source: Path, sheet: str | None) -> HeaderMap:
